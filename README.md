@@ -15,6 +15,13 @@ claude plugin marketplace add shiroinock/agent-plugins
 claude plugin install smart-pr@shiroinock
 ```
 
+Claude Code のセッションの中からなら:
+
+```
+/plugin marketplace add shiroinock/agent-plugins
+/plugin install smart-pr@shiroinock
+```
+
 Codex:
 
 ```
