@@ -1,0 +1,12 @@
+{
+  "name": "shiroinock",
+  "interface": { "displayName": "shiroinock" },
+  "plugins": [
+    {
+      "name": "smart-pr",
+      "source": { "source": "local", "path": "./plugins/smart-pr" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}
