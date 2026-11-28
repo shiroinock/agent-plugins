@@ -29,7 +29,17 @@ codex plugin marketplace add shiroinock/agent-plugins
 codex plugin add smart-pr@shiroinock
 ```
 
-Claude Code の更新は `claude plugin marketplace update shiroinock`、Codex の更新は `codex plugin marketplace upgrade shiroinock`。
+更新するときは、マーケットプレイスを取り直してから、プラグインを更新する。
+
+```
+# Claude Code(反映には再起動が要る)
+claude plugin marketplace update shiroinock
+claude plugin update smart-pr@shiroinock
+
+# Codex
+codex plugin marketplace upgrade shiroinock
+codex plugin add smart-pr@shiroinock
+```
 
 ## 構成
 
