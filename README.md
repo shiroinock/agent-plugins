@@ -11,6 +11,13 @@ Claude Code と Codex の両方で使えるプラグインのマーケットプ�
 Claude Code:
 
 ```
+claude plugin marketplace add shiroinock/agent-plugins
+claude plugin install smart-pr@shiroinock
+```
+
+Claude Code のセッションの中からなら:
+
+```
 /plugin marketplace add shiroinock/agent-plugins
 /plugin install smart-pr@shiroinock
 ```
@@ -19,6 +26,18 @@ Codex:
 
 ```
 codex plugin marketplace add shiroinock/agent-plugins
+codex plugin add smart-pr@shiroinock
+```
+
+更新するときは、マーケットプレイスを取り直してから、プラグインを更新する。
+
+```
+# Claude Code(反映には再起動が要る)
+claude plugin marketplace update shiroinock
+claude plugin update smart-pr@shiroinock
+
+# Codex
+codex plugin marketplace upgrade shiroinock
 codex plugin add smart-pr@shiroinock
 ```
 
