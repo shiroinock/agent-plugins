@@ -1,0 +1,12 @@
+{
+  "name": "smart-pr",
+  "version": "0.1.0",
+  "description": "PR を出す前の下ごしらえを一続きでやる",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "smart-pr"
+  },
+  "author": {
+    "name": "shiroinock"
+  }
+}

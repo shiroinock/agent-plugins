@@ -1,0 +1,8 @@
+{
+  "name": "smart-pr",
+  "version": "0.1.0",
+  "description": "PR を出す前の下ごしらえを一続きでやる",
+  "author": {
+    "name": "shiroinock"
+  }
+}

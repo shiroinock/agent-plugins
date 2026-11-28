@@ -1,0 +1,14 @@
+{
+  "name": "shiroinock",
+  "owner": {
+    "name": "shiroinock"
+  },
+  "description": "shiroinock の Claude Code / Codex 向けプラグイン",
+  "plugins": [
+    {
+      "name": "smart-pr",
+      "source": "./plugins/smart-pr",
+      "description": "PR を出す前の下ごしらえ(規約の確認、重複チェック、セルフレビュー、動作確認と before/after、テンプレどおりの本文)を一続きでやる"
+    }
+  ]
+}
