@@ -47,3 +47,9 @@ codex plugin add smart-pr@shiroinock
 - `.agents/plugins/marketplace.json`:Codex のマーケットプレイス
 - `plugins/<名前>/.claude-plugin/plugin.json` と `.codex-plugin/plugin.json`:それぞれのマニフェスト
 - `plugins/<名前>/skills/<名前>/SKILL.md`:スキル本体(両方で共有)
+
+## プラグインを変えるとき
+
+プラグインの中身(スキルなど)を変えたら、同じ PR で `plugins/<名前>/.claude-plugin/plugin.json` と `plugins/<名前>/.codex-plugin/plugin.json` の `version` を両方上げる。2つの `version` はいつも同じ値にする。
+
+Claude Code も Codex も、入れたプラグインを `version` ごとにキャッシュする。版を上げずに中身だけ変えると、更新の手順を流しても利用者の手元に新しい中身が届かない。
