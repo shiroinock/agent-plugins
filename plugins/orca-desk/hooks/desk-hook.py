@@ -748,7 +748,7 @@ GH_API_VALUES = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", 
 # graphql のミューテーションのうち、マージするもの(断る)と、ref・コミット・ラベルを書き換えるもの(上げる)。
 GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b")
 GRAPHQL_FENCED = re.compile(r"\b(?:updateRefs?|createRef|deleteRef|createCommitOnBranch|addLabelsToLabelable"
-                            r"|createPullRequest|deleteRepository)\b")
+                            r"|createPullRequest|deleteRepository|labelIds|createRelease|updateRelease|deleteRelease)\b")
 
 
 def api_method(words):
@@ -816,7 +816,10 @@ def check_api(words, cwd):
     PR、マージ予約のラベルだけを止め、ほかの書き込み(issue・コメントなど)は通す。(判定, 理由)"""
     text = " ".join(words)
     endpoint = api_endpoint(words)
-    if endpoint == "graphql":
+    method = api_method(words)
+    # 叩く先は、前の / と https://api.github.com/ を外し、? のあとを落として読む(大文字・小文字は gh のとおり区別しない)
+    ep = re.sub(r"^https://api\.github\.com/", "", endpoint, flags=re.I).lstrip("/").split("?", 1)[0].rstrip("/")
+    if ep.lower() == "graphql":
         if GRAPHQL_MERGE.search(text):
             return "never", MERGE_NEVER
         if GRAPHQL_FENCED.search(text):
@@ -824,12 +827,10 @@ def check_api(words, cwd):
         if hidden_body(words) or opaque_query(words):
             return "ask-up", "gh api graphql の本文をファイルや変数から読むと、中身を確かめられない"
         return "ok", ""
-    method = api_method(words)
     if method == "GET":
         return "ok", ""
-    if endpoint.startswith(("$", "`")):
-        return "ask-up", "gh api の書き込み先を確かめられない"
-    ep = re.sub(r"^https://api\.github\.com/", "", endpoint).lstrip("/").split("?", 1)[0].rstrip("/")
+    if "$" in endpoint or "`" in endpoint or "://" in ep:
+        return "ask-up", "gh api の書き込み先を確かめられない(変数・ほかのホスト)"
     m = re.fullmatch(r"repos/([^/]+)/([^/]+)(/.*)?", ep)
     if not m:
         return "ok", ""
@@ -840,6 +841,8 @@ def check_api(words, cwd):
         return "ask-up", "gh api の merge-upstream は既定ブランチを書き換える"
     if tail.startswith(("/git/refs", "/contents/")):
         return "ask-up", "gh api での ref・ファイルの書き換えは push と同じ(既定ブランチや force かを確かめられない)"
+    if tail.startswith("/releases"):
+        return "ask-up", "gh api でのリリースの作成・書き換えは、タグを作り・消し、リリースのワークフローを流す"
     if not tail and method == "DELETE":
         return "ask-up", "リポジトリの削除は取り返しがつかない"
     if tail == "/pulls" and method == "POST":
@@ -866,8 +869,15 @@ GH_COMMANDS = {
 GH_FENCED = {
     ("repo", "delete"): "gh repo delete はリポジトリを消す(取り返しがつかない)",
     ("repo", "sync"): "gh repo sync は既定ブランチを書き換える(既定ブランチへの push と同じ)",
+    ("release", "create"): "gh release create はタグを作り、リリースのワークフローを流す(タグの push と同じ)",
+    ("release", "edit"): "gh release edit は下書きを公開してタグを作ることがある(タグの push と同じ)",
     **{(ext, "exec"): "gh extension exec は拡張を流すので、流すコマンドを確かめられない"
        for ext in ("extension", "extensions", "ext")},
+}
+# 取り返しのつかないことをする gh のオプション(サブコマンドごと)。
+GH_FENCED_OPTS = {
+    ("pr", "close"): ({"-d", "--delete-branch"}, "gh pr close --delete-branch はリモートのブランチを消す"),
+    ("release", "delete"): ({"--cleanup-tag"}, "gh release delete --cleanup-tag はリモートのタグを消す"),
 }
 # ラベルを付けられる gh のサブコマンド。
 GH_LABELS = {("pr", "create"), ("pr", "edit"), ("issue", "create"), ("issue", "edit")}
@@ -923,6 +933,10 @@ def classify(words, cwd):
             return "never", MERGE_NEVER
         if sub in GH_FENCED:
             return "ask-up", GH_FENCED[sub]
+        if sub in GH_FENCED_OPTS:
+            opts, why = GH_FENCED_OPTS[sub]
+            if any(w.split("=", 1)[0] in opts for w in words):
+                return "ask-up", why
         if sub == ("pr", "create"):
             ok, why = check_pr_create(words, cwd)
             if not ok:
@@ -1127,9 +1141,44 @@ def risky_env(command, cwd=None):
     return bool(names & (set(RISKY_ENV) | {UNKNOWN_ENV}))
 
 
+def shell_expands(command):
+    """単引用符の外に、シェルが展開する `$名前`・`${`・`$(`・`` ` `` があるか(heredoc の本文も、引用符をおおまかに見る)。"""
+    quote = ""
+    for i, ch in enumerate(command):
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            continue
+        if ch == "\\":
+            continue
+        if ch == "'" and not quote:
+            quote = "'"
+        elif ch == '"':
+            quote = "" if quote == '"' else '"'
+        elif ch == "`" or (ch == "$" and re.match(r"[A-Za-z_{(@*0-9#?!-]", command[i + 1:i + 2])):
+            return True
+    return False
+
+
+def graphql_expands(command, cwd=None):
+    """gh api graphql を流すコマンドで、本文にシェルの展開が入りうるか(`-f query="mutation { $Q"` など)。
+
+    graphql の変数(`$n`)は単引用符の中に書けば通す。区切りのどこに展開があっても、本文に入りうるとして上げる。
+    """
+    parts = judged(command, cwd or os.getcwd()) or []
+    def graphql(w):
+        words = [x for x in w if not x.startswith("__via__:")]
+        if not words or words[0] != "gh" or gh_sub(words)[:1] != ("api",):
+            return False
+        ep = re.sub(r"^https://api\.github\.com/", "", api_endpoint(words), flags=re.I).lstrip("/").split("?", 1)[0]
+        return ep.rstrip("/").lower() == "graphql"
+    return any(graphql(w) for w, _, _ in parts) and shell_expands(command)
+
+
 # コマンド全体を見る判定。区切りごとの判定では見えないもの。(控えで比べるときの印, 当たるか, 理由)
 WHOLE_CHECKS = (
     ("__stdin_shell__", stdin_shell, "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"),
+    ("__graphql_expands__", graphql_expands, "gh api graphql の本文に、シェルが展開する変数・コマンド置換が入りうるので中身を確かめられない"),
     ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh は出し先を確かめられない"),
 )
 
