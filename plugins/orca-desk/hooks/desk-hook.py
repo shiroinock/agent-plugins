@@ -20,6 +20,7 @@ SessionStart では、bin/merged-cards を <状態ディレクトリ>/bin/ に�
 新しければ、役ごとの動き方を添えた一文を、同じセッション・同じ版の組につき1回だけ足す(読めなければ黙る)。
 状態ディレクトリは $ORCA_DESK_STATE、無ければ $XDG_STATE_HOME/orca-desk(既定は ~/.local/state/orca-desk)。
 """
+import csv
 import fcntl
 import functools
 import time
@@ -773,7 +774,13 @@ MERGE_LABEL_RE = re.compile(r"(?:^|[\s=,\[\]\"':])" + MERGE_LABEL + r"(?:$|[\s,\
 
 def adds_merge_label(words):
     """マージ予約を付けるか、付けるラベルを確かめられない(変数・コマンド置換)か。ラベルはカンマで分けて比べる。"""
-    return any(MERGE_LABEL in [x.strip() for x in v.split(",")] or "$" in v or "`" in v for v in label_values(words))
+    def names(v):  # pflag の StringSlice と同じく CSV として読む(`"マージ予約"` も マージ予約)
+        try:
+            return [x.strip() for row in csv.reader([v]) for x in row]
+        except csv.Error:
+            return [v]
+    return any(MERGE_LABEL in names(v) or MERGE_LABEL in v.split(",") or "$" in v or "`" in v
+               or ('"' in v and MERGE_LABEL in v) for v in label_values(words))
 
 
 # gh api のオプションのうち値を取るもの。
@@ -782,7 +789,38 @@ GH_API_VALUES = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", 
 # graphql のミューテーションのうち、マージするもの(断る)と、ref・コミット・ラベルを書き換えるもの(上げる)。
 GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b")
 GRAPHQL_FENCED = re.compile(r"\b(?:updateRefs?|createRef|deleteRef|createCommitOnBranch|addLabelsToLabelable"
-                            r"|createPullRequest|deleteRepository|labelIds|createRelease|updateRelease|deleteRelease)\b")
+                            r"|createPullRequest|deleteRepository|labelIds|createRelease|updateRelease|deleteRelease|createLabel|updateLabel)\b")
+
+
+# gh api のオプションのうち値を取らないもの。表のどちらにも無いオプションや、まとめた短いオプション(`-iq .x`)は、
+# どれが叩く先か・メソッドかを読み違えうるので上げる。
+GH_API_FLAGS = {"-i", "--include", "--paginate", "--silent", "--slurp", "--verbose", "-h", "--help"}
+
+
+def api_unreadable(words):
+    """gh api の引数を、pflag と同じに読めないか(表に無いオプション、値を取らない旗から始まるまとめた形、
+    -X/--method が2つ以上)。"""
+    i, methods = gh_sub_at(words)[0] + 1, 0
+    while i < len(words):
+        w = words[i]
+        if w == "--":
+            break
+        if not w.startswith("-") or w == "-":
+            i += 1
+            continue
+        if w.startswith("--"):
+            name = w.split("=", 1)[0]
+            if name not in GH_API_VALUES and name not in GH_API_FLAGS:
+                return True
+            methods += name == "--method"
+            i += 2 if name in GH_API_VALUES and "=" not in w else 1
+            continue
+        name = w[:2]
+        if name not in GH_API_VALUES and (name not in GH_API_FLAGS or len(w) > 2):
+            return True  # -iq .x のように、値を取らない旗から始まるまとめた形も
+        methods += name == "-X"
+        i += 2 if name in GH_API_VALUES and len(w) == 2 else 1
+    return methods > 1
 
 
 def api_method(words):
@@ -849,6 +887,8 @@ def check_api(words, cwd):
     """gh api の判定。マージ、既定ブランチやほかの ref・ファイルの書き換え、リポジトリの削除、他人のリポジトリへの
     PR、マージ予約のラベルだけを止め、ほかの書き込み(issue・コメントなど)は通す。(判定, 理由)"""
     text = " ".join(words)
+    if api_unreadable(words):
+        return "ask-up", "gh api の引数を読み違えうる(表に無いオプション、まとめた短いオプション、-X が2つ以上)"
     endpoint = api_endpoint(words)
     method = api_method(words)
     # 叩く先は、前の / と https://api.github.com/ を外し、? のあとを落として読む(大文字・小文字は gh のとおり区別しない)
@@ -886,9 +926,16 @@ def check_api(words, cwd):
     if not tail and method == "DELETE":
         return "ask-up", "リポジトリの削除は取り返しがつかない"
     if tail == "/pulls" and method == "POST":
-        repos = [None] if owner == "{id}" else list(default_repos(cwd)) if "{" in owner + repo else [(owner, repo)]
+        if (owner, repo) == ("{owner}", "{repo}"):
+            repos = list(default_repos(cwd))
+        elif "{" in owner + repo:
+            repos = [None]  # {id}、または置き換えと実名を混ぜたもの(repos/{owner}/forked)は確かめられない
+        else:
+            repos = [(owner, repo)]
         if not all_own(repos):
             return "ask-up", "PR の出し先が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
+    if tail.startswith("/labels") and (MERGE_LABEL in text or "$" in text or "`" in text or hidden_body(words)):
+        return "ask-up", f"{MERGE_LABEL} という名前のラベルを作る・名前を変えると、そのラベルの PR が自動マージに乗る"
     labels = re.fullmatch(r"/issues/[^/]+/labels(?:/.*)?", tail)
     issue = re.fullmatch(r"/issues/[^/]+", tail)  # PATCH の labels でも付けられる(PR も issue の番号で引ける)
     if (labels or issue) and (MERGE_LABEL_RE.search(text) or hidden_body(words)
@@ -900,7 +947,7 @@ def check_api(words, cwd):
 # gh の組み込みのコマンド(と、gh が最初から持つ別名)。これに無い語は gh alias や拡張で、流すコマンドを
 # 確かめられない(別名で gh pr merge を流せる)。読むだけかどうかは、ここでは見ない。
 GH_COMMANDS = {
-    "accessibility", "a11y", "agent-task", "alias", "api", "attestation", "auth", "browse", "cache", "co",
+    "accessibility", "a11y", "agent-task", "alias", "api", "attestation", "auth", "browse", "cache",
     "codespace", "cs", "completion", "config", "copilot", "extension", "extensions", "ext", "gist", "gpg-key",
     "help", "issue", "label", "licenses", "org", "pr", "preview", "project", "release", "repo", "ruleset", "rs",
     "run", "search", "secret", "ssh-key", "status", "variable", "version", "workflow",
@@ -909,6 +956,9 @@ GH_COMMANDS = {
 GH_FENCED = {
     ("repo", "delete"): "gh repo delete はリポジトリを消す(取り返しがつかない)",
     ("repo", "sync"): "gh repo sync は既定ブランチを書き換える(既定ブランチへの push と同じ)",
+    ("alias", "set"): "gh alias set は gh のコマンドの意味を変える(別名で gh pr merge を流せる)",
+    ("alias", "import"): "gh alias import は gh のコマンドの意味を変える(別名で gh pr merge を流せる)",
+    ("codespace", "ssh"): "gh codespace ssh は codespace の中でコマンドを流すので、中身を確かめられない",
     ("release", "create"): "gh release create はタグを作り、リリースのワークフローを流す(タグの push と同じ)",
     ("release", "edit"): "gh release edit は下書きを公開してタグを作ることがある(タグの push と同じ)",
     **{(ext, "exec"): "gh extension exec は拡張を流すので、流すコマンドを確かめられない"
@@ -945,8 +995,28 @@ def gh_sub_at(words):
     return out
 
 
+def gh_sub_unreadable(words):
+    """サブコマンドの2語の前に、-R/--repo のほかのオプションがあるか。cobra は知らないオプションの次の語を値として
+    飛ばすので(`gh pr -b x merge 3` は pr merge)、hook の読む2語と gh の流すコマンドがずれうる。"""
+    sub = gh_sub_at(words)
+    if sub and words[sub[0]] in ("api", "help", "version", "status", "browse"):
+        sub = sub[:1]  # 1語のコマンド。2語目は引数
+    end = sub[-1] if sub else len(words)
+    i = 1
+    while i < end:
+        w = words[i]
+        if w in ("-R", "--repo"):
+            i += 2
+            continue
+        if w.startswith("-") and not (w.startswith("--repo=") or (w.startswith("-R") and not w.startswith("--"))) \
+                and w not in ("--help", "-h", "--version"):
+            return True
+        i += 1
+    return False
+
+
 # gh のサブコマンドの別名(cobra の Aliases)。字面で比べる判定の前に、元の名前にそろえる。
-GH_SUB_ALIASES = {("pr", "new"): ("pr", "create"), ("issue", "new"): ("issue", "create"),
+GH_SUB_ALIASES = {("cs", "ssh"): ("codespace", "ssh"), ("pr", "new"): ("pr", "create"), ("issue", "new"): ("issue", "create"),
                   ("release", "new"): ("release", "create"), ("ext", "exec"): ("extension", "exec"),
                   ("extensions", "exec"): ("extension", "exec")}
 
@@ -974,6 +1044,8 @@ def classify(words, cwd):
                 return "ask-up", why
     elif head == "gh":
         sub = gh_sub(words)
+        if gh_sub_unreadable(words):
+            return "ask-up", "gh のサブコマンドの前にオプションがあり、どのコマンドが流れるか確かめられない"
         if sub[:1] and sub[0] not in GH_COMMANDS:
             return "ask-up", f"gh {sub[0]} は gh の別名か拡張なので、流すコマンドを確かめられない"
         if sub == ("pr", "merge"):
@@ -989,6 +1061,9 @@ def classify(words, cwd):
             ok, why = check_pr_create(words, cwd)
             if not ok:
                 return "ask-up", why
+        if sub in (("label", "edit"), ("label", "create")) and any(
+                MERGE_LABEL in w or "$" in w or "`" in w for w in words[gh_sub_at(words)[-1] + 1:]):
+            return "ask-up", f"{MERGE_LABEL} という名前のラベルを作る・名前を変えると、そのラベルの PR が自動マージに乗る"
         if sub in GH_LABELS and adds_merge_label(words):
             return "ask-up", MERGE_LABEL_WHY
         if sub[:1] == ("api",):
@@ -1191,14 +1266,24 @@ def risky_env(command, cwd=None):
 
 def shell_expands(command):
     """単引用符の外に、シェルが展開する `$名前`・`${`・`$(`・`` ` ``・`$'…'`(ANSI-C の引用)・`$"…"` があるか(heredoc の本文も、引用符をおおまかに見る)。"""
-    quote = ""
+    quote, skip, brace = "", False, 0
     for i, ch in enumerate(command):
+        if skip:  # \ の次の1文字は、引用符でも展開でもない
+            skip = False
+            continue
         if quote == "'":
             if ch == "'":
                 quote = ""
             continue
         if ch == "\\":
+            skip = True
             continue
+        if not quote and ch == "{":
+            brace += 1
+        elif not quote and ch == "}" and brace:
+            brace -= 1
+        elif not quote and ch == "," and brace:
+            return True  # {a,b} のブレース展開で、語を組み替えられる
         if ch == "'" and not quote:
             quote = "'"
         elif ch == '"':
