@@ -1,4 +1,4 @@
-# orca-desk: Orca のオーケストレーションのやり取り(報告・質問・返信)は sandbox の外で確認なしに流す
-prefix_rule(pattern=["orca", "orchestration"], decision="allow")
-prefix_rule(pattern=["/Applications/Orca.app/Contents/Resources/bin/orca", "orchestration"], decision="allow")
-
+# orca-desk: Codex のワーカーが Orca に報告・質問・返信を送るコマンド(send・ask・check・reply)だけを、sandbox の外で確認なしに流す
+# ほかの orchestration の操作(worker-start・dispatch・worker-stop・reset・gate-resolve など)は、これまでどおり確認を取る
+prefix_rule(pattern=["orca", "orchestration", ["send", "ask", "check", "reply"]], decision="allow")
+prefix_rule(pattern=["/Applications/Orca.app/Contents/Resources/bin/orca", "orchestration", ["send", "ask", "check", "reply"]], decision="allow")

@@ -99,6 +99,8 @@ hook は Bash のコマンドを `;`・`&&`・`|`・改行で区切り、各区�
    - `config.json`:`{"owner": "<GitHub のオーナー>", "taskRoots": ["~/orca/workspaces"]}`。`taskRoots` は Orca が worktree を切る場所(Orca の設定の workspaces のディレクトリ)
    - `roles.json`:`{"~/orca-desk": "coordinator"}`。パスはぴったり同じときだけ当たる(下のフォルダには広がらない)。窓口はここに書かない(指名で決める)
 3. Codex をタスクの下のワーカーにするなら、このプラグインの `codex/orca.rules` を `~/.codex/rules/orca.rules` に置く。置かないと、Codex のワーカーが報告を送る `orca orchestration` のコマンドで、sandbox の許可待ちになって止まる。設定を緩める操作なので、ユーザーが自分で置く。
+   - 確認なしに流すのは、`orca orchestration` の `send`・`ask`・`check`・`reply` だけ(`orca` と Orca.app の中の実行ファイルの両方)。`worker-start`・`dispatch`・`worker-stop`・`reset`・`gate-resolve` などのほかの操作は、これまでどおり確認を取る。
+   - 規則はコマンドの先頭の語で当たる。Codex がコマンドをシェルで包む(`/bin/zsh -lc "…"` など)と規則に当たらず、`send` などでも確認が出ることがある。
 
 ## 窓口:始める
 
