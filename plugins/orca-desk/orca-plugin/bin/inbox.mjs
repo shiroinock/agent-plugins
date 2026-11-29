@@ -3,7 +3,9 @@
 //
 //   inbox add   --kind decide --urgency now --title "…" [--body-file f.md] [--image a.png]...
 //               [--link URL[ ラベル]]... [--choice id=ラベル]...
-//               --deliver-to dispatch:<id>|reply:<msg_id>|session:<orca_session_id:…> --by <名前>(例:窓口)
+//               [--open-file /abs/path[#L10[-L20]]]... [--open-image /abs/a.png]... [--open-workspace /abs/dir]...
+//               [--pr owner/repo#12]...
+//               --deliver-to dispatch:ctx_<id>|reply:<msg_id>|session:<orca_session_id:…> --by <名前>(例:窓口)
 //               [--run <run>] [--dispatch <id>] [--task <id>] [--message <id>]
 //   inbox say   <id> --by <名前> --text "…" [--image a.png]... [--status user|agent|done]
 //   inbox close <id> --by <名前> [--text "…"]
@@ -14,7 +16,7 @@
 // 'user' という名前では書けない(ユーザーの書き込みはパネルからだけ。設計の「承認」の節)。
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
-import { addTicket, appendEntry, closeTicket, listTickets, readTicket } from '../lib/store.mjs'
+import { addTicket, appendEntry, closeTicket, listTickets, parseTarget, readTicket } from '../lib/store.mjs'
 
 const [cmd, ...rest] = process.argv.slice(2)
 
@@ -30,7 +32,7 @@ function writer(by) {
 
 function deliverTo(s) {
   const m = /^(dispatch|reply|session):(.+)$/.exec(s ?? '')
-  if (!m) throw new Error('--deliver-to は dispatch:<id>・reply:<message id>・session:<orca_session_id:…> のどれか')
+  if (!m) throw new Error('--deliver-to は dispatch:ctx_<id>・reply:<message id>・session:<orca_session_id:…> のどれか')
   if (m[1] === 'reply') return { kind: 'reply', id: m[2] }
   return { kind: 'send', to: m[1] === 'dispatch' ? `dispatch:${m[2]}` : m[2] }
 }
@@ -47,6 +49,10 @@ function main() {
         image: { type: 'string', multiple: true },
         link: { type: 'string', multiple: true },
         choice: { type: 'string', multiple: true },
+        'open-file': { type: 'string', multiple: true },
+        'open-image': { type: 'string', multiple: true },
+        'open-workspace': { type: 'string', multiple: true },
+        pr: { type: 'string', multiple: true },
         'deliver-to': { type: 'string' },
         run: { type: 'string' },
         dispatch: { type: 'string' },
@@ -68,6 +74,12 @@ function main() {
           const i = s.indexOf('=')
           return i < 0 ? { id: s, label: s } : { id: s.slice(0, i), label: s.slice(i + 1) }
         }),
+        targets: [
+          ...(values['open-file'] ?? []).map((x) => parseTarget('file', x)),
+          ...(values['open-image'] ?? []).map((x) => parseTarget('image', x)),
+          ...(values['open-workspace'] ?? []).map((x) => parseTarget('workspace', x)),
+          ...(values.pr ?? []).map((x) => parseTarget('pr', x))
+        ],
         deliverTo: deliverTo(values['deliver-to']),
         origin: { run: values.run, dispatch: values.dispatch, taskId: values.task, messageId: values.message },
         by: writer(values.by)

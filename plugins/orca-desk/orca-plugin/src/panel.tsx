@@ -22,9 +22,10 @@ import {
   Text,
   Textarea,
   ui,
+  type Atom,
   type PanelContext
 } from 'orca'
-import { INLINE_IMAGES, type Entry, type Kind, type Status, type Summary, type Ticket, type Urgency } from './protocol'
+import { INLINE_IMAGES, type Entry, type Kind, type Status, type Summary, type Target, type Ticket, type Urgency } from './protocol'
 
 const KIND: Record<Kind, string> = { decide: '決める', read: '読む', type: '打つ', hand: '渡す' }
 const URGENCY: Record<Urgency, { label: string; tone: 'danger' | 'warning' | 'neutral' }> = {
@@ -50,15 +51,20 @@ const error = atom<string | null>(null)
 function Picture({ id, img, size }: { id: string; img: { file: string; alt: string; src?: string }; size: 'md' | 'full' }) {
   if (INLINE_IMAGES && img.src && ui.has('Image')) return <Image src={img.src} alt={img.alt} size={size} rounded />
   return (
-    <Button variant="outline" size="sm" icon="file" onPress={() => void plugin.request('inbox.openImage', { id, file: img.file })}>
+    <Button variant="outline" size="sm" icon="file" onPress={() => tryOpen(() => plugin.request('inbox.openImage', { id, file: img.file }))}>
       画像を開く: {img.alt}
     </Button>
   )
 }
 
+/** 中身が同じなら set しない(読み直しのたびに描き直してちらつかせない)。 */
+function setIfChanged<T>(a: Atom<T>, value: T): void {
+  if (JSON.stringify(read(a)) !== JSON.stringify(value)) set(a, value)
+}
+
 async function loadList(): Promise<void> {
   const r = await plugin.request('inbox.list')
-  set(tickets, r.tickets)
+  setIfChanged(tickets, r.tickets)
 }
 
 async function open(id: string): Promise<void> {
@@ -71,7 +77,7 @@ async function open(id: string): Promise<void> {
 
 /** 返ってきたチケットは、いま選んでいるものと同じときだけ出す(前後して返っても、出すものと選んだものがずれない)。 */
 function showIfSelected(t: Ticket | null, id: string): void {
-  if (read(selected) === id) set(current, t)
+  if (read(selected) === id) setIfChanged(current, t)
 }
 
 function draftFor(id: string): string {
@@ -111,6 +117,68 @@ export function setup(ctx: PanelContext): void {
     const id = read(selected) || read(tickets)?.find((x) => x.status === 'user')?.id
     return id ? open(id) : undefined
   })
+}
+
+/** 開くボタンの失敗も、答えの失敗と同じ欄に出す(黙って何もしないボタンにしない)。 */
+async function tryOpen(fn: () => Promise<unknown>): Promise<void> {
+  set(error, null)
+  try {
+    await fn()
+  } catch (e) {
+    set(error, String((e as Error).message ?? e))
+  }
+}
+
+function openAt(id: string, index: number, mode?: 'tab' | 'browser'): Promise<void> {
+  return tryOpen(() => plugin.request('inbox.openTarget', { id, index, mode }))
+}
+
+function baseName(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1) || path
+}
+
+function targetLabel(g: Target): string {
+  if (g.label) return g.label
+  if (g.kind === 'pr') return `${g.repo}#${g.number}`
+  if (g.kind === 'file' && g.startLine) return `${baseName(g.path)}:${g.startLine}${g.endLine ? `–${g.endLine}` : ''}`
+  return baseName(g.path)
+}
+
+/** 開く先のボタン。中身はパネルに出さず、Orca のタブで開いて、そこでコメントしてもらう。 */
+function Targets({ t }: { t: Ticket }) {
+  const targets = t.targets ?? []
+  if (!targets.length && !t.dropped) return null
+  return (
+    <Stack gap="xs">
+      <Text weight="semibold" size="sm">
+        開いて見る
+      </Text>
+      {targets.map((g, i) =>
+        g.kind === 'pr' ? (
+          <Link onPress={() => void shell.openExternal(g.url)}>PR {targetLabel(g)}</Link>
+        ) : (
+          <Row gap="xs" wrap>
+            <Button variant="outline" size="sm" icon={g.kind === 'workspace' ? 'folder' : 'file'} onPress={() => openAt(t.id, i)}>
+              {g.kind === 'workspace' ? 'ワークスペース' : g.kind === 'image' ? '画像' : 'ファイル'}: {targetLabel(g)}
+            </Button>
+            {g.kind === 'image' ? (
+              <Button variant="outline" size="sm" icon="edit" onPress={() => openAt(t.id, i, 'browser')}>
+                描き込む
+              </Button>
+            ) : null}
+          </Row>
+        )
+      )}
+      {t.dropped ? (
+        <Text size="xs" tone="danger">
+          形の違う開く先・リンクを {t.dropped} 件、出さずに落とした
+        </Text>
+      ) : null}
+      <Text muted size="xs">
+        ファイルの行コメントやブラウザの注釈は、開いた先で付けて「Send notes」で送る。そのワークスペースのエージェントに直接届く。選択肢の答えとコメントの欄は窓口に届く。
+      </Text>
+    </Stack>
+  )
 }
 
 function deliveryText(e: Entry): string | null {
@@ -165,6 +233,7 @@ function Detail({ t }: { t: Ticket }) {
       {t.images.map((img) => (
         <Picture id={t.id} img={img} size="full" />
       ))}
+      <Targets t={t} />
       {t.links.length ? (
         <Stack gap="xs">
           {t.links.map((l) => (
@@ -196,7 +265,7 @@ function Detail({ t }: { t: Ticket }) {
           </Row>
         </Stack>
       ) : null}
-      {read(error) ? <Callout tone="danger" title="送れなかった">{read(error)}</Callout> : null}
+      {read(error) ? <Callout tone="danger" title="できなかった">{read(error)}</Callout> : null}
     </Stack>
   )
 }

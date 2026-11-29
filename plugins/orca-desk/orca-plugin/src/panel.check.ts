@@ -23,6 +23,20 @@ const ticket: Ticket = {
   thread: [{ seq: 1, at: '2026-11-29T10:00:00.000Z', by: '窓口', role: 'opener', text: 'PR を出してよいか' }]
 }
 
+const withTargets: Ticket = {
+  ...ticket,
+  id: 't-20261129-def456',
+  kind: 'read',
+  title: '画面の直しを見てほしい',
+  choices: [],
+  targets: [
+    { kind: 'file', path: '/w/repo/src/app.tsx', startLine: 10, endLine: 20 },
+    { kind: 'image', path: '/w/repo/shots/after.png' },
+    { kind: 'workspace', path: '/w/repo' },
+    { kind: 'pr', repo: 'o/r', number: 12, url: 'https://github.com/o/r/pull/12' }
+  ]
+}
+
 export default defineCheck({
   empty: { requests: { 'inbox.list': { tickets: [], dir: '/x' } } },
   one: {
@@ -31,5 +45,12 @@ export default defineCheck({
       'inbox.get': ticket
     },
     persisted: { plugin: { selected: ticket.id } }
+  },
+  targets: {
+    requests: {
+      'inbox.list': { tickets: [withTargets], dir: '/x' },
+      'inbox.get': withTargets
+    },
+    persisted: { plugin: { selected: withTargets.id } }
   }
 })

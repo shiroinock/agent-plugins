@@ -3,7 +3,7 @@
   "id": "orca-desk-inbox",
   "name": "orca-desk 受け箱",
   "version": "0.0.1",
-  "description": "orca-desk の受け箱(spike)。ユーザーの TODO をチケットとして手元のファイルに貯め、答えを担当のエージェントに届ける。",
+  "description": "orca-desk の受け箱。ユーザーの TODO をチケットとして手元のファイルに貯め、開く先を Orca のタブで開き、答えを担当のエージェントに届ける。",
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -50,6 +50,7 @@
     { "kind": "settings:own" },
     { "kind": "notifications:show" },
     { "kind": "workspace:read" },
-    { "kind": "terminal:send" }
+    { "kind": "terminal:send" },
+    { "kind": "workspace:write" }
   ]
 }

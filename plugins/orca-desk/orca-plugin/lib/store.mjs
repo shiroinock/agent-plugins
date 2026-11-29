@@ -99,6 +99,72 @@ function copyImage(dir, src) {
   return `files/${name}`
 }
 
+/** リンクは http(s): と mailto: だけ(shell.openExternal が開くもの)。 */
+export function isSafeLink(l) {
+  return typeof l?.url === 'string' && /^(https?:|mailto:)/.test(l.url)
+}
+
+/**
+ * 読んだチケットの、開く・押すものを確かめ直す。ticket.json は同じユーザーのエージェントが直接書けるので、
+ * 作るとき(addTicket)の確かめだけに頼らない。通らない開く先とリンクは落とす(落とした数は dropped に)。
+ */
+export function sanitizeTicket(t) {
+  let dropped = 0
+  const targets = []
+  for (const g of Array.isArray(t.targets) ? t.targets : []) {
+    try {
+      targets.push(checkTarget(g))
+    } catch {
+      dropped++
+    }
+  }
+  const links = (Array.isArray(t.links) ? t.links : []).filter((l) => isSafeLink(l) || (dropped++, false))
+  return { ...t, targets, links, ...(dropped ? { dropped } : {}) }
+}
+
+export const TARGET_KINDS = ['file', 'image', 'workspace', 'pr']
+const PR_RE = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#([1-9][0-9]*)$/
+
+/**
+ * 「何をどこで開くか」を確かめて形をそろえる。チケットは開く先を指すだけで、中身を写さない。
+ * - file:`{kind, path, startLine?, endLine?}`。path は絶対パス(どの worktree のものかは、ワーカーが開くときに決める)
+ * - image:`{kind, path}`。絶対パス。Orca の画像のタブか、ブラウザのタブ(描き込み)で開く
+ * - workspace:`{kind, path}`。worktree かフォルダの絶対パス
+ * - pr:`{kind, repo: "owner/repo", number, url}`
+ */
+export function checkTarget(t) {
+  if (!t || !TARGET_KINDS.includes(t.kind)) throw new Error(`開く先の種類は ${TARGET_KINDS.join('・')} のどれか: ${t?.kind}`)
+  const label = typeof t.label === 'string' && t.label ? { label: t.label } : {}
+  if (t.kind === 'pr') {
+    const m = PR_RE.exec(`${t.repo}#${t.number}`)
+    if (!m) throw new Error(`PR は owner/repo#番号: ${t.repo}#${t.number}`)
+    return { kind: 'pr', repo: `${m[1]}/${m[2]}`, number: Number(m[3]), url: `https://github.com/${m[1]}/${m[2]}/pull/${m[3]}`, ...label }
+  }
+  if (typeof t.path !== 'string' || !t.path.startsWith('/') || resolve(t.path) !== t.path) throw new Error(`開く先は正規化した絶対パス: ${t.path}`)
+  if (t.kind === 'image' && !IMAGE_TYPES[extname(t.path).toLowerCase()]) throw new Error(`画像は png・jpg・gif・webp だけ: ${t.path}`)
+  const out = { kind: t.kind, path: t.path, ...label }
+  if (t.kind === 'file' && t.startLine !== undefined) {
+    const a = Number(t.startLine)
+    const b = t.endLine === undefined ? a : Number(t.endLine)
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a < 1 || b < a) throw new Error(`行の範囲の形が違う: ${t.startLine}-${t.endLine}`)
+    out.startLine = a
+    if (b !== a) out.endLine = b
+  }
+  return out
+}
+
+/** CLI の書き方を開く先にする:`/path#L10-L20`・`/path#L10`・`owner/repo#12`。 */
+export function parseTarget(kind, s) {
+  if (kind === 'pr') {
+    const m = PR_RE.exec(s ?? '')
+    if (!m) throw new Error(`--pr は owner/repo#番号: ${s}`)
+    return checkTarget({ kind, repo: `${m[1]}/${m[2]}`, number: m[3] })
+  }
+  const m = /^(.*?)(?:#L([0-9]+)(?:-L?([0-9]+))?)?$/.exec(s ?? '')
+  if (kind !== 'file' && m[2]) throw new Error(`行の範囲はファイルだけ: ${s}`)
+  return checkTarget({ kind, path: resolve(m[1]), startLine: m[2], endLine: m[3] })
+}
+
 /** 届け先の形を確かめる。deliverTo はあとから変えられないので、作るときに断る。 */
 export function checkDeliverTo(d) {
   const ok = d?.kind === 'reply' ? MSG_RE.test(d.id ?? '') : d?.kind === 'send' && TO_RE.test(d.to ?? '')
@@ -118,7 +184,8 @@ export function addTicket(input, root = inboxDir()) {
   checkOne(input.urgency ?? 'today', URGENCIES, '急ぎ')
   if (!input.title) throw new Error('title が要る')
   checkDeliverTo(input.deliverTo)
-  for (const l of input.links ?? []) if (!/^(https?:|mailto:)/.test(l.url)) throw new Error(`リンクは http(s): か mailto: だけ: ${l.url}`)
+  for (const l of input.links ?? []) if (!isSafeLink(l)) throw new Error(`リンクは http(s): か mailto: だけ: ${l?.url}`)
+  const targets = (input.targets ?? []).map(checkTarget)
   // 確かめてから作る(画像で断られて ticket.json の無いフォルダが残らないように)。
   for (const p of input.images ?? []) checkImage(p)
   mkdirSync(root, { recursive: true })
@@ -135,6 +202,7 @@ export function addTicket(input, root = inboxDir()) {
     body: input.body ?? '',
     images: (input.images ?? []).map((p) => ({ file: copyImage(dir, p), alt: basename(p) })),
     links: input.links ?? [],
+    targets,
     choices: input.choices ?? [],
     status: 'user',
     createdAt: at,

@@ -3,10 +3,11 @@
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { homedir } from 'node:os'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { appendEntry, imageDataUrl, imagePath, inboxDir, listTickets, markDelivery, MSG_RE, readTicket, TO_RE } from '../lib/store.mjs'
-import { INLINE_IMAGES, type Entry, type Ticket } from './protocol'
+import { appendEntry, imageDataUrl, imagePath, inboxDir, listTickets, markDelivery, MSG_RE, readTicket, sanitizeTicket, TO_RE } from '../lib/store.mjs'
+import { INLINE_IMAGES, type Entry, type Target, type Ticket } from './protocol'
 
 /** パネルの1回の描画は 512 KiB まで。大きい画像は出さずに名前だけにする。 */
 const INLINE_IMAGE_BYTES = 300 * 1024
@@ -49,21 +50,66 @@ function shq(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`
 }
 
-/** 届けるのに端末を開くワークスペース。<inbox>/config.json の deliveryWorkspace(パス)、無ければいまのワークスペース。 */
-async function deliveryWorkspace(orca: OrcaWorkerApi): Promise<string> {
+type WorkspaceRow = { id: string; path: string }
+
+async function localWorkspaces(orca: OrcaWorkerApi): Promise<WorkspaceRow[]> {
+  const { workspaces } = await orca.host.call('workspace.list')
+  return workspaces.filter((x) => x.hostId === 'local' || x.hostId === null)
+}
+
+/**
+ * 届けるのに端末を開くワークスペース。<inbox>/config.json の deliveryWorkspace(パス)、
+ * 無ければ ~/orca-desk-inbox(Orca に足してあれば)、それも無ければいまのワークスペース。
+ */
+async function deliveryWorkspace(orca: OrcaWorkerApi): Promise<WorkspaceRow> {
   let path: string | undefined
   try {
     path = JSON.parse(readFileSync(join(inboxDir(), 'config.json'), 'utf8')).deliveryWorkspace
   } catch {}
+  const rows = await localWorkspaces(orca)
   if (path) {
-    const { workspaces } = await orca.host.call('workspace.list')
-    const w = workspaces.find((x) => x.path === path && (x.hostId === 'local' || x.hostId === null))
+    const w = rows.find((x) => x.path === path)
     if (!w) throw new Error(`届けに使うワークスペースが Orca に無い: ${path}`)
-    return w.id
+    return w
   }
+  const fallback = rows.find((x) => x.path === join(homedir(), 'orca-desk-inbox'))
+  if (fallback) return fallback
   const ctx = await orca.host.call('workspace.readContext')
-  if (!ctx?.workspaceId) throw new Error('届けに使うワークスペースが決まらない(config.json の deliveryWorkspace を書く)')
-  return ctx.workspaceId
+  const w = ctx?.workspaceId ? rows.find((x) => x.id === ctx.workspaceId) : undefined
+  if (!w) throw new Error('届けに使うワークスペースが決まらない(~/orca-desk-inbox を Orca に足すか、config.json の deliveryWorkspace を書く)')
+  return w
+}
+
+/** パスを含むワークスペースのうち、いちばん深いもの(worktree の中のフォルダより worktree を、親のフォルダより子を選ぶ)。 */
+async function workspaceFor(orca: OrcaWorkerApi, path: string): Promise<WorkspaceRow> {
+  const hits = (await localWorkspaces(orca))
+    .filter((w) => path === w.path || path.startsWith(w.path.endsWith('/') ? w.path : `${w.path}/`))
+    .sort((a, b) => b.path.length - a.path.length)
+  if (!hits[0]) throw new Error(`開く先を含むワークスペースが Orca に無い: ${path}`)
+  return hits[0]
+}
+
+/** orca の CLI で開く。シェルを通さない。失敗したら出力を添えて投げる。 */
+async function orcaOpen(orca: OrcaWorkerApi, args: string[]): Promise<void> {
+  const r = await run(await orcaCli(orca), [...args, '--json'])
+  if (r.code !== 0) throw new Error(`開けなかった: ${(r.stderr || r.stdout).slice(0, 500)}`)
+}
+
+/**
+ * 開く先を Orca のタブで開く。開いた場所でユーザーが付けたコメント(ファイルの行コメント、ブラウザの注釈)は、
+ * Orca の「Send notes」で、そのワークスペースのエージェントに届く(受け箱は運ばない)。
+ */
+async function openTarget(orca: OrcaWorkerApi, g: Target, mode: 'tab' | 'browser' = 'tab'): Promise<string> {
+  if (g.kind === 'pr') throw new Error('PR はパネルのリンクで開く')
+  const w = await workspaceFor(orca, g.path)
+  if (g.kind === 'workspace') {
+    await orca.host.call('workspace.open', { workspaceId: w.id })
+    return w.path
+  }
+  const where = ['--worktree', `path:${w.path}`, '--focus']
+  if (g.kind === 'image' && mode === 'browser') await orcaOpen(orca, ['tab', 'create', '--url', pathToFileURL(g.path).href, ...where])
+  else await orcaOpen(orca, ['file', 'open', g.path, ...(g.kind === 'file' && g.startLine ? ['--line', String(g.startLine)] : []), ...where])
+  return w.path
 }
 
 async function waitFile(file: string, ms: number): Promise<string | null> {
@@ -100,7 +146,7 @@ async function deliver(orca: OrcaWorkerApi, t: Ticket, e: Entry): Promise<Ticket
         ? [cli, 'orchestration', 'reply', '--id', dest, '--body-file', `${base}.body`, '--json']
         : [cli, 'orchestration', 'send', '--to', dest, '--type', 'status', '--subject', `受け箱: ${t.id}`, '--body-file', `${base}.body`, '--json']
     const line = `${cmd.map(shq).join(' ')} > ${shq(`${base}.out`)} 2>&1; echo $? > ${shq(`${base}.code`)}; exit`
-    const workspaceId = await deliveryWorkspace(orca)
+    const workspaceId = (await deliveryWorkspace(orca)).id
     terminalId = (await orca.host.call('terminal.create', { workspaceId, title: `受け箱 ${t.id}`, command: line })).terminalId
     const code = await waitFile(`${base}.code`, 30000)
     const text = existsSync(`${base}.out`) ? readFileSync(`${base}.out`, 'utf8') : ''
@@ -117,6 +163,11 @@ async function deliver(orca: OrcaWorkerApi, t: Ticket, e: Entry): Promise<Ticket
   } finally {
     if (terminalId) void orca.host.call('terminal.close', { terminalId }).catch(() => {})
   }
+}
+
+/** パネルに渡すチケット。開く先とリンクは確かめ直したものだけにする。 */
+function forPanel(t: Ticket): Ticket {
+  return withImages(sanitizeTicket(t))
 }
 
 function withImages(t: Ticket): Ticket {
@@ -138,15 +189,26 @@ export default function activate(orca: OrcaWorkerApi): void {
   let watcher: FSWatcher | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
 
+  // 前の回に知らせた中身。同じなら下の帯もパネルも描き直させない(錠の mkdir・rmdir や out/ の書き込みでも fs.watch は鳴る)。
+  let lastBar = ''
+  let lastSig = ''
+
   async function refresh(): Promise<void> {
     const tickets = listTickets() as Ticket[]
     const waiting = tickets.filter((t) => t.status === 'user')
-    await orca.host.call('statusBar.update', {
+    const bar = {
       id: 'inbox-count',
       text: `受け箱 ${waiting.length}`,
-      tone: waiting.some((t) => t.urgency === 'now') ? 'warning' : waiting.length ? 'accent' : 'neutral',
+      tone: waiting.some((t) => t.urgency === 'now') ? ('warning' as const) : waiting.length ? ('accent' as const) : ('neutral' as const),
       tooltip: waiting.length ? `あなた待ち ${waiting.length} 件` : 'あなた待ちのチケットは無い'
-    })
+    }
+    if (JSON.stringify(bar) !== lastBar) {
+      await orca.host.call('statusBar.update', bar)
+      lastBar = JSON.stringify(bar)
+    }
+    const sig = JSON.stringify(tickets.map((t) => [t.id, t.updatedAt, t.status, t.thread.length]))
+    if (sig === lastSig) return
+    lastSig = sig
     // あなた待ちになった「やり取りの番号」ごとに1回だけ知らせる(同じチケットでも、新しい返事なら知らせる)。
     const seen = ((await orca.storage.get(NOTIFIED)) as Record<string, number> | null) ?? {}
     const next: Record<string, number> = {}
@@ -159,7 +221,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           .catch(() => {})
       }
     }
-    await orca.storage.set(NOTIFIED, next)
+    if (JSON.stringify(next) !== JSON.stringify(seen)) await orca.storage.set(NOTIFIED, next)
     orca.panels.post('inbox.changed', { waiting: waiting.length })
   }
 
@@ -177,18 +239,27 @@ export default function activate(orca: OrcaWorkerApi): void {
     tickets: (listTickets() as Ticket[]).map(({ id, kind, urgency, title, status, updatedAt }) => ({ id, kind, urgency, title, status, updatedAt }))
   }))
 
-  orca.panels.handle('inbox.get', async ({ id }) => withImages(readTicket(id) as Ticket))
+  orca.panels.handle('inbox.get', async ({ id }) => forPanel(readTicket(id) as Ticket))
 
   orca.panels.handle('inbox.openImage', async ({ id, file }) => {
-    // パスはチケットのフォルダの中だけ(imagePath が形を確かめる)。macOS は open、ほかは xdg-open を PATH から。
-    const r = await run(process.platform === 'darwin' ? 'open' : 'xdg-open', [imagePath(id, file)])
-    return { opened: r.code === 0 }
+    // パスはチケットのフォルダの中だけ(imagePath が形を確かめる)。
+    const w = await deliveryWorkspace(orca)
+    await orcaOpen(orca, ['tab', 'create', '--url', pathToFileURL(imagePath(id, file)).href, '--worktree', `path:${w.path}`, '--focus'])
+    return { opened: true }
+  })
+
+  orca.panels.handle('inbox.openTarget', async ({ id, index, mode }) => {
+    // 開く先はチケットのファイルから読む。パネルから来るのは番号だけ。
+    // 確かめ直した開く先だけを使う(パネルに見せた並びと同じ)。
+    const g = Number.isInteger(index) ? sanitizeTicket(readTicket(id) as Ticket).targets?.[index] : undefined
+    if (!g) throw new Error(`開く先の ${index} が無い: ${id}`)
+    return { opened: true as const, workspace: await openTarget(orca, g, mode) }
   })
 
   orca.panels.handle('inbox.answer', async ({ id, choice, text }) => {
     const { ticket, entry } = appendEntry(id, { by: 'user', choice, text }) as { ticket: Ticket; entry: Entry }
     const after = await deliver(orca, ticket, entry)
-    return withImages(after)
+    return forPanel(after)
   })
 
   // deactivate の代わりに、プロセスの終わりで見張りを止める。
