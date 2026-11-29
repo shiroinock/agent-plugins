@@ -189,15 +189,26 @@ export default function activate(orca: OrcaWorkerApi): void {
   let watcher: FSWatcher | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
 
+  // 前の回に知らせた中身。同じなら下の帯もパネルも描き直させない(錠の mkdir・rmdir や out/ の書き込みでも fs.watch は鳴る)。
+  let lastBar = ''
+  let lastSig = ''
+
   async function refresh(): Promise<void> {
     const tickets = listTickets() as Ticket[]
     const waiting = tickets.filter((t) => t.status === 'user')
-    await orca.host.call('statusBar.update', {
+    const bar = {
       id: 'inbox-count',
       text: `受け箱 ${waiting.length}`,
-      tone: waiting.some((t) => t.urgency === 'now') ? 'warning' : waiting.length ? 'accent' : 'neutral',
+      tone: waiting.some((t) => t.urgency === 'now') ? ('warning' as const) : waiting.length ? ('accent' as const) : ('neutral' as const),
       tooltip: waiting.length ? `あなた待ち ${waiting.length} 件` : 'あなた待ちのチケットは無い'
-    })
+    }
+    if (JSON.stringify(bar) !== lastBar) {
+      await orca.host.call('statusBar.update', bar)
+      lastBar = JSON.stringify(bar)
+    }
+    const sig = JSON.stringify(tickets.map((t) => [t.id, t.updatedAt, t.status, t.thread.length]))
+    if (sig === lastSig) return
+    lastSig = sig
     // あなた待ちになった「やり取りの番号」ごとに1回だけ知らせる(同じチケットでも、新しい返事なら知らせる)。
     const seen = ((await orca.storage.get(NOTIFIED)) as Record<string, number> | null) ?? {}
     const next: Record<string, number> = {}
@@ -210,7 +221,7 @@ export default function activate(orca: OrcaWorkerApi): void {
           .catch(() => {})
       }
     }
-    await orca.storage.set(NOTIFIED, next)
+    if (JSON.stringify(next) !== JSON.stringify(seen)) await orca.storage.set(NOTIFIED, next)
     orca.panels.post('inbox.changed', { waiting: waiting.length })
   }
 

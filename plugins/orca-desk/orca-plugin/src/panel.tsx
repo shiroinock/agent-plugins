@@ -22,6 +22,7 @@ import {
   Text,
   Textarea,
   ui,
+  type Atom,
   type PanelContext
 } from 'orca'
 import { INLINE_IMAGES, type Entry, type Kind, type Status, type Summary, type Target, type Ticket, type Urgency } from './protocol'
@@ -56,9 +57,14 @@ function Picture({ id, img, size }: { id: string; img: { file: string; alt: stri
   )
 }
 
+/** 中身が同じなら set しない(読み直しのたびに描き直してちらつかせない)。 */
+function setIfChanged<T>(a: Atom<T>, value: T): void {
+  if (JSON.stringify(read(a)) !== JSON.stringify(value)) set(a, value)
+}
+
 async function loadList(): Promise<void> {
   const r = await plugin.request('inbox.list')
-  set(tickets, r.tickets)
+  setIfChanged(tickets, r.tickets)
 }
 
 async function open(id: string): Promise<void> {
@@ -71,7 +77,7 @@ async function open(id: string): Promise<void> {
 
 /** 返ってきたチケットは、いま選んでいるものと同じときだけ出す(前後して返っても、出すものと選んだものがずれない)。 */
 function showIfSelected(t: Ticket | null, id: string): void {
-  if (read(selected) === id) set(current, t)
+  if (read(selected) === id) setIfChanged(current, t)
 }
 
 function draftFor(id: string): string {
