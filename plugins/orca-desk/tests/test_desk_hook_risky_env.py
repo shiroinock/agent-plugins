@@ -78,7 +78,7 @@ REFUSE_OTHER = [
     "bash <<'EOF'\nGH_REPO=other/theirs gh pr view 3\nEOF",
     "bash -c 'GH_REPO=other/theirs gh pr view 3'",
     "eval 'export GH_REPO=x; gh pr view 3'",
-    "cat <<EOF\n$(gh issue create)\nEOF",
+    "cat <<EOF\n$(gh repo delete me/old)\nEOF",
 ]
 
 # 誤検知だったもの(0.3.8 では断っていた)。どれも通す。

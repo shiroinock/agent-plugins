@@ -7,6 +7,9 @@
   3. 状態ディレクトリの roles.json({"<パス>": "<役>"})で、cwd とぴったり同じパス(束ね役の作業場所。
      前方一致にしないのは、その下のリポジトリまで同じ役にしないため。窓口はここでは決めない)
   4. config.json の taskRoots のどれかの下なら task
+タスクのセッションの Bash では、取り返しのつかない外向きの操作(既定ブランチへの push・force push・削除、マージと
+マージ予約のラベル、他人のリポジトリ・フォークから upstream への push・PR、中身を確かめられない包み)だけを止める。
+それ以外の gh(読むだけのもの、issue・コメント・ラベルなどの書き込み)は止めず、settings.json と auto mode に任せる。
 タスクのセッションで gh pr create が通ったら、出力の PR の URL から番号を取り、その worktree のカードを
 in-review にして PR を付ける(orca は ORCA_CLI_COMMAND・ORCA_CLI_BIN_DIR・PATH の順で探す。失敗しても黙って終える)。
 窓口の指名を控えたら、そのチャットのタブを「窓口」に変え、前の窓口のタブを控えた名前に戻す(Orca の外や、
@@ -712,67 +715,143 @@ def check_pr_create(words, cwd):
     return True, ""
 
 
-# gh pr edit で前もって OK にする引数(タイトルと本文の書き換え)。どれも値を1つ取る。
-PR_EDIT_OK = {"-t", "--title", "-b", "--body", "-F", "--body-file"}
+# マージ予約のラベル。付けると、レビューのボットの判定を待たずに自動マージに乗りうるので、マージと同じ柵に入れる。
+MERGE_LABEL = "マージ予約"
+# ラベルを付ける gh のオプション(pr create・issue create の -l/--label、pr edit・issue edit の --add-label)。
+LABEL_OPTS = ("--add-label", "--label", "-l")
 
 
-def check_pr_edit(words, cwd):
-    """gh pr edit が前もって OK の範囲(自分のリポジトリの PR のタイトルと本文だけ)か。(True/False, 理由)"""
-    sub = gh_sub_at(words)
-    args = [a for i, a in enumerate(words) if i and i not in sub]  # -R などの大域オプションも一緒に読む
-    repos, picks = [], []
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == "--":
-            picks += args[i + 1:]
-            break
-        key = a.split("=", 1)[0] if a.startswith("--") else a[:2]  # --title=… や -t… の形も同じ引数と見る
-        if not a.startswith("-") or a == "-":
-            picks.append(a)
-        elif key in ("-R", "--repo"):
-            repos.append(repo_of_flag(a[len(key):].lstrip("=") if a != key else
-                                      (args[i + 1] if i + 1 < len(args) else "")))
-            i += a == key  # 値を読み飛ばす
-        elif key in PR_EDIT_OK:
-            i += a == key
-        else:
-            return False, f"gh pr edit の {key} は前もって OK の範囲の外(タイトルと本文の書き換えだけが範囲)"
-        i += 1
-    if len(picks) > 1:
-        return False, "gh pr edit の PR の指定が2つ以上あり、どの PR か確かめられない"
-    for pick in picks:
-        if "://" in pick:  # URL で指定した PR は、その URL のリポジトリで確かめる(ブランチ名には : が入らない)
-            m = re.fullmatch(r"(https?://github\.com/[^/]+/[^/]+)/pull/\d+/?(?:[#?].*)?", pick)
-            if not m:
-                return False, f"gh pr edit の PR の指定 {pick} からリポジトリを確かめられない"
-            repos.append(repo_of_url(m.group(1)))
-    if not all_own(repos or list(default_repos(cwd))):
-        return False, "書き換える PR が自分のリポジトリ(フォーク以外)のものではない(または確かめられなかった)"
-    return True, ""
+def label_values(words):
+    """gh の引数のうち、ラベルを付けるオプションの値を返す(--label=x・-lx の形も読む)。"""
+    out = []
+    for i, a in enumerate(words):
+        for opt in LABEL_OPTS:
+            if a == opt and i + 1 < len(words):
+                out.append(words[i + 1])
+            elif a.startswith(opt + "=") or (opt == "-l" and a.startswith("-l") and len(a) > 2):
+                out.append(a[len(opt):].lstrip("="))
+    return out
 
 
-def writes_via_api(words):
-    """gh api が GET 以外で叩くか(-X/--method、または -f/-F/--field/--raw-field/--input があると POST になる)。"""
+def adds_merge_label(words):
+    """マージ予約を付けるか、付けるラベルを確かめられない(変数・コマンド置換)か。"""
+    return any(MERGE_LABEL in v or "$" in v or "`" in v for v in label_values(words))
+
+
+# gh api のオプションのうち値を取るもの。
+GH_API_VALUES = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input", "-q", "--jq",
+                 "-t", "--template", "--cache", "--hostname", "-p", "--preview"}
+# graphql のミューテーションのうち、マージするもの(断る)と、ref・コミット・ラベルを書き換えるもの(上げる)。
+GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b")
+GRAPHQL_FENCED = re.compile(r"\b(?:updateRefs?|createRef|deleteRef|createCommitOnBranch|addLabelsToLabelable"
+                            r"|deleteRepository)\b")
+
+
+def api_method(words):
+    """gh api の HTTP のメソッド(-X/--method。無ければ -f/-F/--field/--raw-field/--input があると POST、なければ GET)。"""
     for i, w in enumerate(words):
         if w in ("-X", "--method") and i + 1 < len(words):
-            return words[i + 1].upper() != "GET"
+            return words[i + 1].upper()
         if w.startswith("--method=") or (w.startswith("-X") and len(w) > 2):
-            return w.split("=", 1)[-1].removeprefix("-X").upper() != "GET"
-    return any(w in ("-f", "-F", "--field", "--raw-field", "--input") or re.fullmatch(r"-[fF].+", w) or
-               w.startswith(("--field=", "--raw-field=", "--input=")) for w in words)
+            return w.split("=", 1)[-1].removeprefix("-X").upper()
+    writes = any(w in ("-f", "-F", "--field", "--raw-field", "--input") or re.fullmatch(r"-[fF].+", w) or
+                 w.startswith(("--field=", "--raw-field=", "--input=")) for w in words)
+    return "POST" if writes else "GET"
 
 
-# 読むだけの gh のサブコマンド。これと pr create(出し先を確かめる)、pr edit(タイトルと本文だけ。PR のリポジトリを確かめる)、
-# api の GET のほかは、すべて上げる。
-GH_READ = {
-    ("pr", "view"), ("pr", "list"), ("pr", "checks"), ("pr", "diff"), ("pr", "status"),
-    ("issue", "view"), ("issue", "list"), ("issue", "status"),
-    ("repo", "view"), ("run", "view"), ("run", "list"), ("run", "watch"),
-    ("workflow", "list"), ("workflow", "view"), ("release", "view"), ("release", "list"),
-    ("search", "issues"), ("search", "prs"), ("search", "code"), ("search", "repos"), ("search", "commits"),
-    ("auth", "status"), ("label", "list"), ("ruleset", "list"), ("ruleset", "view"),
+def api_endpoint(words):
+    """gh api の叩く先(api のあとの最初の位置引数)。無ければ空。"""
+    i = gh_sub_at(words)[0] + 1
+    while i < len(words):
+        w = words[i]
+        if not w.startswith("-") or w == "-":
+            return w
+        attached = ("=" in w) if w.startswith("--") else len(w) > 2
+        i += 2 if w in GH_API_VALUES and not attached else 1
+    return ""
+
+
+def hidden_body(words):
+    """gh api の本文を、ファイルや標準入力から読むか(--input、-F key=@file)。"""
+    for i, w in enumerate(words):
+        if w == "--input" or w.startswith("--input="):
+            return True
+        value = None
+        if w in ("-F", "--field") and i + 1 < len(words):
+            value = words[i + 1]
+        elif w.startswith("--field="):
+            value = w.split("=", 1)[1]
+        elif w.startswith("-F") and len(w) > 2:
+            value = w[2:]
+        if value is not None and re.match(r"[^=]*=@", value):
+            return True
+    return False
+
+
+MERGE_NEVER = "エージェントはマージしない。マージ予約からの自動マージに任せる"
+MERGE_LABEL_WHY = f"{MERGE_LABEL} のラベルを付けるのは、マージと同じくそのたびに OK が要る(付けるラベルを確かめられないときも)"
+
+
+def check_api(words, cwd):
+    """gh api の判定。マージ、既定ブランチやほかの ref・ファイルの書き換え、リポジトリの削除、他人のリポジトリへの
+    PR、マージ予約のラベルだけを止め、ほかの書き込み(issue・コメントなど)は通す。(判定, 理由)"""
+    text = " ".join(words)
+    endpoint = api_endpoint(words)
+    if endpoint == "graphql":
+        if GRAPHQL_MERGE.search(text):
+            return "never", MERGE_NEVER
+        if GRAPHQL_FENCED.search(text):
+            return "ask-up", "gh api graphql での ref・コミット・ラベルの書き換えは、既定ブランチや force かを確かめられない"
+        if hidden_body(words):
+            return "ask-up", "gh api graphql の本文をファイルから読むと、中身を確かめられない"
+        return "ok", ""
+    method = api_method(words)
+    if method == "GET":
+        return "ok", ""
+    if endpoint.startswith(("$", "`")):
+        return "ask-up", "gh api の書き込み先を確かめられない"
+    ep = re.sub(r"^https://api\.github\.com/", "", endpoint).lstrip("/").split("?", 1)[0].rstrip("/")
+    m = re.fullmatch(r"repos/([^/]+)/([^/]+)(/.*)?", ep)
+    if not m:
+        return "ok", ""
+    owner, repo, tail = m.group(1), m.group(2), m.group(3) or ""
+    if re.fullmatch(r"/pulls/[^/]+/merge", tail) or tail == "/merges":
+        return "never", MERGE_NEVER
+    if tail == "/merge-upstream":
+        return "ask-up", "gh api の merge-upstream は既定ブランチを書き換える"
+    if tail.startswith(("/git/refs", "/contents/")):
+        return "ask-up", "gh api での ref・ファイルの書き換えは push と同じ(既定ブランチや force かを確かめられない)"
+    if not tail and method == "DELETE":
+        return "ask-up", "リポジトリの削除は取り返しがつかない"
+    if tail == "/pulls" and method == "POST":
+        repos = list(default_repos(cwd)) if "{" in owner + repo else [(owner, repo)]
+        if not all_own(repos):
+            return "ask-up", "PR の出し先が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
+    if re.fullmatch(r"/issues/[^/]+/labels(?:/.*)?", tail) and (
+            MERGE_LABEL in text or "$" in text or "`" in text or hidden_body(words)):
+        return "ask-up", MERGE_LABEL_WHY
+    return "ok", ""
+
+
+# gh の組み込みのコマンド(と、gh が最初から持つ別名)。これに無い語は gh alias や拡張で、流すコマンドを
+# 確かめられない(別名で gh pr merge を流せる)。読むだけかどうかは、ここでは見ない。
+GH_COMMANDS = {
+    "accessibility", "a11y", "agent-task", "alias", "api", "attestation", "auth", "browse", "cache", "co",
+    "codespace", "cs", "completion", "config", "copilot", "extension", "extensions", "ext", "gist", "gpg-key",
+    "help", "issue", "label", "licenses", "org", "pr", "preview", "project", "release", "repo", "ruleset", "rs",
+    "run", "search", "secret", "ssh-key", "status", "variable", "version", "workflow",
 }
+# 取り返しのつかない gh のサブコマンド(マージのほか)。
+GH_FENCED = {
+    ("repo", "delete"): "gh repo delete はリポジトリを消す(取り返しがつかない)",
+    ("repo", "sync"): "gh repo sync は既定ブランチを書き換える(既定ブランチへの push と同じ)",
+    **{(ext, "exec"): "gh extension exec は拡張を流すので、流すコマンドを確かめられない"
+       for ext in ("extension", "extensions", "ext")},
+}
+# ラベルを付けられる gh のサブコマンド。
+GH_LABELS = {("pr", "create"), ("pr", "edit"), ("issue", "create"), ("issue", "edit")}
+
+
 # シェルそのもの。-c もスクリプトの引数も無ければ、標準入力のコマンドを流す。
 SHELL_NAMES = ("bash", "sh", "zsh", "dash", "ksh", "fish")
 # 引数の文字列をコマンドとして読むもの。その文字列も、コマンドとして判定する。
@@ -817,21 +896,20 @@ def classify(words, cwd):
                 return "ask-up", why
     elif head == "gh":
         sub = gh_sub(words)
+        if sub[:1] and sub[0] not in GH_COMMANDS:
+            return "ask-up", f"gh {sub[0]} は gh の別名か拡張なので、流すコマンドを確かめられない"
         if sub == ("pr", "merge"):
-            return "never", "エージェントはマージしない。マージ予約からの自動マージに任せる"
+            return "never", MERGE_NEVER
+        if sub in GH_FENCED:
+            return "ask-up", GH_FENCED[sub]
         if sub == ("pr", "create"):
             ok, why = check_pr_create(words, cwd)
             if not ok:
                 return "ask-up", why
-        elif sub == ("pr", "edit"):
-            ok, why = check_pr_edit(words, cwd)
-            if not ok:
-                return "ask-up", why
-        elif sub[:1] == ("api",):
-            if writes_via_api(words):
-                return "ask-up", "gh api での書き込み(GET 以外)はそのたびに OK が要る"
-        elif sub not in GH_READ:
-            return "ask-up", f"gh {' '.join(sub)} は読むだけのコマンドではないので、そのたびに OK が要る"
+        if sub in GH_LABELS and adds_merge_label(words):
+            return "ask-up", MERGE_LABEL_WHY
+        if sub[:1] == ("api",):
+            return check_api(words, cwd)
     return "ok", ""
 
 

@@ -69,25 +69,41 @@ hook は、タスクのセッションで `gh pr create` が通ると、出力�
 
 ## 外向きの操作
 
+外向きの操作は、2つの仕組みで分けて決める。
+
+- **hook(硬い柵)**:取り返しのつかないものだけを止める。止める・止めないを、下の表のとおり hook が判定する。
+- **settings.json の allow / deny と auto mode**:それ以外のすべて。hook は通すだけで許可(allow)は返さないので、ふだんの許可の仕組みがそのまま効く。
+
+どちらに止められたかは、断りの文で分かる(hook の文は `orca-desk:` で始まる)。
+
 | 操作 | タスクの hook |
 |---|---|
-| 自分のリポジトリ(`config.json` の `owner` のもので、フォークでない)の作業ブランチへの push、そのリポジトリへの PR の作成 | 通す(前もって OK) |
-| 自分のリポジトリの PR のタイトルと本文の書き換え(`gh pr edit` の `--title`・`--body`・`--body-file`、`-t`・`-b`・`-F` だけ。リポジトリは下の「出し先の確かめ方」) | 通す(前もって OK) |
-| `gh pr edit` のそれ以外の引数(`--add-label`・`--remove-label`・`--base`・`--add-reviewer`・`--add-assignee`・`--milestone` など。`マージ予約` のラベルも含む)が1つでも混ざったもの、他人のリポジトリやフォークの PR の書き換え | 断る。上げる |
-| 既定ブランチへの push、force push、ブランチの削除 | 断る。上げる |
-| フォークから upstream への PR、他人のリポジトリへの push・PR | 断る。上げる |
-| `gh` の読むだけのコマンド(`pr view`・`pr checks`・`issue list` など)と、`gh api` の GET | 通す |
-| それ以外の `gh`(issue・コメント・レビュー・リリースの投稿、`pr close`、`repo delete`、`gh api` の書き込みなど) | 断る。上げる |
-| `bash -c`・`xargs` などに包んだもの、パイプや heredoc でシェルに流したもの、中身を確かめられない `nix run` などの包み越しのもの、`GH_REPO` などの出し先を変える環境変数を触るコマンドの `git`・`gh` | 断る。上げる(中身を確かめられないため) |
-| マージ | いつも断る。マージ予約からの自動マージに任せる |
+| 既定ブランチへの push、force push(`--force`・`-f`・`+ref`)、リモートのブランチ・タグの削除、タグの push、`--all`・`--mirror`・`--prune` の一括の push | 断る。上げる |
+| マージ(`gh pr merge`、`gh api` の `pulls/<n>/merge`・`merges`、graphql の `mergePullRequest`・`enablePullRequestAutoMerge`・`mergeBranch`) | いつも断る。控えがあっても通さない。マージ予約からの自動マージに任せる |
+| `マージ予約` のラベルを付けるもの(`gh pr edit`・`gh issue edit` の `--add-label`、`gh pr create`・`gh issue create` の `-l`/`--label`、`gh api` の `issues/<n>/labels`。付けるラベルが変数やファイルで確かめられないものも)、graphql の `addLabelsToLabelable` | 断る。上げる(自動マージに乗るので、マージと同じ柵) |
+| 他人のリポジトリ・フォークへの push、フォークから upstream への PR、他人のリポジトリへの PR(`gh pr create` と `gh api` の `POST repos/<o>/<r>/pulls`) | 断る。上げる |
+| ほかの取り返しのつかない gh:`gh repo delete`・`gh api -X DELETE repos/<o>/<r>`、既定ブランチを書き換える `gh repo sync`・`merge-upstream`、`gh api` での ref・ファイルの書き換え(`git/refs`・`contents/`、graphql の `updateRef(s)`・`createRef`・`deleteRef`・`createCommitOnBranch`)、書き込み先が変数の `gh api` | 断る。上げる |
+| 中身を確かめられない包み:`bash -c`・`xargs` などに包んだもの、パイプや heredoc でシェルに流したもの、中身を確かめられない `nix run` などの包み越しのもの、`GH_REPO` などの出し先を変える環境変数を触るコマンドの `git`・`gh`、gh の別名(`gh alias`)・拡張(`gh extension exec` も)、graphql の本文をファイルから読むもの | 断る。上げる |
+| 上のどれでもない `git push`(自分のリポジトリの作業ブランチ)と `gh pr create`(自分のリポジトリあて) | 通す |
+| それ以外の `gh` すべて(読むだけのもの、issue・コメント・レビューの投稿、`gh pr edit`(タイトル・本文・ラベル・向き先・レビュアー)、`gh pr ready`・`gh run rerun`・`gh pr close`・`gh label`・`gh release`・`gh api` の書き込みなど) | 通す(hook では止めない。settings.json と auto mode が決める) |
 
-出し先の確かめ方:`gh pr create`・`gh pr edit` は、`-R`/`--repo` の値(github.com のものだけ)、`pr edit` の PR の URL、どちらも無ければ gh が選びうるリポジトリ(すべてのリモートと `gh repo set-default` の値)が、どれも自分のリポジトリのときだけ通す。`pr create` は引数を全部は読まないので、`-R` があっても既定のリポジトリも見る(`upstream` のリモートがある clone や、git の外からの `-R` 付きの `pr create` は上げる)。コマンドの語で `GH_REPO`・`GH_HOST` などを触り(前置きの `VAR=`、`env` の引数、`ghtkn exec -e` の名前、`export`・`declare`・`unset`・`read` などの組み込みの引数、`for` の変数。コマンド置換の中とシェルに読ませる heredoc の本文も)、かつ git・gh を流すなら上げる。引用符の中・heredoc の本文・ほかのコマンドの引数(`orca orchestration send --body "…"` や `git commit -m "…"` など)に名前が出てくるだけなら見ない。シェルのプロファイルで export した `GH_REPO` など(`nix develop` の shellHook、`direnv` の `.envrc`、mise の設定が入れるものも)は hook から見えない。
+出し先の確かめ方:`gh pr create` は、`-R`/`--repo` の値(github.com のものだけ)と、gh が選びうるリポジトリ(すべてのリモートと `gh repo set-default` の値)が、どれも自分のリポジトリ(`config.json` の `owner` のもので、フォークでない)のときだけ通す。引数を全部は読まないので、`-R` があっても既定のリポジトリも見る(`upstream` のリモートがある clone や、git の外からの `-R` 付きの `pr create` は上げる)。`gh api` の `POST …/pulls` は、パスの owner/repo(`{owner}/{repo}` なら gh が選びうるリポジトリ)で見る。コマンドの語で `GH_REPO`・`GH_HOST` などを触り(前置きの `VAR=`、`env` の引数、`ghtkn exec -e` の名前、`export`・`declare`・`unset`・`read` などの組み込みの引数、`for` の変数。コマンド置換の中とシェルに読ませる heredoc の本文も)、かつ git・gh を流すなら、サブコマンドにかかわらず上げる。引用符の中・heredoc の本文・ほかのコマンドの引数(`orca orchestration send --body "…"` や `git commit -m "…"` など)に名前が出てくるだけなら見ない。シェルのプロファイルで export した `GH_REPO` など(`nix develop` の shellHook、`direnv` の `.envrc`、mise の設定が入れるものも)は hook から見えない。
 
-hook は Bash のコマンドを `;`・`&&`・`|`・改行で区切り、各区切りの先頭の語で見る。引用符の中の文字列には反応しない。`gh-upstream`(dotfiles の、gh の OAuth のログインで流す明示のコマンド。ふだんの gh は ghtkn の App で流す)は、先頭の語でも、包みやシェルに渡した文字列の中でも、gh と同じに判定する(読むだけは通し、書き込みは出し先のリポジトリで見て、マージは断る)。前の区切りの `cd` は追う。`timeout`・`nice`・`env`(`-S` の中身も)などの前置き、`if`・`then`・`{` などの予約語、`2>&1` などのリダイレクトは外して見る。中のコマンドを流す包みも外し、中で流れるコマンドを、じかに流したときと同じ判定にかける:`nix run <flake>#<パッケージ> [-- 引数]`(パッケージの名前が実行ファイル。`gitFull` などは git、`gh`・`github-cli` は gh と見る)、`nix shell`・`nix develop` の `-c`/`--command` のあと、`npx`・`npm exec`・`pnpm dlx`・`pnpm exec`・`yarn dlx`・`bunx`・`bun x`・`uvx`・`uv run`・`pipx run`・`op run --`・`mise x --`・`direnv exec .`・`,`(comma)・`poetry run`・`pdm run`・`hatch run`・`rye run`・`pixi run`・`bundle exec`・`devbox run`・`dotenvx run --`・`ghtkn exec --`。`ghtkn exec`(ghtkn 0.4.3)は `-e`/`--env`・`-m`/`--min-expiration`・`--continue-on-error` と大域の `-c`/`--config`・`--log-level` だけを読み、表に無いオプション、`--` の前の位置引数、`--` が無い形、`--` のあとが `-` で始まる形、サブコマンドの前の1つのダッシュの長い語(`-config x` は pflag では `-c onfig` だが、読み違いを避ける)で git・gh の語が出てくれば上げる。`-e NAME[:app]` で入れる名前(`\w+` で読めなければ上げる)は前置きの `VAR=` と同じに見る:`GH_TOKEN`・`GITHUB_TOKEN` はトークンを渡すだけで出し先を変えないので通し、`GH_REPO`・`GH_HOST` などの出し先を変える名前なら上げる。`GH_TOKEN=$(ghtkn get …) gh …` は、置換の中の `ghtkn get` は外向きでないので通し、外の gh をふだんどおり判定する。`ghtkn` のほかのサブコマンド(`auth`・`agent`・`git-credential`・`get`・`revoke` など)は git・gh を流さず、リポジトリへの書き込みもしないので通す(表に無いサブコマンドの語は、大域のオプションの読み違いかもしれないので、git・gh が出てくれば上げる)。`ghtkn get`・`ghtkn git-credential get` はトークンを標準出力に出すので、エージェントは流さない(hook はこれを止めない。値は `ghtkn exec` で子プロセスに渡す)。包みの作業場所を変えるオプション(`uv --directory`・`pnpm -C`/`--filter`・`npm --prefix`・`mise -C`、`direnv exec <別の場所>`)や、表に無いオプションのあとに位置引数が続く形で git・gh が出てくれば上げる。`op run`・`uv run` の `--env-file` と、`source`・`.` で読むファイルは、作業場所から開いて名前だけを見る(値は読まない。読めない、または同じコマンドで `cd` したあとの相対パスなら上げる)。`op run --environment`・`dotenvx run` は読み込む環境が見えないので、git・gh を流せば上げる。文字列で渡す形(`nix-shell --run '…'`、`npx -c '…'` など)は `bash -c` と同じに、`-c` の無い `nix shell`・`nix develop`・`nix-shell` は標準入力を読むシェルと同じに見る。中身を確かめられない包み(ref から実行ファイルが決まらない `nix run github:cli/cli`・`--expr`、`--` の無い `mise x` など)で git・gh の語が出てくれば上げる。控えとの照合も、この判定で止まる区切りの範囲で比べる。コマンド置換(`` ` ``・`$(…)`)の中も同じように見る。役はセッションの始まりに決めて控えるので、途中で `cd` しても、圧縮や再開のあとも外れない。hook が落ちたときは、外向きの操作を通さない側に倒す。ただし時間切れ(60 秒)のときは Claude Code がそのまま通すので、抜け道を全部ふさぐものではなく、事故を防ぐ柵として使う。
+gh の判定は、読むだけのコマンドの一覧に頼らない。gh の組み込みのコマンドの名前(`pr`・`issue`・`api` など)だけを持ち、それに無い語(別名・拡張)は、`gh pr merge` を流せるので上げる。サブコマンドが読むだけかどうかは見ない。
+
+### 前もって OK の範囲(エージェントの決まり)
+
+hook が通すものでも、ユーザーの OK が要るかどうかは変わらない。hook が止めなくなったものも、エージェントは次の決まりで動く。
+
+- 前もって OK(自分で流す):自分のリポジトリの作業ブランチへの push、そのリポジトリへの PR の作成、その PR のタイトルと本文の書き換え(`gh pr edit` の `--title`・`--body`・`--body-file`、`-t`・`-b`・`-F` だけ)、その PR のレビューを頼み直す `gh run rerun`(最新の review の実行)と draft→Ready、読むだけの gh。
+- 範囲の外(タスクは、流す前に束ね役に `ask` でコマンドをそのまま添えて上げ、ユーザーの OK が返ってから流す。hook が止めないものは控え無しでそのまま流し、hook が止めるものは束ね役が控えを書く):issue の作成・編集・コメント、PR へのコメント・レビューの投稿、PR のラベル(`マージ予約` を含む)・向き先・レビュアーの変更、`pr close`、リリース、他人のリポジトリへの書き込み(コメントも)、`gh api` の書き込み、上の表で hook が止めるもの。マージはしない。
+- settings.json の deny や auto mode に止められたら、言い換えたり別の形で流し直したりせずに、そのコマンドをそのまま添えて `ask` で上げる。OK が下りても、auto mode の判定は控えでは変わらないので、窓口がユーザーに許可の仕方を相談する。
+
+hook は Bash のコマンドを `;`・`&&`・`|`・改行で区切り、各区切りの先頭の語で見る。引用符の中の文字列には反応しない。`gh-upstream`(dotfiles の、gh の OAuth のログインで流す明示のコマンド。ふだんの gh は ghtkn の App で流す)は、先頭の語でも、包みやシェルに渡した文字列の中でも、gh と同じに判定する(push・PR の出し先を見て、マージは断る)。前の区切りの `cd` は追う。`timeout`・`nice`・`env`(`-S` の中身も)などの前置き、`if`・`then`・`{` などの予約語、`2>&1` などのリダイレクトは外して見る。中のコマンドを流す包みも外し、中で流れるコマンドを、じかに流したときと同じ判定にかける:`nix run <flake>#<パッケージ> [-- 引数]`(パッケージの名前が実行ファイル。`gitFull` などは git、`gh`・`github-cli` は gh と見る)、`nix shell`・`nix develop` の `-c`/`--command` のあと、`npx`・`npm exec`・`pnpm dlx`・`pnpm exec`・`yarn dlx`・`bunx`・`bun x`・`uvx`・`uv run`・`pipx run`・`op run --`・`mise x --`・`direnv exec .`・`,`(comma)・`poetry run`・`pdm run`・`hatch run`・`rye run`・`pixi run`・`bundle exec`・`devbox run`・`dotenvx run --`・`ghtkn exec --`。`ghtkn exec`(ghtkn 0.4.3)は `-e`/`--env`・`-m`/`--min-expiration`・`--continue-on-error` と大域の `-c`/`--config`・`--log-level` だけを読み、表に無いオプション、`--` の前の位置引数、`--` が無い形、`--` のあとが `-` で始まる形、サブコマンドの前の1つのダッシュの長い語(`-config x` は pflag では `-c onfig` だが、読み違いを避ける)で git・gh の語が出てくれば上げる。`-e NAME[:app]` で入れる名前(`\w+` で読めなければ上げる)は前置きの `VAR=` と同じに見る:`GH_TOKEN`・`GITHUB_TOKEN` はトークンを渡すだけで出し先を変えないので通し、`GH_REPO`・`GH_HOST` などの出し先を変える名前なら上げる。`GH_TOKEN=$(ghtkn get …) gh …` は、置換の中の `ghtkn get` は外向きでないので通し、外の gh をふだんどおり判定する。`ghtkn` のほかのサブコマンド(`auth`・`agent`・`git-credential`・`get`・`revoke` など)は git・gh を流さず、リポジトリへの書き込みもしないので通す(表に無いサブコマンドの語は、大域のオプションの読み違いかもしれないので、git・gh が出てくれば上げる)。`ghtkn get`・`ghtkn git-credential get` はトークンを標準出力に出すので、エージェントは流さない(hook はこれを止めない。値は `ghtkn exec` で子プロセスに渡す)。包みの作業場所を変えるオプション(`uv --directory`・`pnpm -C`/`--filter`・`npm --prefix`・`mise -C`、`direnv exec <別の場所>`)や、表に無いオプションのあとに位置引数が続く形で git・gh が出てくれば上げる。`op run`・`uv run` の `--env-file` と、`source`・`.` で読むファイルは、作業場所から開いて名前だけを見る(値は読まない。読めない、または同じコマンドで `cd` したあとの相対パスなら上げる)。`op run --environment`・`dotenvx run` は読み込む環境が見えないので、git・gh を流せば上げる。文字列で渡す形(`nix-shell --run '…'`、`npx -c '…'` など)は `bash -c` と同じに、`-c` の無い `nix shell`・`nix develop`・`nix-shell` は標準入力を読むシェルと同じに見る。中身を確かめられない包み(ref から実行ファイルが決まらない `nix run github:cli/cli`・`--expr`、`--` の無い `mise x` など)で git・gh の語が出てくれば上げる。控えとの照合も、この判定で止まる区切りの範囲で比べる。コマンド置換(`` ` ``・`$(…)`)の中も同じように見る。役はセッションの始まりに決めて控えるので、途中で `cd` しても、圧縮や再開のあとも外れない。hook が落ちたときは、外向きの操作を通さない側に倒す。ただし時間切れ(60 秒)のときは Claude Code がそのまま通すので、抜け道を全部ふさぐものではなく、事故を防ぐ柵として使う。
 
 ### 承認の控え
 
-上げた操作にユーザーの OK が下りたら、束ね役が控えを書いてから、タスクに `reply` で返す。
+hook が上げた操作(上の表の「断る。上げる」の硬い柵)にユーザーの OK が下りたら、束ね役が控えを書いてから、タスクに `reply` で返す。控えは hook の柵を1回だけ開けるもので、マージは控えがあっても通さない。hook が止めない操作(settings.json と auto mode が決めるもの)には控えを書かない。
 
 - 置き場所:`<状態ディレクトリ>/approvals/<id>.json`
 - 中身:`{"id": "<id>", "worktree": "<タスクの worktree の絶対パス>", "dispatch": "<タスクの dispatch id>", "command": "<タスクが添えたコマンド>", "approvedBy": "user", "at": "<日時>"}`

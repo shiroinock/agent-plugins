@@ -1,9 +1,12 @@
-"""desk-hook.py の gh pr edit の判定(と、同じ出し先の確かめ方を使う gh pr create)の試験。
+"""desk-hook.py の gh pr edit・pr create の判定(と、ほかの試験が使う HookCase)の試験。
 
 repo のルートで `python3 -m unittest discover -s plugins/orca-desk/tests -v`。
 hook を本物と同じく標準入力に PreToolUse の出来事を渡して流す。状態ディレクトリは一時の場所に向け、
 リポジトリの情報は repo-cache.json に先に入れておく。gh は、いつも失敗する偽物に差し替える
 (控えに無いリポジトリは確かめられない扱いになる。外には出ない)。
+
+0.4.0 から、hook は gh pr edit を止めない(ラベル・向き先・レビュアー・他人のリポジトリの PR も)。止めるのは
+マージ予約のラベルを付けるもの(マージと同じ柵)だけ。gh pr create は、出し先が自分のリポジトリかをこれまでどおり見る。
 """
 import json
 import os
@@ -19,76 +22,64 @@ MINE = "https://github.com/me/mine.git"
 # 試すコマンドと、流す場所(下の REPOS の名前)。
 PASS = [
     ('gh pr edit 3 --title "新しいタイトル"', "mine"),
-    ("gh pr edit 3 -t 'x' -b 'y'", "mine"),
-    ("gh pr edit --body-file /tmp/body.md", "mine"),
-    ("gh pr edit 3 -F - <<'EOF'\n本文 --add-label x\nEOF", "mine"),
-    ("gh pr edit 3 --title=x --body=y", "mine"),
-    ("gh pr edit 3 -tx -Fbody.md", "mine"),
-    ("gh pr edit 3 --body '--add-label は本文の中の文字'", "mine"),
-    ("gh pr edit 3 -R me/mine --title x", "mine"),
-    ("gh -R me/mine pr edit 3 --title x", "mine"),
-    ("gh pr edit 3 --repo=me/mine -b x", "mine"),
-    ("gh pr edit 3 -Rme/mine -b x", "mine"),
-    ("gh pr edit 3 --repo https://github.com/me/mine -b x", "mine"),
-    ("gh pr edit 3 -R github.com/me/mine --title x", "mine"),
+    ("gh pr edit 3 -F - <<'EOF'\n本文 --add-label マージ予約\nEOF", "mine"),
+    ("gh pr edit 3 --body '--add-label マージ予約 は本文の中の文字'", "mine"),
     ("gh pr edit https://github.com/me/mine/pull/3 --title x", "mine"),
-    ("cd ../mine && gh pr edit 3 --title x 2>&1", "forked"),
-    ("gh pr edit shiroinock/butterflyfish --title x", "mine"),  # / を含むブランチ名は URL と見ない
-    ("gh pr edit 3 --title x", "base"),  # set-default が origin(自分のリポジトリ)を指す
+    # 0.3 では上げていたもの。取り返しがつくので hook では止めない(auto mode と settings.json に任せる)
+    ("gh pr edit 3 --add-label bug", "mine"),
+    ("gh pr edit 3 --title x --remove-label マージ予約", "mine"),
+    ("gh pr edit 3 --base develop", "mine"),
+    ("gh pr edit 3 --add-reviewer someone -t x", "mine"),
+    ("gh pr edit 3 --milestone=v1", "mine"),
+    ("gh pr edit 3 4 --title x", "mine"),
+    ("gh pr edit 3 -R other/theirs --title x", "mine"),
+    ("gh pr edit https://github.com/other/theirs/pull/3 --title x", "mine"),
+    ("gh pr edit 3 --title x", "forked"),
+    ("gh pr edit 3 --title x", "multi"),
+    ("gh issue edit 3 --add-label bug", "mine"),
+    ("gh pr create --title x --body y --label bug", "mine"),
+    # pr create は出し先が自分のリポジトリならそのまま
     ("gh pr create --title x --body y", "mine"),
+    ("gh pr create -R me/mine --title x --body y", "mine"),
+    ("cd ../mine && gh pr create --title x --body y 2>&1", "forked"),
+    ("gh pr create --title x --body y", "base"),  # set-default が origin(自分のリポジトリ)を指す
     ("export GIT_DIR=/tmp/x.git; make test", "mine"),  # git・gh を流さなければ環境変数は見ない
 ]
 
 # 断って上げるもの。3つ目は理由の文に入るはずの言葉。
 REFUSE = [
-    # タイトルと本文のほかの引数
-    ("gh pr edit 3 --add-label マージ予約", "mine", "--add-label"),
-    ("gh pr edit 3 --title x --remove-label マージ予約", "mine", "--remove-label"),
-    ("gh pr edit 3 --base develop", "mine", "--base"),
-    ("gh pr edit 3 -B develop", "mine", "-B"),
-    ("gh pr edit 3 --add-reviewer someone -t x", "mine", "--add-reviewer"),
-    ("gh pr edit 3 --add-assignee @me", "mine", "--add-assignee"),
-    ("gh pr edit 3 -m v1 -b x", "mine", "-m"),
-    ("gh pr edit 3 --milestone=v1", "mine", "--milestone"),
-    ("gh pr edit 3 --add-project p", "mine", "--add-project"),
-    ("gh pr edit 3 --title x --body y --add-label z", "mine", "--add-label"),
-    ("gh pr edit 3 4 --title x", "mine", "2つ以上"),
-    # -R・URL で他人のリポジトリ・フォーク・確かめられないもの・別のホスト
-    ("gh pr edit 3 -R other/theirs --title x", "mine", ""),
-    ("gh -R other/theirs pr edit 3 --title x", "mine", ""),
-    ("gh pr edit 3 --repo=other/theirs --title x", "mine", ""),
-    ("gh pr edit 3 -Rother/theirs --title x", "mine", ""),
-    ("gh pr edit 3 -R me/forked --title x", "mine", ""),
-    ("gh pr edit 3 -R me/unknown --title x", "mine", ""),
-    ("gh pr edit 3 -R ghe.example.com/me/mine --title x", "mine", ""),
-    ("gh pr edit 3 --repo=https://ghe.example.com/me/mine --title x", "mine", ""),
-    ("gh pr edit 3 --repo=https://evil.example/github.com/me/mine --title x", "mine", ""),
-    ("gh pr edit https://github.com/other/theirs/pull/3 --title x", "mine", ""),
-    ("gh pr edit https://github.com/other/theirs/pull/3 -R me/mine --title x", "mine", ""),
-    ("gh pr edit https://example.com/me/mine/pull/3 --title x", "mine", ""),
-    ("gh pr edit http://github.com/other/theirs/pull/3/files --title x", "mine", ""),
-    ("gh pr create -R other/theirs --title x --body y", "mine", ""),
-    ("gh pr create -R ghe.example.com/me/mine --title x --body y", "mine", ""),
-    # -R も URL も無いとき、gh が選びうるリポジトリ(全部のリモート・set-default)を全部見る
-    ("gh pr edit 3 --title x", "forked", ""),
-    ("cd ../forked && gh pr edit 3 --title x", "mine", ""),
-    ("gh pr edit 3 --title x", "multi", ""),  # upstream が他人のリポジトリ
-    ("gh pr create --title x --body y", "multi", ""),
-    ("gh pr edit 3 --title x", "resolved", ""),  # gh repo set-default other/theirs
-    ("gh pr edit 3 --title x", "lookalike", ""),  # github.com に似た別のホスト
-    ("gh pr edit 3 --title x", "noremote", ""),
-    ("gh pr edit 3 -t -Rme/mine", "multi", ""),  # -R に見えるがタイトルの値
-    ("gh pr create -t -Rme/mine -b y", "multi", ""),
+    # マージ予約のラベルを付ける(自動マージに乗るので、マージと同じ柵)
+    ("gh pr edit 3 --add-label マージ予約", "mine", "マージ予約"),
+    ("gh pr edit 3 --add-label=マージ予約", "mine", "マージ予約"),
+    ("gh pr edit 3 --title x --add-label bug,マージ予約", "mine", "マージ予約"),
+    ('gh pr edit 3 --add-label "$LABEL"', "mine", "マージ予約"),
+    ("gh pr edit 3 --add-label $(cat label.txt)", "mine", "マージ予約"),
+    ("gh issue edit 3 --add-label マージ予約", "mine", "マージ予約"),
+    ("gh pr create --title x --body y --label マージ予約", "mine", "マージ予約"),
+    ("gh pr create --title x --body y -lマージ予約", "mine", "マージ予約"),
+    ("gh pr edit 3 -R other/theirs --add-label マージ予約", "mine", "マージ予約"),
+    # pr create の出し先が他人のリポジトリ・フォーク・確かめられないもの・別のホスト
+    ("gh pr create -R other/theirs --title x --body y", "mine", "自分のリポジトリ"),
+    ("gh -R other/theirs pr create --title x --body y", "mine", "自分のリポジトリ"),
+    ("gh pr create --repo=me/forked --title x --body y", "mine", "自分のリポジトリ"),
+    ("gh pr create -R me/unknown --title x --body y", "mine", "自分のリポジトリ"),
+    ("gh pr create -R ghe.example.com/me/mine --title x --body y", "mine", "自分のリポジトリ"),
+    # -R が無いとき、gh が選びうるリポジトリ(全部のリモート・set-default)を全部見る
+    ("gh pr create --title x --body y", "forked", "自分のリポジトリ"),
+    ("cd ../forked && gh pr create --title x --body y", "mine", "自分のリポジトリ"),
+    ("gh pr create --title x --body y", "multi", "自分のリポジトリ"),  # upstream が他人のリポジトリ
+    ("gh pr create --title x --body y", "resolved", "自分のリポジトリ"),  # gh repo set-default other/theirs
+    ("gh pr create --title x --body y", "lookalike", "自分のリポジトリ"),  # github.com に似た別のホスト
+    ("gh pr create --title x --body y", "noremote", "自分のリポジトリ"),
+    ("gh pr create -t -Rme/mine -b y", "multi", "自分のリポジトリ"),  # -R に見えるがタイトルの値
     # 出し先を変える環境変数
-    ("GH_REPO=other/theirs gh pr edit 3 -t x", "mine", "GH_REPO"),
-    ("export GH_REPO=other/theirs && gh pr edit 3 --title x", "mine", "GH_REPO"),
+    ("GH_REPO=other/theirs gh pr create -t x -b y", "mine", "GH_REPO"),
     ("export GH_HOST=ghe.example.com; gh pr create --title x --body y", "mine", "GH_HOST"),
     ("GH_REPO=other/theirs; export GH_REPO; gh pr edit 3 -t x", "mine", "GH_REPO"),
     ("set -a; GH_REPO=other/theirs; gh pr edit 3 -t x", "mine", "GH_REPO"),
     ("GIT_DIR=/tmp/x.git git push origin feature", "mine", "GIT_DIR"),
     # これまでどおりのもの
     ("echo 'gh pr edit 3 --add-label x' | bash", "mine", "標準入力"),
-    ("gh pr comment 3 --body x", "mine", ""),
     ("gh pr merge 3", "mine", "マージしない"),
 ]
 

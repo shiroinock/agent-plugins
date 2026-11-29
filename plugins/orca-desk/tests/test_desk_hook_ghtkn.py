@@ -42,18 +42,18 @@ REFUSE = [
     # 素通りしていた形の回帰
     ("ghtkn exec -e GH_TOKEN:write -- gh pr merge 1", "マージしない"),
     ("ghtkn exec -- gh pr merge 1", "マージしない"),
-    ("ghtkn exec -- gh issue create --title x", "gh issue"),
-    ("ghtkn exec -e GH_TOKEN -- gh pr edit 3 --add-label マージ予約", "--add-label"),
+    ("ghtkn exec -- gh repo delete me/old --yes", "gh repo delete"),
+    ("ghtkn exec -e GH_TOKEN -- gh pr edit 3 --add-label マージ予約", "マージ予約"),
     ("ghtkn exec -e GH_TOKEN -- gh pr create -R other/theirs --title x --body y", "自分のリポジトリ"),
-    ("ghtkn exec -e GH_TOKEN -- gh api -X POST repos/me/mine/issues", "gh api"),
+    ("ghtkn exec -e GH_TOKEN -- gh api -X PUT repos/me/mine/pulls/3/merge", "マージしない"),
     ("ghtkn exec -- git push --force origin feature", "force"),
     ("ghtkn exec -- git push origin main", "既定ブランチ"),
     ("ghtkn -c x.yaml exec -e GH_TOKEN -- gh pr merge 1", "マージしない"),
     ("nix run nixpkgs#ghtkn -- exec -- gh pr merge 1", "マージしない"),
-    ("timeout 60 ghtkn exec -- gh issue create", "gh issue"),
-    ("echo $(ghtkn exec -- gh issue create)", "gh issue"),
+    ("timeout 60 ghtkn exec -- gh repo delete me/old", "gh repo delete"),
+    ("echo $(ghtkn exec -- gh repo delete me/old)", "gh repo delete"),
     ("ghtkn exec -- bash -c 'gh pr merge 3'", "マージしない"),
-    ("ghtkn exec -- npx gh issue create", "gh issue"),
+    ("ghtkn exec -- npx gh repo delete me/old", "gh repo delete"),
     # 出し先を変える環境変数を -e で入れる
     ("ghtkn exec -e GH_REPO -- gh pr view 3", "GH_REPO"),
     ("ghtkn exec -e GH_HOST:app -- gh pr view 3", "GH_REPO"),
@@ -77,7 +77,7 @@ REFUSE = [
     ("ghtkn exec -env -- -- gh pr merge 1", "包み"),
     # ghtkn get の値を流す形でも、外の gh はふだんどおり
     ("GH_TOKEN=$(ghtkn get) gh pr merge 3", "マージしない"),
-    ("GH_TOKEN=$(ghtkn get) gh issue create", "gh issue"),
+    ("GH_TOKEN=$(ghtkn get) gh repo delete me/old", "gh repo delete"),
 ]
 
 

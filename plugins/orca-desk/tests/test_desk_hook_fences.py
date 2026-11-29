@@ -1,0 +1,156 @@
+"""desk-hook.py が、取り返しのつかない外向きの操作(硬い柵)だけを止めることの試験。
+
+repo のルートで `python3 -m unittest discover -s plugins/orca-desk/tests -v`。
+0.4.0 から、hook が止めるのは次だけ。ほかの gh の書き込み(issue・コメント・run rerun・pr ready・ラベルなど)と
+読むだけの gh は、一覧に頼らずに通し、settings.json の allow / deny と auto mode に任せる。
+
+- 既定ブランチへの push、force push、ブランチ・タグの削除、タグの push、一括の push
+- マージ(gh pr merge、gh api のマージ、graphql の mergePullRequest など)と、マージ予約のラベル
+- 他人のリポジトリ・フォークから upstream への push・PR
+- 取り返しのつかない gh(repo delete、既定ブランチを書き換える repo sync・merge-upstream、ref・ファイルの書き換え)
+- 中身を確かめられない包み(bash -c・xargs・パイプでシェルへ・GH_REPO= など・gh の別名や拡張)
+"""
+import json
+import os
+import unittest
+
+from test_desk_hook_pr_edit import HookCase
+
+# 0.3 では上げていたが、0.4.0 からは hook では止めないもの。
+PASS = [
+    # 読むだけ(一覧に無いものも)
+    "gh repo list",
+    "gh repo list shiroinock --limit 100 --json name",
+    "gh pr view 3 --comments",
+    "gh run view 123 --log-failed",
+    "gh api repos/me/mine/pulls/3/comments",
+    "gh api -X GET search/issues -f q=x",
+    "gh api graphql -f query='query { viewer { login } }'",
+    "gh gist list",
+    "gh cache list",
+    "gh --version",
+    # 取り返しのつく書き込み
+    "gh issue create --title x --body y",
+    "gh issue edit 40 --body-file body.md",
+    "gh issue comment 40 --body x",
+    "gh issue close 40",
+    "gh pr comment 3 --body x",
+    "gh pr ready 3",
+    "gh pr ready 3 --undo",
+    "gh pr close 3",
+    "gh pr review 3 --comment -b x",
+    "gh run rerun 123",
+    "gh run rerun 123 --failed",
+    "gh workflow run ci.yml",
+    "gh label create x",
+    "gh release create v1 --notes x",
+    "gh pr comment 3 --body x -R other/theirs",
+    "gh api -X POST repos/me/mine/issues/3/comments -f body=x",
+    "gh api repos/{owner}/{repo}/issues/3/labels -f 'labels[]=bug'",
+    "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"y\"}) { clientMutationId } }'",
+    "gh api -X POST repos/me/mine/pulls -f head=x -f base=main",
+    "gh api -X POST repos/{owner}/{repo}/pulls -f head=x -f base=main",
+    # 前もって OK の push
+    "git push origin feature",
+]
+
+# 止めるもの。2つ目は理由の文に入るはずの言葉。
+REFUSE = [
+    # push
+    ("git push origin main", "既定ブランチ"),
+    ("git push origin HEAD:main", "既定ブランチ"),
+    ("git push origin feature:refs/heads/main", "既定ブランチ"),
+    ("git push --force origin feature", "force"),
+    ("git push --force-with-lease origin feature", "force"),
+    ("git push -f origin feature", "force"),
+    ("git push origin +feature", "force"),
+    ("git push origin --delete feature", "削除"),
+    ("git push origin :feature", "削除"),
+    ("git push --all origin", "一括"),
+    ("git push --mirror origin", "一括"),
+    ("git push --tags origin", "一括"),
+    ("git push upstream feature", "自分のリポジトリ"),
+    ("git -C ../forked push origin feature", "自分のリポジトリ"),
+    # マージ
+    ("gh pr merge 3", "マージしない"),
+    ("gh pr merge 3 --auto --merge", "マージしない"),
+    ("gh -R me/mine pr merge 3", "マージしない"),
+    ("gh api -X PUT repos/me/mine/pulls/3/merge", "マージしない"),
+    ("gh api --method=PUT /repos/{owner}/{repo}/pulls/3/merge", "マージしない"),
+    ("gh api -XPUT https://api.github.com/repos/me/mine/pulls/3/merge", "マージしない"),
+    ("gh api repos/me/mine/merges -f base=main -f head=feature", "マージしない"),
+    ("gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+     "マージしない"),
+    ("gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
+     "マージしない"),
+    # マージ予約のラベル
+    ("gh pr edit 3 --add-label マージ予約", "マージ予約"),
+    ("gh api repos/me/mine/issues/3/labels -f 'labels[]=マージ予約'", "マージ予約"),
+    ("gh api repos/me/mine/issues/3/labels --input labels.json", "マージ予約"),
+    ("gh api graphql -f query='mutation { addLabelsToLabelable(input: {}) { clientMutationId } }'", "graphql"),
+    # 他人のリポジトリ・フォークから upstream への PR
+    ("gh pr create -R other/theirs --title x --body y", "自分のリポジトリ"),
+    ("gh api -X POST repos/other/theirs/pulls -f head=me:x -f base=main", "自分のリポジトリ"),
+    ("gh api -X POST repos/me/forked/pulls -f head=x -f base=main", "自分のリポジトリ"),
+    # 取り返しのつかない gh
+    ("gh repo delete me/old --yes", "repo delete"),
+    ("gh api -X DELETE repos/me/old", "削除"),
+    ("gh repo sync me/forked", "repo sync"),
+    ("gh api -X POST repos/me/forked/merge-upstream -f branch=main", "merge-upstream"),
+    ("gh api -X PATCH repos/me/mine/git/refs/heads/main -f sha=abc -F force=true", "ref"),
+    ("gh api -X DELETE repos/me/mine/git/refs/heads/feature", "ref"),
+    ("gh api -X PUT repos/me/mine/contents/README.md -f message=x -f content=eA==", "ref"),
+    ("gh api graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { oid } } }'", "graphql"),
+    ("gh api graphql -F query=@mutation.graphql", "graphql"),
+    ("gh api -X PUT \"$ENDPOINT\"", "書き込み先"),
+    # 中身を確かめられない包み
+    ("bash -c 'gh repo list'", "シェル"),
+    ("echo 3 | xargs gh pr view", "シェル"),
+    ("echo 'gh repo list' | bash", "標準入力"),
+    ("GH_REPO=other/theirs gh issue list", "GH_REPO"),
+    ("gh my-alias 3", "別名"),
+    ("gh co-merge 3", "別名"),
+    ("gh extension exec merge-all", "拡張"),
+]
+
+
+class FenceTest(HookCase):
+    def test_pass(self):
+        for command in PASS:
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(command, "mine"))
+
+    def test_refuse(self):
+        for command, word in REFUSE:
+            with self.subTest(command=command):
+                why = self.hook(command, "mine")
+                self.assertIsNotNone(why)
+                self.assertIn(word, why)
+
+
+class ApprovalTest(HookCase):
+    """控えは、硬い柵で上げたものにだけ効く。マージは控えがあっても断る。"""
+
+    def approve(self, command):
+        d = os.path.join(self.state, "approvals")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "a.json"), "w") as f:
+            json.dump({"id": "a", "worktree": os.path.join(self.ws, "mine"), "command": command,
+                       "approvedBy": "user"}, f)
+
+    def test_fence_once(self):
+        command = "git push origin main"
+        self.approve(command)
+        self.assertIsNone(self.hook(command, "mine"))
+        self.assertIsNotNone(self.hook(command, "mine"))  # 控えは1回で消える
+
+    def test_merge_never(self):
+        for command in ("gh pr merge 3", "gh api -X PUT repos/me/mine/pulls/3/merge"):
+            with self.subTest(command=command):
+                self.approve(command)
+                self.assertIsNotNone(self.hook(command, "mine"))
+                os.remove(os.path.join(self.state, "approvals", "a.json"))
+
+
+if __name__ == "__main__":
+    unittest.main()
