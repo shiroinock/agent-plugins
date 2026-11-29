@@ -79,11 +79,11 @@ hook は、タスクのセッションで `gh pr create` が通ると、出力�
 | 操作 | タスクの hook |
 |---|---|
 | 既定ブランチへの push、force push(`--force`・`-f`・`+ref`)、リモートのブランチ・タグの削除、タグの push、`--all`・`--mirror`・`--prune` の一括の push | 断る。上げる |
-| マージ(`gh pr merge`、`gh api` の `pulls/<n>/merge`・`merges`、graphql の `mergePullRequest`・`enablePullRequestAutoMerge`・`mergeBranch`) | いつも断る。控えがあっても通さない。マージ予約からの自動マージに任せる |
-| `マージ予約` のラベルを付けるもの(`gh pr edit`・`gh issue edit` の `--add-label`、`gh pr create`・`gh issue create` の `-l`/`--label`、`gh api` の `issues/<n>/labels`。付けるラベルが変数やファイルで確かめられないものも)、graphql の `addLabelsToLabelable` | 断る。上げる(自動マージに乗るので、マージと同じ柵) |
-| 他人のリポジトリ・フォークへの push、フォークから upstream への PR、他人のリポジトリへの PR(`gh pr create` と `gh api` の `POST repos/<o>/<r>/pulls`) | 断る。上げる |
+| マージ(`gh pr merge`、`gh api` の `pulls/<n>/merge`・`merges`、graphql の `mergePullRequest`・`enablePullRequestAutoMerge`・`enqueuePullRequest`・`mergeBranch`) | いつも断る。控えがあっても通さない。マージ予約からの自動マージに任せる |
+| `マージ予約` のラベルを付けるもの(`gh pr edit`・`gh issue edit` の `--add-label`、`gh pr create`・`gh issue create` の `-l`/`--label`、`gh api` の `issues/<n>/labels` と `PATCH issues/<n>` の `labels`。付けるラベルが変数やファイルで確かめられないものも。`マージ予約候補` のような別のラベルは当てない)、graphql の `addLabelsToLabelable` | 断る。上げる(自動マージに乗るので、マージと同じ柵) |
+| 他人のリポジトリ・フォークへの push、フォークから upstream への PR、他人のリポジトリへの PR(`gh pr create` と `gh api` の `POST repos/<o>/<r>/pulls`。graphql の `createPullRequest` は出し先を確かめられないのでいつも上げる) | 断る。上げる |
 | ほかの取り返しのつかない gh:`gh repo delete`・`gh api -X DELETE repos/<o>/<r>`、既定ブランチを書き換える `gh repo sync`・`merge-upstream`、`gh api` での ref・ファイルの書き換え(`git/refs`・`contents/`、graphql の `updateRef(s)`・`createRef`・`deleteRef`・`createCommitOnBranch`)、書き込み先が変数の `gh api` | 断る。上げる |
-| 中身を確かめられない包み:`bash -c`・`xargs` などに包んだもの、パイプや heredoc でシェルに流したもの、中身を確かめられない `nix run` などの包み越しのもの、`GH_REPO` などの出し先を変える環境変数を触るコマンドの `git`・`gh`、gh の別名(`gh alias`)・拡張(`gh extension exec` も)、graphql の本文をファイルから読むもの | 断る。上げる |
+| 中身を確かめられない包み:`bash -c`・`xargs` などに包んだもの、パイプや heredoc でシェルに流したもの、中身を確かめられない `nix run` などの包み越しのもの、`GH_REPO` などの出し先を変える環境変数を触るコマンドの `git`・`gh`、gh の別名(`gh alias`)・拡張(`gh extension exec` も)、graphql の本文をファイルや変数から読むもの(`--input`・`-F query=@file`・`-f query="$Q"` など、`query=` の値に `{` が見えないもの) | 断る。上げる |
 | 上のどれでもない `git push`(自分のリポジトリの作業ブランチ)と `gh pr create`(自分のリポジトリあて) | 通す |
 | それ以外の `gh` すべて(読むだけのもの、issue・コメント・レビューの投稿、`gh pr edit`(タイトル・本文・ラベル・向き先・レビュアー)、`gh pr ready`・`gh run rerun`・`gh pr close`・`gh label`・`gh release`・`gh api` の書き込みなど) | 通す(hook では止めない。settings.json と auto mode が決める) |
 

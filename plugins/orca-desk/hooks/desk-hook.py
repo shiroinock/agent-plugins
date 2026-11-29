@@ -733,18 +733,22 @@ def label_values(words):
     return out
 
 
+# 語の中のマージ予約(`labels[]=マージ予約`・`"マージ予約"` など)。`マージ予約候補` のような別のラベルには当てない。
+MERGE_LABEL_RE = re.compile(r"(?:^|[\s=,\[\]\"':])" + MERGE_LABEL + r"(?:$|[\s,\[\]\"'}])")
+
+
 def adds_merge_label(words):
-    """マージ予約を付けるか、付けるラベルを確かめられない(変数・コマンド置換)か。"""
-    return any(MERGE_LABEL in v or "$" in v or "`" in v for v in label_values(words))
+    """マージ予約を付けるか、付けるラベルを確かめられない(変数・コマンド置換)か。ラベルはカンマで分けて比べる。"""
+    return any(MERGE_LABEL in [x.strip() for x in v.split(",")] or "$" in v or "`" in v for v in label_values(words))
 
 
 # gh api のオプションのうち値を取るもの。
 GH_API_VALUES = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field", "--input", "-q", "--jq",
                  "-t", "--template", "--cache", "--hostname", "-p", "--preview"}
 # graphql のミューテーションのうち、マージするもの(断る)と、ref・コミット・ラベルを書き換えるもの(上げる)。
-GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b")
+GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b")
 GRAPHQL_FENCED = re.compile(r"\b(?:updateRefs?|createRef|deleteRef|createCommitOnBranch|addLabelsToLabelable"
-                            r"|deleteRepository)\b")
+                            r"|createPullRequest|deleteRepository)\b")
 
 
 def api_method(words):
@@ -788,6 +792,21 @@ def hidden_body(words):
     return False
 
 
+def opaque_query(words):
+    """graphql の query の値に、本文そのもの(`{` を含む)が見えないか(`-f query="$Q"` など)。"""
+    for i, w in enumerate(words):
+        value = None
+        if w in ("-f", "-F", "--field", "--raw-field") and i + 1 < len(words):
+            value = words[i + 1]
+        elif w.startswith(("--field=", "--raw-field=")):
+            value = w.split("=", 1)[1]
+        elif re.fullmatch(r"-[fF].+", w):
+            value = w[2:]
+        if value is not None and value.startswith("query=") and "{" not in value:
+            return True
+    return False
+
+
 MERGE_NEVER = "エージェントはマージしない。マージ予約からの自動マージに任せる"
 MERGE_LABEL_WHY = f"{MERGE_LABEL} のラベルを付けるのは、マージと同じくそのたびに OK が要る(付けるラベルを確かめられないときも)"
 
@@ -802,8 +821,8 @@ def check_api(words, cwd):
             return "never", MERGE_NEVER
         if GRAPHQL_FENCED.search(text):
             return "ask-up", "gh api graphql での ref・コミット・ラベルの書き換えは、既定ブランチや force かを確かめられない"
-        if hidden_body(words):
-            return "ask-up", "gh api graphql の本文をファイルから読むと、中身を確かめられない"
+        if hidden_body(words) or opaque_query(words):
+            return "ask-up", "gh api graphql の本文をファイルや変数から読むと、中身を確かめられない"
         return "ok", ""
     method = api_method(words)
     if method == "GET":
@@ -827,8 +846,10 @@ def check_api(words, cwd):
         repos = list(default_repos(cwd)) if "{" in owner + repo else [(owner, repo)]
         if not all_own(repos):
             return "ask-up", "PR の出し先が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
-    if re.fullmatch(r"/issues/[^/]+/labels(?:/.*)?", tail) and (
-            MERGE_LABEL in text or "$" in text or "`" in text or hidden_body(words)):
+    labels = re.fullmatch(r"/issues/[^/]+/labels(?:/.*)?", tail)
+    issue = re.fullmatch(r"/issues/[^/]+", tail)  # PATCH の labels でも付けられる(PR も issue の番号で引ける)
+    if (labels or issue) and (MERGE_LABEL_RE.search(text) or hidden_body(words)
+                              or ((labels or "labels" in text) and ("$" in text or "`" in text))):
         return "ask-up", MERGE_LABEL_WHY
     return "ok", ""
 

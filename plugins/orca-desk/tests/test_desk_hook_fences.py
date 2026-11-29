@@ -50,6 +50,11 @@ PASS = [
     "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"y\"}) { clientMutationId } }'",
     "gh api -X POST repos/me/mine/pulls -f head=x -f base=main",
     "gh api -X POST repos/{owner}/{repo}/pulls -f head=x -f base=main",
+    # codex-review:よく似た別のラベル、issue の本文の書き換え
+    "gh pr edit 42 --add-label マージ予約候補",
+    "gh api repos/me/mine/issues/3/labels -f 'labels[]=マージ予約候補'",
+    "gh api -X PATCH repos/me/mine/issues/3 -f body=\"$BODY\"",
+    "gh api graphql -f query='query($n: Int!) { repository(owner: \"me\", name: \"mine\") { pullRequest(number: $n) { title } } }' -F n=3",
     # 前もって OK の push
     "git push origin feature",
 ]
@@ -103,6 +108,15 @@ REFUSE = [
     ("gh api graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { oid } } }'", "graphql"),
     ("gh api graphql -F query=@mutation.graphql", "graphql"),
     ("gh api -X PUT \"$ENDPOINT\"", "書き込み先"),
+    # codex-review:変数の本文、マージキュー、graphql の PR 作成、issue の PATCH のラベル
+    ("gh api graphql -f query=\"$Q\"", "graphql"),
+    ("gh api graphql -f query=\"$(cat merge.graphql)\"", "graphql"),
+    ("gh api graphql -f query='mutation { enqueuePullRequest(input: {}) { clientMutationId } }'", "マージしない"),
+    ("gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'", "graphql"),
+    ("gh api -X PATCH repos/me/mine/issues/3 -f 'labels[]=マージ予約'", "マージ予約"),
+    ("gh api -X PATCH repos/me/mine/issues/3 -f \"labels[]=$L\"", "マージ予約"),
+    ("gh api -X PATCH repos/me/mine/issues/3 --input patch.json", "マージ予約"),
+    ("gh pr edit 3 --add-label 'bug, マージ予約'", "マージ予約"),
     # 中身を確かめられない包み
     ("bash -c 'gh repo list'", "シェル"),
     ("echo 3 | xargs gh pr view", "シェル"),
