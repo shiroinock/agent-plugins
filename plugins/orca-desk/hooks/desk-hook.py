@@ -347,8 +347,12 @@ def file_names(mark, cwd, moved):
     except (OSError, UnicodeDecodeError):
         return {UNKNOWN_ENV}
     if kind == SOURCED:
-        return {n for n in RISKY_ENV if re.search(r"\b" + n + r"\b", text)} | \
-            set(re.findall(r"\b" + RISKY_ENV_PREFIX + r"\w*", text))
+        # 値を入れる・消す側に出る名前だけを拾う(NAME=・export/unset/declare … NAME・for NAME)。
+        # "$HOME/bin" のように値を読むだけの所は見ない
+        got = set(re.findall(r"(?<![\w$])([A-Za-z_]\w*)\+?=", text))
+        for m in re.finditer(r"(?:^|[\s;&|(])(?:export|unset|declare|typeset|local|readonly|for|read)\s+([^\n;&|]*)", text):
+            got |= {w for w in re.findall(r"(?<![\w$-])([A-Za-z_]\w*)", m.group(1))}
+        return {n for n in got if is_risky_env(n)}
     return {m.group(1) for m in (re.match(r"\s*(?:export\s+)?(\w+)\s*=", line) for line in text.splitlines()) if m}
 
 
@@ -495,6 +499,17 @@ RISKY_ENV = ("GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_DIR", "GIT_WORK_T
 # この形で始まる名前も同じに見る(GIT_CONFIG_PARAMETERS・GIT_CONFIG_COUNT/KEY_<n>/VALUE_<n>・GIT_CONFIG_GLOBAL など、
 # git の設定を足して push 先をずらせるもの)。
 RISKY_ENV_PREFIX = "GIT_CONFIG"
+# GIT_ で始まる名前は、許す表のもののほかを出し先・流すものを変えうると見る(GIT_EDITOR・GIT_SSH_COMMAND・
+# GIT_EXTERNAL_DIFF・GIT_EXEC_PATH・GIT_NAMESPACE・GIT_ASKPASS・GIT_PAGER など。-c で上げるものと同じ働き)。
+GIT_SAFE_ENV = re.compile(r"GIT_(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)|GIT_TERMINAL_PROMPT|GIT_TRACE\w*|"
+                          r"GIT_OPTIONAL_LOCKS|GIT_LITERAL_PATHSPECS|GIT_FLUSH|GIT_MERGE_AUTOEDIT|GIT_PROGRESS_DELAY|"
+                          r"GIT_ADVICE|GIT_NO_REPLACE_OBJECTS")
+
+
+def is_risky_env(name):
+    """出し先・流すものを変えうる環境変数の名前か。"""
+    return name in RISKY_ENV or name == UNKNOWN_ENV or name.startswith(RISKY_ENV_PREFIX) or \
+        (name.startswith("GIT_") and not GIT_SAFE_ENV.fullmatch(name))
 # 引数の名前の変数を触る組み込み(export -n・unset・read・printf -v なども、効き方は見分けずに上げる)。
 SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "unset", "read", "printf", "mapfile", "readarray",
              "getopts", "let"}
@@ -546,6 +561,9 @@ def strip_wrappers(words, names=None):
             words = words[1:]
             while words and words[0].startswith("-"):
                 opt = words.pop(0)
+                if head == "env" and (opt in ("-C", "--chdir") or opt.startswith(("--chdir=",))
+                                      or (opt.startswith("-C") and len(opt) > 2)):
+                    return wrapped(["env", opt] + words)  # 中のコマンドが流れる場所を追えない
                 if head == "env" and (opt in ("-S", "--split-string") or opt.startswith(("-S", "--split-string="))):
                     value = opt.split("=", 1)[1] if "=" in opt else (opt[2:] if len(opt) > 2 and not opt.startswith("--") else (words.pop(0) if words else ""))
                     try:
@@ -580,6 +598,19 @@ GIT_SAFE_FLAGS = {"-p", "--paginate", "-P", "--no-pager", "--no-replace-objects"
 GIT_SAFE_CONFIG = ("user.", "color.", "advice.", "core.quotepath", "i18n.", "log.", "format.")
 # push のように外へ送る、push のほかの git のサブコマンド(出し先も force も確かめないので上げる)。
 GIT_PUSHES = {"send-pack", "http-push", "subtree"}
+
+
+def git_runs_commands(rest):
+    """引数をコマンドとして流す git のサブコマンドか(rebase -x・submodule foreach・bisect run・difftool -x・
+    filter-branch など)。"""
+    if not rest:
+        return False
+    sub, args = rest[0], rest[1:]
+    opt = lambda shorts, longs: any(a in shorts + longs or a.startswith(tuple(l + "=" for l in longs))
+                                    or (a[:2] in shorts and not a.startswith("--")) for a in args)
+    return sub in ("filter-branch", "filter-repo") or (sub == "submodule" and "foreach" in args) or \
+        (sub == "bisect" and "run" in args) or (sub == "rebase" and opt(("-x",), ("--exec",))) or \
+        (sub == "difftool" and opt(("-x",), ("--extcmd",))) or (sub == "mergetool" and opt((), ("--tool",)))
 
 
 def git_args(words, cwd):
@@ -833,7 +864,8 @@ def classify(words, cwd):
         return "ask-up", "コマンドを読めなかった"
     if head == "__wrapped__":
         return "ask-up", "nix・npx などの包み越しの git・gh は、流すコマンドを確かめられない"
-    if head in SHELLS and re.search(r"\bgit\b[^\n]*\bpush\b|\bgh\b", " ".join(words[1:])):
+    if head in SHELLS and re.search(r"\bgit\b[^\n]*\b(?:" + "|".join(map(re.escape, sorted(GIT_PUSHES | {"push"})))
+                                    + r")\b|\bgh\b", " ".join(words[1:])):
         return "ask-up", "シェルや xargs などに包まれた git push・gh は中身を確かめられない"
     if head == "git":
         wcwd, rest, sure = git_args(words, cwd)
@@ -841,6 +873,8 @@ def classify(words, cwd):
             return "ask-up", "git の大域オプション(--git-dir・--work-tree、remote.*・url.*・alias.*・コマンドを流す -c など)で、流すものや push 先が変わりうるので確かめられない"
         if rest[:1] and rest[0] in GIT_PUSHES:
             return "ask-up", f"git {rest[0]} は push と同じく外へ送るが、出し先を確かめられない"
+        if git_runs_commands(rest):
+            return "ask-up", f"git {rest[0]} は引数のコマンドを流すので、中身を確かめられない"
         if rest[:1] == ["push"]:
             ok, why = check_push(rest, wcwd)
             if not ok:
@@ -1055,13 +1089,42 @@ def risky_env(command, cwd=None):
     names = set()
     for n in got[0]:
         names |= file_names(n, cwd, got[2]) if n.startswith((ENV_FILE, SOURCED)) else {n}
-    return any(n in RISKY_ENV or n == UNKNOWN_ENV or n.startswith(RISKY_ENV_PREFIX) for n in names)
+    return any(is_risky_env(n) for n in names)
+
+
+def git_config_write(words):
+    """git の設定やリモートを書き換える区切りか(git config の書き込み、git remote set-url・add など)。"""
+    if os.path.basename(words[0]) != "git":
+        return False
+    rest = git_args(words, "")[1]
+    if rest[:1] == ["remote"]:
+        return len(rest) > 1 and rest[1] not in ("-v", "--verbose", "show", "get-url")
+    if rest[:1] != ["config"]:
+        return False
+    args = rest[1:]
+    if any(a in ("--unset", "--unset-all", "--add", "--replace-all", "--rename-section", "--remove-section",
+                 "-e", "--edit", "set", "unset", "edit", "rename-section", "remove-section") for a in args):
+        return True
+    if any(a.startswith("--get") or a in ("-l", "--list", "get", "list") for a in args):
+        return False
+    return len([a for a in args if not a.startswith("-")]) != 1  # 名前1つだけなら読むだけ
+
+
+def config_then_git(command, cwd=None):
+    """同じコマンドで git の設定・リモートを書き換え、ほかの git・gh も流すか(check_push が確かめる先とずれる)。"""
+    segs = segments(strip_heredocs(command)[0])
+    if not segs:
+        return False
+    writes = [w for w in segs if git_config_write(w)]
+    return bool(writes) and any(os.path.basename(w[0]) in ("git", "gh") and w not in writes for w in segs)
 
 
 # コマンド全体を見る判定。区切りごとの判定では見えないもの。(控えで比べるときの印, 当たるか, 理由)
 WHOLE_CHECKS = (
     ("__stdin_shell__", stdin_shell, "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"),
-    ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)}・{RISKY_ENV_PREFIX}… を触るコマンドの git・gh は出し先を確かめられない"),
+    ("__config_then_git__", config_then_git,
+     "同じコマンドで git の設定やリモートを書き換えてから流す git・gh は、push 先や流すものを確かめられない"),
+    ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)}・{RISKY_ENV_PREFIX}…・GIT_EDITOR などの GIT_… を触るコマンドの git・gh は出し先を確かめられない"),
 )
 
 

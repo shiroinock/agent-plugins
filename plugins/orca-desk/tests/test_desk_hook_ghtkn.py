@@ -6,6 +6,7 @@ repo のルートで `python3 -m unittest discover -s plugins/orca-desk/tests -v
 前置きの `VAR=` と同じに見る(GH_TOKEN・GITHUB_TOKEN は通し、GH_REPO・GH_HOST などは上げる)。
 ghtkn のほかのサブコマンド(get・git-credential・auth・agent など)は git・gh を流さないので、そのまま通す。
 """
+import os
 import unittest
 
 from test_desk_hook_pr_edit import HookCase
@@ -33,6 +34,16 @@ PASS = [
     "ghtkn agent stop",
     "ghtkn git-credential get",
     "git --no-pager -c user.name=x push origin feature",
+    "GIT_TERMINAL_PROMPT=0 git push origin feature",
+    "GIT_AUTHOR_NAME=x git commit -m y",
+    "git config user.name && git push origin feature",
+    "git config --get remote.origin.url && git push origin feature",
+    "git remote -v && git push origin feature",
+    "git config user.name x",
+    "git rebase -i HEAD~2",
+    "env -C ../other-repo make test",
+    # HOME を足しても、値を読むだけのファイルを source するのは通す
+    "source home.sh && gh pr view 3",
     "ghtkn info",
     "ghtkn docs list",
     "ghtkn version",
@@ -102,6 +113,26 @@ REFUSE = [
     ("HOME=/tmp/x ghtkn exec -- git push origin feature", "HOME"),
     ("XDG_CONFIG_HOME=/tmp/x git push origin feature", "XDG_CONFIG_HOME"),
     ("GIT_COMMON_DIR=/tmp/x git push origin feature", "GIT_COMMON_DIR"),
+    # #39 のレビュー(5回目):包み越しの send-pack・同じ働きの環境変数・コマンドを流すサブコマンド・
+    # 前の区切りでの設定の書き換え・env -C
+    ("sudo git send-pack --force https://github.com/me/mine.git main", "シェル"),
+    ("echo | xargs git send-pack --force https://github.com/me/mine.git main", "シェル"),
+    ("GIT_EDITOR='gh pr merge 3;' git commit", "GIT_"),
+    ("GIT_SSH_COMMAND='gh pr merge 3; ssh' git push origin feature", "GIT_"),
+    ("ghtkn exec -- env GIT_EXTERNAL_DIFF=x git diff", "GIT_"),
+    ("git rebase -x 'gh pr merge 3' HEAD~1", "引数のコマンド"),
+    ("git rebase --exec='gh pr merge 3' HEAD~1", "引数のコマンド"),
+    ("ghtkn exec -- git rebase -x 'gh pr merge 3' HEAD~1", "引数のコマンド"),
+    ("git submodule foreach 'git push --force origin main'", "引数のコマンド"),
+    ("git bisect run sh -c 'gh pr merge 3'", "引数のコマンド"),
+    ("git difftool -x 'gh issue create' HEAD", "引数のコマンド"),
+    ("git filter-branch --tree-filter 'x' HEAD", "引数のコマンド"),
+    ("git config remote.origin.pushurl https://github.com/other/theirs && git push origin feature", "書き換え"),
+    ("git remote set-url --push origin https://github.com/other/theirs; ghtkn exec -- git push origin feature", "書き換え"),
+    ("git config alias.p push && git p --force origin main", "書き換え"),
+    ("git config --unset remote.origin.pushurl && git push origin feature", "書き換え"),
+    ("env -C ../other-repo git push origin feature", "包み"),
+    ("ghtkn exec -- env --chdir=../other-repo git push origin feature", "包み"),
     # ghtkn get の値を流す形でも、外の gh はふだんどおり
     ("GH_TOKEN=$(ghtkn get) gh pr merge 3", "マージしない"),
     ("GH_TOKEN=$(ghtkn get) gh issue create", "gh issue"),
@@ -109,6 +140,22 @@ REFUSE = [
 
 
 class GhtknTest(HookCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        mine = os.path.join(cls.ws, "mine")
+        with open(os.path.join(mine, "home.sh"), "w") as f:
+            f.write('export PATH="$HOME/.cargo/bin:$PATH"\n[ -d "$XDG_CONFIG_HOME" ] && echo ok\n')
+        with open(os.path.join(mine, "sethome.sh"), "w") as f:
+            f.write('HOME=/tmp/x\n')
+        with open(os.path.join(mine, "exporthome.sh"), "w") as f:
+            f.write('export GIT_SSH_COMMAND\n')
+
+    def test_sourced_assign(self):
+        for command in ("source sethome.sh && git push origin feature", ". exporthome.sh; git push origin feature"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.hook(command, "mine"))
+
     def test_pass(self):
         for command in PASS:
             with self.subTest(command=command):
