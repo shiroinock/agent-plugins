@@ -19,12 +19,20 @@ COORD = "ctx_coordinator"
 TASK_ROOT = "/orca-desk-test/workspaces"
 DESK_DIR = "/orca-desk-test/desk"
 
-# 受けた引数を1行1件の JSON で記録する偽の orca。FAKE_ORCA_FAIL の文字列を含む send は失敗させる
+# 受けた引数を1行1件の JSON で記録する偽の orca。FAKE_ORCA_FAIL の文字列を含む send は失敗させる。
+# worker-show には FAKE_ORCA_SHOW(JSON の文字列)を返し、無ければ失敗する
 FAKE_ORCA = textwrap.dedent(f"""\
     #!{sys.executable}
     import json, os, sys
     with open(os.environ["FAKE_ORCA_LOG"], "a") as f:
         f.write(json.dumps(sys.argv[1:]) + "\\n")
+    if sys.argv[1:3] == ["orchestration", "worker-show"]:
+        show = os.environ.get("FAKE_ORCA_SHOW")
+        if not show:
+            print("worker-show: 失敗(試し)", file=sys.stderr)
+            sys.exit(1)
+        print(show)
+        sys.exit(0)
     fail = os.environ.get("FAKE_ORCA_FAIL")
     if fail and any(fail in a for a in sys.argv[1:]):
         print("送れない(試し)", file=sys.stderr)
@@ -104,6 +112,8 @@ class Base(unittest.TestCase):
                    GH_CLI_COMMAND=self.gh, FAKE_GH_LOG=self.gh_log,
                    FAKE_GH_STATES=json.dumps(self.gh_states))
         env.update(self.gh_env)
+        if getattr(self, "show", None) is not None:
+            env["FAKE_ORCA_SHOW"] = json.dumps(self.show)
         if fail:
             env["FAKE_ORCA_FAIL"] = fail
         return subprocess.run([sys.executable, "-I", SCRIPT, "--ps-file", self.ps, *args],
@@ -116,12 +126,15 @@ class Base(unittest.TestCase):
         except OSError:
             return []
 
-    def sends(self):
+    def orca_calls(self):
         try:
             with open(self.log) as f:
                 return [json.loads(line) for line in f]
         except OSError:
             return []
+
+    def sends(self):
+        return [a for a in self.orca_calls() if a[:2] == ["orchestration", "send"]]
 
     def notified(self):
         try:

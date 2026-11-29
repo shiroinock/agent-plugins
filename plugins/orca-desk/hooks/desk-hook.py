@@ -683,10 +683,21 @@ def own_role(ev, sid):
 
 
 CLAIM = ("orca-desk", "claim-concierge")
+CLAIM_FLAGS = {"--run": "run", "--coordinator": "coordinator", "--coordinator-session": "coordinatorSession"}
+SESSION_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def session_address(value):
+    """`orca_session_id:<uuid>` か `<uuid>` を `orca_session_id:<uuid>` にする。形が違えば None。"""
+    v = str(value or "").strip()
+    if v.startswith("orca_session_id:"):
+        v = v[len("orca_session_id:"):]
+    return f"orca_session_id:{v}" if SESSION_ID.fullmatch(v) else None
 
 
 def claim_args(command):
-    """コマンド全体が `: orca-desk claim-concierge --run <id> [--coordinator <dispatch>]` だけなら、その引数を返す。
+    """コマンド全体が `: orca-desk claim-concierge --run <id> [--coordinator <dispatch>]
+    [--coordinator-session <orca_session_id:…>]` だけなら、その引数を返す(キーは run・coordinator・coordinatorSession)。
 
     ほかのコマンドと混ぜたもの、heredoc の本文やコマンド置換の中に書いたものは指名と見なさない。
     """
@@ -699,8 +710,8 @@ def claim_args(command):
         if words[:1] == [":"] and tuple(words[1:3]) == CLAIM:
             args, rest = {}, words[3:]
             for i, w in enumerate(rest):
-                if w in ("--run", "--coordinator") and i + 1 < len(rest):
-                    args[w[2:]] = rest[i + 1]
+                if w in CLAIM_FLAGS and i + 1 < len(rest):
+                    args[CLAIM_FLAGS[w]] = rest[i + 1]
             return args
     return None
 
@@ -723,7 +734,14 @@ def update_desk(values):
 
 def claim_concierge(ev, args):
     """このセッションを窓口にする。前の窓口は、次の hook から窓口でなくなる。"""
-    values = {k: v for k, v in args.items() if v}
+    values = {k: v for k, v in args.items() if v and k != "coordinatorSession"}
+    session = session_address(args.get("coordinatorSession"))
+    if session:
+        values["coordinatorSession"] = session
+    elif values.get("coordinator"):
+        # 束ね役を立て直したのにセッションが無ければ、前の束ね役のセッションを残さない
+        # (merged-cards が coordinator の dispatch から引き直す)
+        values["coordinatorSession"] = None
     values["concierge"] = ev.get("session_id")
     values["clearing"] = None
     before = update_desk(values)

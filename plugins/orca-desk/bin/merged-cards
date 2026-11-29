@@ -15,6 +15,9 @@
 
 send は引数の配列で呼び、シェルを通さない。件名・本文はこのスクリプトの中で組む(カードの表示名や
 PR のタイトルに引用符などが入っても、コマンドが崩れないように)。
+宛先は束ね役のセッション(orca_session_id:…)。desk.json の coordinatorSession、無ければ coordinator の dispatch を
+`orca orchestration worker-show --json --full` で読んで引く。どちらも取れなければ dispatch あてに送る
+(終わった dispatch あては Run の外から断られるので、そのときは 3 で終わる)。
 タスクのカードは、親(parentWorktreeId)が束ね役のフォルダ(roles.json で coordinator のパス)のもの、
 または config.json の taskRoots の下のもの。知らせ済みの控えは <状態ディレクトリ>/notified-merges.json に置き、
 カードが completed になるかボードから消えたら控えからも外す。
@@ -187,6 +190,52 @@ def merged_cards(worktrees):
     return hits, undetermined
 
 
+SESSION_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def session_address(value):
+    """`orca_session_id:<uuid>` か `<uuid>` を `orca_session_id:<uuid>` にする。形が違えば None。"""
+    v = str(value or "").strip()
+    if v.startswith("orca_session_id:"):
+        v = v[len("orca_session_id:"):]
+    return f"orca_session_id:{v}" if SESSION_ID.fullmatch(v) else None
+
+
+def session_of_dispatch(dispatch):
+    """束ね役の dispatch から、その Orca セッション ID を引く(worker-show は読むだけ)。引けなければ None。"""
+    orca = orca_bin()
+    if not orca or not dispatch:
+        return None
+    try:
+        r = subprocess.run([orca, "orchestration", "worker-show", "--dispatch", dispatch, "--json", "--full"],
+                           capture_output=True, text=True, timeout=30)
+        result = (json.loads(r.stdout).get("result") or {}) if r.returncode == 0 else {}
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return None
+    worker = result.get("worker") if isinstance(result, dict) else None
+    for e in (worker or {}).get("effects") or []:
+        if isinstance(e, dict) and e.get("kind") == "terminal" and e.get("role") == "agent":
+            found = session_address(e.get("sessionId"))
+            if found:
+                return found
+    d = result.get("dispatch") if isinstance(result, dict) else None
+    inc = str((d or {}).get("processIncarnation") or "")
+    return session_address(inc.split(":", 1)[1]) if inc.startswith("structured:") else None
+
+
+def coordinator_target(desk):
+    """知らせの宛先。束ね役のセッション(終わらない)に送る。
+
+    dispatch あてだと、その dispatch が最初のタスクを終えたあとは、Run の外のセッション(自動処理)からの send が
+    consumer_fenced で断られる(終わった dispatch への send は続きの worker-start になるため)。そこで
+    desk.json の coordinatorSession、無ければ coordinator の dispatch から引いたセッションに送る。
+    どちらも取れなければ、これまでどおり dispatch あてに送る(断られたら 3 で終わり、次の回に送り直す)。
+    """
+    return (session_address(desk.get("coordinatorSession"))
+            or session_of_dispatch(desk.get("coordinator"))
+            or (f"dispatch:{desk['coordinator']}" if desk.get("coordinator") else None))
+
+
 def send(orca, to, subject, body):
     try:
         r = subprocess.run([orca, "orchestration", "send", "--to", to, "--type", "status",
@@ -225,19 +274,22 @@ def main():
     if kept != notified:
         save_json(NOTIFIED, kept)
 
-    coordinator = load_json(os.path.join(STATE, "desk.json"), {}).get("coordinator")
-    if not coordinator:
+    desk = load_json(os.path.join(STATE, "desk.json"), {})
+    if not (desk.get("coordinator") or desk.get("coordinatorSession")):
         print("merged-cards: desk.json に束ね役が無い", file=sys.stderr)
         return 2
     pending = []
+    to = None
     for k, (w, pr) in hits.items():
         if k in kept:
             continue
         name = w.get("displayName") or os.path.basename(w.get("path") or "")
         message = f"PR #{pr.get('number')} がマージされた({name})"
+        if to is None:
+            to = coordinator_target(desk)
         pending.append({
             "key": k,
-            "to": f"dispatch:{coordinator}",
+            "to": to,
             "message": message,
             "url": pr.get("url") or "",
             "worktree": w.get("path") or "",
@@ -254,6 +306,10 @@ def main():
         return 2
     failed = 0
     for item in pending:
+        if not item["to"]:
+            failed += 1
+            print(f"送れなかった(宛先が分からない。次の回に送り直す): {item['message']}", file=sys.stderr)
+            continue
         body = "\n".join(x for x in (item["message"], item["url"], f"worktree: {item['worktree']}",
                                      "片付けの手順で片付ける") if x)
         ok, detail = send(orca, item["to"], item["message"], body)

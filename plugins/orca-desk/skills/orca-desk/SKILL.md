@@ -128,7 +128,7 @@ hook は Bash のコマンドを `;`・`&&`・`|`・改行で区切り、各区�
      - PR の状態は `linkedPR.state` から読む。Orca は `linkedPR` を null にして `linkedItems` に PR(`{provider: github, type: pr, number}`)だけを置くことがあるので、そのときは番号がいちばん大きい PR を `gh pr view <番号> -R <owner/repo> --json state,url` で確かめる(gh は読むだけ)。owner/repo は `linkedItems` の `url`、無ければ worktree の `git remote get-url origin` から取る。
      - リポジトリが取れない・gh が無い・gh が失敗したカードは、黙って飛ばさず `判定できなかった: …` を標準エラーに出す。ほかに当たりが無ければ 4 で終わる(その回はエージェントを立てない)。判定できなかったカードの知らせ済みの控えは消さない。
      - 引数なし(前の確かめ):まだ知らせていないものを1行1件の JSON で出す。あれば 0、無ければ 1、ボードが読めない・`desk.json` に束ね役が無いときは 2、当たりが無く判定できなかったカードがあれば 4 で終わる。0 以外なら、その回はエージェントを立てない。
-     - `--notify`(エージェントが流す):1件ずつ束ね役に `PR #<番号> がマージされた(<表示名>)` を `orca orchestration send --type status` で送る。send は引数の配列で呼び(シェルを通さない)、件名・本文はスクリプトの中で組む。表示名や PR のタイトルに引用符・`$()`・改行などが入っても、コマンドは崩れない。エージェントは外から来た文字列でコマンドを組まない。
+     - `--notify`(エージェントが流す):1件ずつ束ね役に `PR #<番号> がマージされた(<表示名>)` を `orca orchestration send --type status` で送る。宛先は束ね役のセッション(`orca_session_id:…`)。`desk.json` の `coordinatorSession`、無ければ `coordinator` の dispatch を `worker-show --json --full` で読んで引く。自動処理のセッションは Run に結び付いていないので、最初のタスクを終えた dispatch あてに送ると `consumer_fenced` で断られる(終わった dispatch への send は続きの worker-start になり、Run の束ね役か動いている dispatch のワーカーしか流せない)。どちらからも引けなければ dispatch あてに送り、断られたら 3 で終わる。send は引数の配列で呼び(シェルを通さない)、件名・本文はスクリプトの中で組む。表示名や PR のタイトルに引用符・`$()`・改行などが入っても、コマンドは崩れない。エージェントは外から来た文字列でコマンドを組まない。
    - 同じマージは1回だけ知らせる。送れたものだけを `<状態ディレクトリ>/notified-merges.json` に控え、次からは出さない。送れなかったものは控えないので、次の回に送り直す(`--notify` は 3 で終わる)。カードが `completed` になるかボードから消えたら、控えからも外す。
    - 試験は `python3 -m unittest discover -s plugins/orca-desk/tests -v`(repo のルートで)。偽の orca で send を受け、本物のボードや束ね役には触れない。
    - 流す場所は、役の付かない専用のフォルダにする。`~/orca-desk` で流すと、hook がそのエージェントに束ね役の役を付ける(`roles.json` に当たる)。ホームのフォルダは Claude の信頼の確認が毎回出て、そこで止まる。`--reuse-session` で、回ごとに端末が増えないようにする。
@@ -140,16 +140,16 @@ hook は Bash のコマンドを `;`・`&&`・`|`・改行で区切り、各区�
 
 ユーザーに orca-desk を始めるよう頼まれたら、まず `desk.json` を読む。
 
-- **`desk.json` があり、束ね役が生きている**(`orca orchestration worker-show --dispatch <coordinator>` が終わっていない):別のセッションが窓口。勝手に引き継がず、「窓口は別のセッションにある。引き継ぐか」をユーザーに聞く。
-- **無い、または束ね役が終わっている**:新しく始める。
+- **`desk.json` があり、束ね役が生きている**(`orca agent show <coordinatorSession> --json` の `places` が空でない。`coordinatorSession` が無い古い `desk.json` なら、`worker-show --dispatch <coordinator> --json --full` の `worker.effects` の `sessionId` で見る):別のセッションが窓口。勝手に引き継がず、「窓口は別のセッションにある。引き継ぐか」をユーザーに聞く。束ね役の dispatch は最初のタスク(spec)を終えると `succeeded` になるので、dispatch の状態では生き死にを決めない。
+- **無い、または束ね役が閉じている**:新しく始める。
 
 ```text
 orca orchestration run-create --environment local --objective "orca-desk"
-orca orchestration worker-start --environment local --worktree path:<束ね役のフォルダの絶対パス> --agent claude --keep-open --task-title "束ね役" --spec-file <spec>
-: orca-desk claim-concierge --run <run_id> --coordinator <dispatch_id>
+orca orchestration worker-start --environment local --worktree path:<束ね役のフォルダの絶対パス> --agent claude --keep-open --task-title "束ね役" --spec-file <spec> --json
+: orca-desk claim-concierge --run <run_id> --coordinator <dispatch_id> --coordinator-session orca_session_id:<sessionId>
 ```
 
-最後の行は何もしないコマンド(`:`)で、ほかのコマンドと混ぜずにそれだけで流す。hook がこれを見て、このセッションを窓口として `desk.json` に控える。spec には、最初のタスクたち(リポジトリ、やること、完了の条件)と、「`orca-desk` スキルを読んでから始める」を書く。立てたら、窓口はターンを終える。
+`<sessionId>` は、`worker-start --json` の出力(足りなければ `orca orchestration worker-show --dispatch <dispatch_id> --json --full`)の `worker.effects` のうち `kind` が `terminal` のものの `sessionId`。束ね役のセッションは dispatch と違って終わらないので、マージの知らせ(`merged-cards`)はこのセッションに送る。最後の行は何もしないコマンド(`:`)で、ほかのコマンドと混ぜずにそれだけで流す。hook がこれを見て、このセッションを窓口として `desk.json` に控える(`run`・`coordinator`・`coordinatorSession`・`concierge`)。spec には、最初のタスクたち(リポジトリ、やること、完了の条件)と、「`orca-desk` スキルを読んでから始める」を書く。立てたら、窓口はターンを終える。
 
 束ね役がいれば、新しいタスクは `orca orchestration send --to dispatch:<束ね役の dispatch>` で渡す。
 
@@ -162,7 +162,13 @@ orca orchestration run-use --id <desk.json の run>
 : orca-desk claim-concierge --run <desk.json の run>
 ```
 
-`run-use` で、束ね役の質問と報告の行き先が新しいセッションに移り、前のセッションはその Run から外れる。`claim-concierge` で `desk.json` の窓口が新しいセッションに替わり、前のセッションは次の hook から窓口でなくなる。
+`run-use` で、束ね役の質問と報告の行き先が新しいセッションに移り、前のセッションはその Run から外れる。`claim-concierge` で `desk.json` の窓口が新しいセッションに替わり、前のセッションは次の hook から窓口でなくなる。束ね役はそのままなので、`desk.json` の `coordinator`・`coordinatorSession` は残る。
+
+`desk.json` に `coordinatorSession` が無い(0.3.7 までに始めた)ときは、引き継ぎのついでに控える。`merged-cards` は無くても dispatch から引くが、控えておけば worker-show が読めないときも届く。
+
+```text
+: orca-desk claim-concierge --run <desk.json の run> --coordinator-session orca_session_id:<束ね役の sessionId>
+```
 
 ## 版が上がったとき
 
@@ -185,11 +191,11 @@ hook は、窓口と束ね役の UserPromptSubmit で、自分の版(この hook
 
 ```text
 orca orchestration worker-stop --dispatch <desk.json の coordinator>
-orca orchestration worker-start --environment local --worktree path:<束ね役のフォルダの絶対パス> --agent claude --keep-open --task-title "束ね役" --spec-file <spec>
-: orca-desk claim-concierge --run <desk.json の run> --coordinator <新しい dispatch_id>
+orca orchestration worker-start --environment local --worktree path:<束ね役のフォルダの絶対パス> --agent claude --keep-open --task-title "束ね役" --spec-file <spec> --json
+: orca-desk claim-concierge --run <desk.json の run> --coordinator <新しい dispatch_id> --coordinator-session orca_session_id:<新しい sessionId>
 ```
 
-spec には「`orca-desk` スキルを読んでから始める」と、まだ窓口に送っていない報告や、続けて渡すタスクがあればそれを書く。最後の行は「窓口:始める」と同じく、それだけで流す(`desk.json` の束ね役が新しい dispatch に替わる)。
+spec には「`orca-desk` スキルを読んでから始める」と、まだ窓口に送っていない報告や、続けて渡すタスクがあればそれを書く。最後の行は「窓口:始める」と同じく、それだけで流す(`desk.json` の束ね役が新しい dispatch とセッションに替わる。`--coordinator` だけを渡すと、前の束ね役の `coordinatorSession` は消え、`merged-cards` が新しい dispatch から引き直す)。
 
 急ぎの例外:柵の抜け穴を塞ぐなど、安全にかかわる hook の直しは、区切りを待たずにすぐ立て直す。急ぎかどうかは、PR の段階で窓口が決める(PR の本文に、安全にかかわる急ぎのものかどうかを書く)。急ぎなら、マージのあと窓口はすぐにユーザーに `/reload-plugins` を頼み、束ね役がタスクを抱えていても立て直す。抱えているタスクは、新しい束ね役の spec に引き継ぐ。動いているタスクのセッションも、柵が効かないままでは困るなら、ユーザーと相談して立て直す。
 
