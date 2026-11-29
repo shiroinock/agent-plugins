@@ -85,6 +85,10 @@ class ApprovalTokenTest(HookCase):
              "GH_TOKEN=$(cat ~/oauth-token) gh issue create --title x"),
             ("GH_TOKEN=$(ghtkn get a/write) gh issue create --title x", "GH_TOKEN=$OAUTH gh issue create --title x"),
             ("GH_CONFIG_DIR=/tmp/a gh issue create --title x", "GH_CONFIG_DIR=/tmp/b gh issue create --title x"),
+            # #39 のレビュー:ghtkn のほかの包みで、別の環境やトークンを入れる
+            ("gh issue create --title x", "op run -- gh issue create --title x"),
+            ("op run --env-file=a.env -- gh issue create --title x", "op run --env-file=b.env -- gh issue create --title x"),
+            ("gh issue create --title x", "mise x -- gh issue create --title x"),
         ]
         for approved, command in cases:
             with self.subTest(approved=approved, command=command):

@@ -490,7 +490,8 @@ RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", 
             "{", "}", "!", "select", "function"}
 # 出し先や作業場所を変える環境変数。コマンドの語で名前を触り(前置きの `VAR=`・env の引数・export などの組み込み・
 # for の変数)、かつ git・gh を流すなら上げる。引用符の中・heredoc の本文・ほかのコマンドの引数に名前が出るだけなら見ない。
-RISKY_ENV = ("GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE")
+RISKY_ENV = ("GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "HOME",
+             "XDG_CONFIG_HOME")  # HOME・XDG_CONFIG_HOME は、git が読む ~/.gitconfig・git/config の場所を変える
 # この形で始まる名前も同じに見る(GIT_CONFIG_PARAMETERS・GIT_CONFIG_COUNT/KEY_<n>/VALUE_<n>・GIT_CONFIG_GLOBAL など、
 # git の設定を足して push 先をずらせるもの)。
 RISKY_ENV_PREFIX = "GIT_CONFIG"
@@ -504,8 +505,8 @@ GH_ALIASES = {"gh-upstream"}
 
 
 class Words(list):
-    """区切りの語の列。via に、外した前置きのうち使うトークンを変えるもの(ghtkn exec とそのオプション、
-    gh-upstream)を控える。控えとの照合で、承認したトークンと違うもので流すのを別と見るため。"""
+    """区切りの語の列。via に、外した前置きのうち使うトークンを変えうるもの(ghtkn exec・op run などの包みと
+    そのオプション、gh-upstream)を控える。控えとの照合で、承認したトークンと違うもので流すのを別と見るため。"""
     via = ()
 
 
@@ -530,9 +531,11 @@ def strip_wrappers(words, names=None):
             changed = True
             continue
         inner = unwrap_launcher(words, names)
-        if inner is not None and inner != words and os.path.basename(words[0]) == "ghtkn" \
-                and inner[0] != "__wrapped__":
-            via.append(" ".join(["ghtkn"] + words[1:len(words) - len(inner)]))
+        if inner is not None and inner != words and inner[0] != "__wrapped__":
+            # 外した包みの前置き(ghtkn exec -e …・op run --env-file …・nix run … など)は、入れる環境や
+            # トークンを変えうるので、控えとの照合で比べる
+            suffix = bool(inner) and words[len(words) - len(inner):] == inner
+            via.append(" ".join(words[:len(words) - len(inner)] if suffix else words))
         if inner is not None and inner != words:
             words = inner
             changed = words[0] != "__wrapped__"
@@ -571,9 +574,12 @@ def strip_wrappers(words, names=None):
 GIT_SAFE_FLAGS = {"-p", "--paginate", "-P", "--no-pager", "--no-replace-objects", "--literal-pathspecs",
                   "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks",
                   "--no-advice"}
-# -c で足しても push 先を変えない設定のキーの頭(それ以外の -c は、push 先を確かめられないものと見る)。
-GIT_SAFE_CONFIG = ("credential.", "user.", "color.", "advice.", "gpg.", "commit.", "core.pager", "pager.",
-                   "core.editor", "core.quotepath", "i18n.", "log.", "diff.", "format.")
+# -c で足しても push 先を変えず、値をコマンドとして流さない設定のキーの頭。それ以外の -c(remote.*・url.*・
+# alias.*、値を git がコマンドとして流す credential.helper・core.editor・core.pager・pager.*・gpg.program・
+# diff.external など)は、確かめられないものと見る。
+GIT_SAFE_CONFIG = ("user.", "color.", "advice.", "core.quotepath", "i18n.", "log.", "format.")
+# push のように外へ送る、push のほかの git のサブコマンド(出し先も force も確かめないので上げる)。
+GIT_PUSHES = {"send-pack", "http-push", "subtree"}
 
 
 def git_args(words, cwd):
@@ -831,8 +837,10 @@ def classify(words, cwd):
         return "ask-up", "シェルや xargs などに包まれた git push・gh は中身を確かめられない"
     if head == "git":
         wcwd, rest, sure = git_args(words, cwd)
-        if not sure and "push" in words[1:]:
-            return "ask-up", "git の大域オプション(--git-dir・--work-tree・remote.*・url.* などの -c)で push 先をずらしうるので、確かめられない"
+        if not sure:
+            return "ask-up", "git の大域オプション(--git-dir・--work-tree、remote.*・url.*・alias.*・コマンドを流す -c など)で、流すものや push 先が変わりうるので確かめられない"
+        if rest[:1] and rest[0] in GIT_PUSHES:
+            return "ask-up", f"git {rest[0]} は push と同じく外へ送るが、出し先を確かめられない"
         if rest[:1] == ["push"]:
             ok, why = check_push(rest, wcwd)
             if not ok:
