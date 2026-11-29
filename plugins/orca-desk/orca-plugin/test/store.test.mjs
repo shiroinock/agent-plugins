@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -40,6 +40,9 @@ test('画像はチケットのフォルダに写し、data: URL で読める', (
   assert.match(imageDataUrl(t.id, t.images[0].file, r), /^data:image\/png;base64,/)
   assert.throws(() => imageDataUrl(t.id, '../../x.png', r), /形/)
   assert.throws(() => imagePath(t.id, 'files/x.command', r), /形/)
+  symlinkSync(join(r, 'a b.png'), join(r, t.id, 'files', 'link.png'))
+  assert.throws(() => imagePath(t.id, 'files/link.png', r), /形/)
+  assert.throws(() => imageDataUrl(t.id, 'files/link.png', r), /形/)
 })
 
 test('`.` の続く画像の名前は縮めて写し、開ける', () => {
