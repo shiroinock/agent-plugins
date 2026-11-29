@@ -245,6 +245,11 @@ def check_push(rest, cwd):
             return False, "force push は前もって OK の範囲の外"
         if any(c in ref for c in "*?["):
             return False, "glob の refspec は前もって OK の範囲の外"
+        name = ref.partition(":")[0].removeprefix("refs/heads/")
+        if ref.startswith("refs/tags/") or ref.partition(":")[2].startswith("refs/tags/") or (
+                name and run(["git", "show-ref", "--verify", "--quiet", f"refs/tags/{name}"], cwd) is not None
+                and run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{name}"], cwd) is None):
+            return False, "タグの push は前もって OK の範囲の外"
         src, _, dst = ref.partition(":")
         if _ and not src:
             return False, "リモートのブランチの削除は前もって OK の範囲の外"
@@ -346,22 +351,47 @@ def classify(words, cwd):
     return "ok", ""
 
 
-HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+# 本文をコマンドとして読むもの。これに渡した heredoc の本文は、コマンドとして判定する。
+RUNS_BODY = re.compile(r"(^|[\s;&|(])(bash|sh|zsh|dash|ksh|fish|eval|xargs|sudo|ssh|source|\.)(\s|$)")
+
+
+def outside_quotes(line, pos):
+    """line の pos が、引用符の外にあるか(エスケープや入れ子はおおまかに見る)。"""
+    quote = ""
+    for ch in line[:pos]:
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in ("'", '"'):
+            quote = ch
+    return not quote
 
 
 def strip_heredocs(command):
-    """heredoc の本文(<<EOF の次の行から EOF の行まで)を外す。本文はデータで、コマンドではない。"""
+    """heredoc の本文(<<EOF の次の行から EOF の行まで)を外し、(外したコマンド, シェルなどに渡した本文の一覧) を返す。
+
+    ふつうの本文はデータなので判定しない。bash <<EOF のように、本文をコマンドとして読むものに渡した本文は判定に回す。
+    """
     lines = command.split("\n")
-    out, waiting = [], []
+    out, waiting, bodies = [], [], []
     for line in lines:
         if waiting:
-            dash, word = waiting[0]
+            dash, word, runs = waiting[0]
             if (line.lstrip("\t") if dash else line) == word:
                 waiting.pop(0)
+            elif runs:
+                bodies[-1] += line + "\n"
             continue
         out.append(line)
-        waiting.extend((m.group(1) == "-", m.group(3)) for m in HEREDOC.finditer(line))
-    return "\n".join(out)
+        for m in HEREDOC.finditer(line):
+            if not outside_quotes(line, m.start()):
+                continue
+            runs = bool(RUNS_BODY.search(line[:m.start()]))
+            waiting.append((m.group(1) == "-", m.group(3), runs))
+            if runs:
+                bodies.append("")
+    return "\n".join(out), bodies
 
 
 def substitutions(command):
@@ -390,12 +420,17 @@ def substitutions(command):
 
 def judged(command, cwd):
     """区切りごとの (語の列, 判定, 理由) を返す。cd は追い、コマンド置換の中も見る。読めなければ None。"""
-    command = strip_heredocs(command)
+    command, bodies = strip_heredocs(command)
     segs = segments(command)
     subs = substitutions(command)
     if segs is None or subs is None:
         return None
     out = []
+    for body in bodies:
+        inner = judged(body, cwd)
+        if inner is None:
+            return None
+        out.extend(inner)
     for body in subs:
         inner = judged(body, cwd)
         if inner is None:
@@ -473,7 +508,7 @@ def session_role(ev):
     fresh = ev.get("hook_event_name") == "SessionStart" and ev.get("source") in (None, "startup")
     if fresh or not isinstance(rec, dict):
         role = resolve_role(ev.get("cwd"))
-        if sid and role:
+        if sid:  # 役の無いセッションも控える(あとで cd しても役が付かないように)
             remember_session(sid, {"role": role, "cwd": ev.get("cwd") or os.getcwd()})
         return role
     return rec.get("role", "")
@@ -492,7 +527,10 @@ def remember_session(sid, value):
         with open(os.path.join(STATE, "sessions.lock"), "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             roles = load_json("sessions.json", {})
+            roles.pop(sid, None)
             roles[sid] = value
+            while len(roles) > 1000:  # 古いものから捨てる
+                roles.pop(next(iter(roles)))
             tmp = os.path.join(STATE, f"sessions.json.{os.getpid()}")
             with open(tmp, "w") as f:
                 json.dump(roles, f)
