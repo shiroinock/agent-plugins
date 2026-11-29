@@ -88,7 +88,7 @@ def segments(command):
     # はコメントとして扱わない(コメントの中に隠した操作も見るため、断る側に倒す)。
     """
     try:
-        lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
+        lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
         lex.whitespace = " \t\r"
         lex.commenters = ""
         lex.whitespace_split = True
@@ -96,17 +96,69 @@ def segments(command):
     except ValueError:
         return None
     out, seg = [], []
+    skip = False
     for tok in tokens + [";"]:
+        if skip:  # リダイレクトの行き先
+            skip = False
+            continue
+        if tok and set(tok) <= set("<>&|") and set(tok) & set("<>"):
+            # 2>&1・>file・<file などのリダイレクトは語から外す(直前の fd の数字も)
+            if seg and seg[-1].isdigit():
+                seg.pop()
+            skip = True
+            continue
         if tok and set(tok) <= set(";&|()\n"):
-            words = seg
-            while words and (re.fullmatch(r"\w+=.*", words[0]) or words[0] in ("env", "command", "builtin", "time", "nohup")):
-                words = words[1:]  # 先頭の VAR=... や env を飛ばす
+            words = strip_wrappers(seg)
             if words:
                 out.append(words)
             seg = []
         else:
             seg.append(tok)
     return out
+
+
+# 先頭に付いて、そのあとのコマンドを流すだけのもの。(名前, 値を取るオプション, 先頭の位置引数の数)
+WRAPPERS = {
+    "env": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}, 0),
+    "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
+    "nice": ({"-n", "--adjustment"}, 0),
+    "ionice": ({"-c", "-n", "-p"}, 0),
+    "stdbuf": ({"-i", "-o", "-e"}, 0),
+    "caffeinate": ({"-t", "-w"}, 0),
+    "command": (set(), 0), "builtin": (set(), 0), "time": (set(), 0), "nohup": (set(), 0),
+}
+# 出し先や作業場所を変える環境変数。前置きにあれば、中身を確かめられないものとして上げる。
+RISKY_ENV = {"GH_REPO", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_PARAMETERS"}
+
+
+def strip_wrappers(words):
+    words = list(words)
+    risky = []
+    changed = True
+    while words and changed:
+        changed = False
+        m = re.fullmatch(r"(\w+)=.*", words[0])
+        if m:
+            if m.group(1) in RISKY_ENV:
+                risky.append(m.group(1))
+            words = words[1:]
+            changed = True
+            continue
+        head = os.path.basename(words[0])
+        if head in WRAPPERS:
+            takes, npos = WRAPPERS[head]
+            words = words[1:]
+            while words and words[0].startswith("-"):
+                opt = words.pop(0)
+                if opt in takes and words:
+                    words.pop(0)
+            for _ in range(npos):
+                if words:
+                    words.pop(0)
+            changed = True
+    if risky and words:
+        return ["__risky_env__", ",".join(risky)] + words
+    return words
 
 
 def git_args(words, cwd):
@@ -162,13 +214,14 @@ def own_repo(owner_repo):
 def check_push(rest, cwd):
     """git push が前もって OK の範囲か。(True/False, 理由)"""
     args = rest[1:]
-    risky = ("-f", "--force", "--mirror", "--delete", "-d", "--all", "--prune", "--tags", "--follow-tags")
-    if any(a in risky or a.startswith("--force") for a in args):
+    risky = ("--force", "--mirror", "--delete", "--all", "--prune", "--tags", "--follow-tags")
+    short_risky = lambda a: bool(re.fullmatch(r"-[A-Za-z]+", a)) and bool(set(a[1:]) & set("fd"))
+    if any(a in risky or a.startswith("--force") or short_risky(a) for a in args):
         return False, "force push・削除・一括の push は前もって OK の範囲の外"
     pos = [a for a in args if not a.startswith("-")]
     current = run(["git", "branch", "--show-current"], cwd) or ""
     remote = pos[0] if pos else (run(["git", "config", f"branch.{current}.remote"], cwd) or "origin")
-    target = repo_of_url(run(["git", "remote", "get-url", remote], cwd))
+    target = repo_of_url(run(["git", "remote", "get-url", "--push", remote], cwd))
     base = own_repo(target)
     if not base:
         return False, f"push 先 {remote} が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
@@ -209,7 +262,7 @@ def writes_via_api(words):
             return words[i + 1].upper() != "GET"
         if w.startswith("--method=") or (w.startswith("-X") and len(w) > 2):
             return w.split("=", 1)[-1].removeprefix("-X").upper() != "GET"
-    return any(w in ("-f", "-F", "--field", "--raw-field", "--input") or
+    return any(w in ("-f", "-F", "--field", "--raw-field", "--input") or re.fullmatch(r"-[fF].+", w) or
                w.startswith(("--field=", "--raw-field=", "--input=")) for w in words)
 
 
@@ -246,8 +299,14 @@ def task_bash(command, cwd):
     segs = segments(command)
     if segs is None:
         return "ask-up", "コマンドを読めなかった"
+    if re.search(r"`|\$\(|[<>]\(", command) and re.search(r"\bgh\b|\bgit\b", command):
+        return "ask-up", "コマンド置換の中の git・gh は中身を確かめられない"
     for words in segs:
         head = os.path.basename(words[0])
+        if head == "__risky_env__":
+            if re.search(r"\bgit\b|\bgh\b", " ".join(words[2:])):
+                return "ask-up", f"{words[1]} を変えた git・gh は出し先を確かめられない"
+            continue
         if head in ("cd", "pushd"):
             cwd = os.path.join(cwd, os.path.expanduser(words[1])) if len(words) > 1 else os.path.expanduser("~")
             continue
@@ -275,14 +334,12 @@ def task_bash(command, cwd):
     return "ok", ""
 
 
-REDIRECT = re.compile(r"\d?>&?\d*|\d?>>?|&>|<")
 
 
 def outward_parts(command):
     """外向きの操作に当たる区切りだけを、語の列で返す(2>&1 などの付け足しや cd は比べない)。"""
     out = []
     for words in segments(command) or []:
-        words = [w for w in words if not REDIRECT.fullmatch(w)]
         head = os.path.basename(words[0]) if words else ""
         if head == "git" and "push" in words or head == "gh" or head in SHELLS:
             out.append([head] + words[1:])
@@ -294,8 +351,8 @@ def same_outward(approved, command):
     return bool(a) and a == c
 
 
-def take_approval(command):
-    """束ね役が書いた承認の控えに、外向きの操作の部分が同じものがあれば消して返す。"""
+def take_approval(command, worktree):
+    """このタスクの worktree あての承認の控えに、外向きの操作の部分が同じものがあれば消して返す。"""
     d = os.path.join(STATE, "approvals")
     try:
         names = sorted(os.listdir(d))
@@ -308,7 +365,9 @@ def take_approval(command):
                 rec = json.load(f)
         except (OSError, ValueError):
             continue
-        if same_outward(rec.get("command", ""), command):
+        own = rec.get("worktree") and worktree and \
+            os.path.realpath(os.path.expanduser(rec["worktree"])) == os.path.realpath(worktree)
+        if own and same_outward(rec.get("command", ""), command):
             os.remove(p)
             return rec
     return None
@@ -324,23 +383,29 @@ def in_git_repo(path):
 def session_role(ev):
     """役はセッションの始まりに決めて控え、あとは session_id で引く(cd しても役が外れないように)。"""
     sid = ev.get("session_id") or ""
-    roles = load_json("sessions.json", {})
-    if ev.get("hook_event_name") == "SessionStart" or sid not in roles:
+    rec = load_json("sessions.json", {}).get(sid)
+    if ev.get("hook_event_name") == "SessionStart" or not isinstance(rec, dict):
         role = resolve_role(ev.get("cwd"))
         if sid and role:
-            remember_session(sid, role)
+            remember_session(sid, {"role": role, "cwd": ev.get("cwd") or os.getcwd()})
         return role
-    return roles[sid]
+    return rec.get("role", "")
 
 
-def remember_session(sid, role):
+def session_cwd(ev):
+    """セッションが始まった作業場所(タスクなら、その worktree)。"""
+    rec = load_json("sessions.json", {}).get(ev.get("session_id") or "")
+    return rec.get("cwd") if isinstance(rec, dict) else ev.get("cwd")
+
+
+def remember_session(sid, value):
     """sessions.json に足す。並行するセッションの書き込みで控えが消えないよう、ロックを取って読み直してから入れ替える。"""
     try:
         os.makedirs(STATE, exist_ok=True)
         with open(os.path.join(STATE, "sessions.lock"), "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             roles = load_json("sessions.json", {})
-            roles[sid] = role
+            roles[sid] = value
             tmp = os.path.join(STATE, f"sessions.json.{os.getpid()}")
             with open(tmp, "w") as f:
                 json.dump(roles, f)
@@ -376,10 +441,11 @@ def handle(ev):
             if verdict == "ok":
                 return
             if verdict == "ask-up":
-                rec = take_approval(command)
+                rec = take_approval(command, session_cwd(ev))
                 if rec:
-                    log(role, f"allow by approval {rec.get('id')}: {command}")
-                    decide("PreToolUse", "allow", f"orca-desk: 承認の控え {rec.get('id')} で通した")
+                    # allow は返さない。ほかの区切りは、ふだんの許可の仕組みにそのまま任せる
+                    log(role, f"pass by approval {rec.get('id')}: {command}")
+                    return
             log(role, f"deny ({verdict}): {why}: {command}")
             if verdict == "never":
                 decide("PreToolUse", "deny", f"orca-desk: {why}")
