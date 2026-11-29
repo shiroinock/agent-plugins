@@ -43,7 +43,7 @@ description: Orca の上で、ユーザーと話すセッションを1つ(窓口
 | 節目(再現・実装・検証・PR・詰まり)ごと | タスク | `--comment "<短い一文>"` |
 | PR を出したとき | タスク(`gh pr create` が通ると hook も付ける) | `--workspace-status in-review`・`--pr <番号>` |
 | ユーザーの判断待ちの間 | 束ね役 | `--unread`(答えが出たら `--read`) |
-| PR がマージされたとき | 束ね役 | `--workspace-status completed` |
+| PR がマージされたとき | 束ね役 | `--workspace-status completed`(ワーカーも止める。「片付け」) |
 | 「状況は?」と聞かれたとき | 窓口 | 書かない。`orca worktree ps --json` で読む |
 
 束ね役:タスクを立てたら
@@ -53,7 +53,7 @@ orca worktree ps --json     # 束ね役のフォルダ(path が ~/orca-desk の�
 orca worktree set --worktree path:<タスクの worktree の絶対パス> --display-name "<repo>: <話題>" --workspace-status todo --parent-worktree <控えた address.worktree> --json
 ```
 
-親の selector は、`ps` の `address.worktree`(`id:<repoId>::<フォルダのパス>` の形)を使う。`folder:<repoId>` では親として見つからない(`LINEAGE_PARENT_NOT_FOUND`)。判断待ちは `orca worktree set --worktree path:<worktree> --unread`、答えを返したら `--read`、マージを確かめたら `--workspace-status completed`。
+親の selector は、`ps` の `address.worktree`(`id:<repoId>::<フォルダのパス>` の形)を使う。`folder:<repoId>` では親として見つからない(`LINEAGE_PARENT_NOT_FOUND`)。判断待ちは `orca worktree set --worktree path:<worktree> --unread`、答えを返したら `--read`、マージを確かめたら `--workspace-status completed`(あわせて「片付け」の手順でワーカーを止める)。
 
 タスク:自分のカードは `--worktree current` で指す。
 
@@ -147,5 +147,11 @@ Codex のレビュー(codex-review)などを下に立てるときは、先に自
 
 ## 片付け
 
-- タスクの PR がマージされたら、束ね役は、そのカードを `completed` にし、そのタスクのワーカーと worktree を片付けてよいか、次のまとめの報告で窓口に聞く。OK が出たら片付ける。
-- 片付けの前に、worktree に未コミットや未 push の変更が無いことを確かめる。あれば片付けずに上げる。
+タスクの PR がマージされたら、束ね役が片付ける。窓口には聞かない(どれも手元の操作で、外に何も出ないため)。
+
+1. worktree に未コミット・未 push の変更が無いことを確かめる:`git -C <worktree> status --porcelain` が空で、`git -C <worktree> log @{u}..` も空(上流が無ければ、ブランチが PR に出した先と同じ commit を指していること)。あれば、片付けずに窓口へ上げる。
+2. タスクのワーカーを止める。`worker_done` を送り終えたワーカーは `orca orchestration worker-release --dispatch <dispatch>`、まだ動いているものは `orca orchestration worker-stop --dispatch <dispatch>`。
+3. カードを `--workspace-status completed` にする。
+4. worktree そのものは消さない。Orca のワークスペースの片付けの規則が、マージ済みの PR のワークスペースを「merged」として当て、しばらく使われなければ決まった間隔で消す。
+
+規則が無効の環境もある。`orca workspace cleanup report --json` の `result.nextRunAt` が `null` なら、規則は動いていない。そのときは、これまでどおり worktree を消してよいかを次のまとめの報告で窓口に聞き、OK が出てから消す。規則は Orca の設定にあり、CLI からは変えられない(`cleanup` は preview・report・run だけ)。
