@@ -22,7 +22,6 @@ STATE = os.environ.get("ORCA_DESK_STATE") or os.path.join(
     os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "orca-desk")
 ROLES = ("concierge", "coordinator", "task")
 
-SEPARATORS = {";", "&&", "||", "|", "&", "(", ")"}
 ROUTING = (
     "[orca-desk 束ね役の注意] タスクと規則から答えが決まる質問は自分で reply する。"
     "ユーザーの判断が要るもの(前もって OK の範囲の外の外向きの操作、仕様の選択、方針の衝突、止まったタスク)だけ窓口へ ask で上げる。"
@@ -347,6 +346,24 @@ def classify(words, cwd):
     return "ok", ""
 
 
+HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+
+
+def strip_heredocs(command):
+    """heredoc の本文(<<EOF の次の行から EOF の行まで)を外す。本文はデータで、コマンドではない。"""
+    lines = command.split("\n")
+    out, waiting = [], []
+    for line in lines:
+        if waiting:
+            dash, word = waiting[0]
+            if (line.lstrip("\t") if dash else line) == word:
+                waiting.pop(0)
+            continue
+        out.append(line)
+        waiting.extend((m.group(1) == "-", m.group(3)) for m in HEREDOC.finditer(line))
+    return "\n".join(out)
+
+
 def substitutions(command):
     """$( … ) と ` … ` と <( … ) >( … ) の中身を取り出す(入れ子は外側だけ)。"""
     out, i, n = [], 0, len(command)
@@ -373,6 +390,7 @@ def substitutions(command):
 
 def judged(command, cwd):
     """区切りごとの (語の列, 判定, 理由) を返す。cd は追い、コマンド置換の中も見る。読めなければ None。"""
+    command = strip_heredocs(command)
     segs = segments(command)
     subs = substitutions(command)
     if segs is None or subs is None:
