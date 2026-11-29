@@ -1,0 +1,55 @@
+{
+  "manifestVersion": 2,
+  "id": "orca-desk-inbox",
+  "name": "orca-desk 受け箱",
+  "version": "0.0.1",
+  "description": "orca-desk の受け箱(spike)。ユーザーの TODO をチケットとして手元のファイルに貯め、答えを担当のエージェントに届ける。",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "inbox",
+        "title": "受け箱",
+        "icon": "bell",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "inbox-show-sidebar",
+        "title": "受け箱: 右のサイドバーを開く",
+        "action": "sidebar.right.toggle"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "inbox-count",
+        "text": "受け箱",
+        "icon": "bell",
+        "tooltip": "あなた待ちのチケット",
+        "command": "inbox-show-sidebar"
+      }
+    ],
+    "settings": [
+      {
+        "key": "orcaCli",
+        "title": "orca の実行ファイル(空なら ORCA_CLI_COMMAND、次に PATH の orca)",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "notifications:show" },
+    { "kind": "workspace:read" },
+    { "kind": "terminal:send" }
+  ]
+}
