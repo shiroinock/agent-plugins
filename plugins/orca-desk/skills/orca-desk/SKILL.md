@@ -30,7 +30,42 @@ description: Orca の上で、ユーザーと話すセッションを1つ(窓口
 | ユーザーの判断が要るもの(前もって OK の範囲の外の外向きの操作、仕様の選択、方針の衝突、止まって進めないタスク) | 束ね役に `ask` | すぐ窓口に `ask` | すぐユーザーに聞いて `reply` |
 | 完了・進捗 | `worker_done` | タスクが終わるたびに、それまでの分をまとめて一通 | 要約してユーザーに伝える |
 
-ユーザーに「状況は?」と聞かれたら、窓口は `desk.json` の束ね役の dispatch を `orca orchestration worker-show --dispatch <dispatch>` で見るか、束ね役の Run を `task-list --run <Run>` で読んで答える。読むだけなので、束ね役やタスクの邪魔をしない。
+ユーザーに「状況は?」と聞かれたら、窓口はまず `orca worktree ps --json` でボードを読んで答える(下の「ボード」)。足りなければ、`desk.json` の束ね役の dispatch を `orca orchestration worker-show --dispatch <dispatch>` で見るか、束ね役の Run を `task-list --run <Run>` で読む。読むだけなので、束ね役やタスクの邪魔をしない。
+
+## ボード
+
+タスクの状態は、Orca のワークスペースボード(worktree のカード)にも出す。ユーザーと窓口は、ボードを見ればタスクごとの段階・ひとこと・PR・判断待ちが分かる。カードは `orca worktree set` で書く。
+
+| いつ | 誰が | カードに書くこと |
+|---|---|---|
+| タスクを立てたとき | 束ね役 | `--display-name`・`--workspace-status todo`・`--parent-worktree`(束ね役のフォルダ) |
+| 作業を始めたとき | タスク | `--workspace-status in-progress` |
+| 節目(再現・実装・検証・PR・詰まり)ごと | タスク | `--comment "<短い一文>"` |
+| PR を出したとき | タスク(`gh pr create` が通ると hook も付ける) | `--workspace-status in-review`・`--pr <番号>` |
+| ユーザーの判断待ちの間 | 束ね役 | `--unread`(答えが出たら `--read`) |
+| PR がマージされたとき | 束ね役 | `--workspace-status completed` |
+| 「状況は?」と聞かれたとき | 窓口 | 書かない。`orca worktree ps --json` で読む |
+
+束ね役:タスクを立てたら
+
+```text
+orca worktree ps --json     # 束ね役のフォルダ(path が ~/orca-desk のもの)の address.worktree を控える
+orca worktree set --worktree path:<タスクの worktree の絶対パス> --display-name "<repo>: <話題>" --workspace-status todo --parent-worktree <控えた address.worktree> --json
+```
+
+親の selector は、`ps` の `address.worktree`(`id:<repoId>::<フォルダのパス>` の形)を使う。`folder:<repoId>` では親として見つからない(`LINEAGE_PARENT_NOT_FOUND`)。判断待ちは `orca worktree set --worktree path:<worktree> --unread`、答えを返したら `--read`、マージを確かめたら `--workspace-status completed`。
+
+タスク:自分のカードは `--worktree current` で指す。
+
+```text
+orca worktree set --worktree current --workspace-status in-progress --json
+orca worktree set --worktree current --comment "実装した。試験を流している" --json
+orca worktree set --worktree current --workspace-status in-review --pr <番号> --json
+```
+
+hook は、タスクのセッションで `gh pr create` が通ると、出力の PR の URL から番号を取り、そのタスクの worktree のカードを `in-review` にして `--pr` を付ける。orca の実行ファイルは `ORCA_CLI_COMMAND`・`ORCA_CLI_BIN_DIR`・`PATH` の順で探す。見つからない・失敗した・時間切れ(10 秒)のときは黙って終え、コマンドの結果や判定には影響させない。
+
+窓口:`orca worktree ps --json` の `worktrees` のうち、`parentWorktreeId` が束ね役のフォルダのものがタスクのカード。`displayName`・`workspaceStatus`・`comment`・`linkedPR`・`unread` を読んで答える。
 
 ## 外向きの操作
 
@@ -96,7 +131,7 @@ orca orchestration run-use --id <desk.json の run>
 ## 束ね役:タスクを立てる
 
 1. 最初に自分の Run を作る:`orca orchestration run-create --environment local --objective "<まとめの目的>"`
-2. タスクごとに、新しい worktree にワーカーを立てる:
+2. タスクごとに、新しい worktree にワーカーを立て、カードに表示名・`todo`・親を付ける(「ボード」):
 
    ```text
    orca orchestration worker-start --environment local --worktree new-top-level --repo id:<repoId> --name <repo>-<話題> --agent claude --keep-open --spec-file <spec>
@@ -112,5 +147,5 @@ Codex のレビュー(codex-review)などを下に立てるときは、先に自
 
 ## 片付け
 
-- タスクの PR がマージされたら、束ね役は、そのタスクのワーカーと worktree を片付けてよいか、次のまとめの報告で窓口に聞く。OK が出たら片付ける。
+- タスクの PR がマージされたら、束ね役は、そのカードを `completed` にし、そのタスクのワーカーと worktree を片付けてよいか、次のまとめの報告で窓口に聞く。OK が出たら片付ける。
 - 片付けの前に、worktree に未コミットや未 push の変更が無いことを確かめる。あれば片付けずに上げる。
