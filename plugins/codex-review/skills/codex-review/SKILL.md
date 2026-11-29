@@ -1,0 +1,51 @@
+---
+name: codex-review
+description: 手元の Claude が実装した変更を、PR を出す前に Codex(Orca の worker)に1回だけレビューさせ、指摘を Claude が1件ずつ採用・却下・保留で判定して、採用したものだけ直す。往復は1回で止め、Codex を関門にしない。ユーザーが「Codex レビューして」「Codex に見てもらって」「codex-review」と頼んだとき、または smart-pr の途中で push の前に別のモデルの目を入れたいときに使う。
+---
+
+# Codex レビュー(1回きり)
+
+Codex は細かい指摘を出し続けがちで、Claude はそれを全部受け入れてしまいがちである。そのため、このスキルでは次の3つを守る。
+
+- **往復は1回だけ。** 直したあとに Codex に再レビューを頼まない。
+- **Codex を関門にしない。** マージを決めるのは、そのリポジトリにもともとある関門(CI のレビュー、たとえば `review / verdict` と `マージ予約`)と人間だけ。Codex の指摘は提案として扱う。
+- **却下してよい。** 筋書きが成り立たない指摘や、好みの問題は却下するのが正しい。
+
+## 手順
+
+### 1. 前提をそろえる
+- 差分の基準 `<remote>/<base>` を決める。base はリポジトリの既定ブランチで、remote は通常 `origin`。フォークから upstream に出すなら、upstream の remote と upstream の既定ブランチにする(smart-pr と同じ決まり。`git remote -v`、`gh repo view --json isFork,parent` で確かめる)。`git fetch <remote> <base>` も済ませる。
+- 変更はすべて commit 済みにして、`git status --porcelain --untracked-files=all` が空であることを確かめ、`git rev-parse HEAD` を控えておく。空でなければ、未 commit の変更をどうするかユーザーに聞く(手順 4 で Codex がファイルを変えていないかを確かめるため)。
+- 変更の目的(Issue 番号や要件の要約)を確かめる。会話から分からなければ、ユーザーに聞く。
+
+### 2. 依頼文を作る
+`review-request.md` を scratchpad にコピーし、`{要件}`、`{remote}`、`{base}` を埋める。ほかの部分は書き換えない。自分の見立てや「ここが怪しい」という結論は書き足さない(Codex の目を自分の見方に寄せないため)。
+
+### 3. Codex の worker を起動する
+- モデルは、`~/.codex/models_cache.json` の `models[].slug` のうち `-sol` で終わるものの中で一番新しいもの、effort は `medium` にする。ユーザーが別のモデルを指定したら、そちらに従う。
+  ```sh
+  python3 -I -c "import json,re;s=[m['slug'] for m in json.load(open('$HOME/.codex/models_cache.json'))['models'] if m['slug'].endswith('-sol')];print(max(s,key=lambda x:[int(n) for n in re.findall(r'\d+',x)]))"
+  ```
+- 初めて使うときは `orca skills get orchestration` でその版の手引きを読み、Orca の CLI の決まり(heredoc を使わない、ポーリングしない、など)に従う。
+- 同じ worktree で起動する。ファイルを変えないことは依頼文で頼むだけで、仕組みとしては止められないので、手順 4 の頭で必ず確かめる。
+  ```sh
+  orca orchestration worker-start --environment local --worktree current --agent codex \
+    --model <最新の sol> --effort medium \
+    --task-title "Codex レビュー: <ブランチ名>" --spec-file <埋めた依頼文のパス>
+  ```
+- 起動したら**ターンを終える**。結果は Orca が `worker_done` で知らせてくる。
+
+### 4. 指摘を判定して直す
+Codex の結果が届いたら、まず `git status --porcelain --untracked-files=all` が空のままか、`git rev-parse HEAD` が手順 1 で控えたものと同じかを確かめる。違っていたら(Codex がファイルを変えた、または commit した)、そこで止めてユーザーに伝え、どうするか聞く。その変更を自分の修正と一緒に commit しない。
+
+そのうえで、`triage.md` の手順で1件ずつ判定する。採用したものだけ直して commit する。
+
+### 5. 結果を残す
+- 判定の表を PR に残す。PR がまだなら、smart-pr で書く本文に入れる。リポジトリに PR テンプレートがあるときは、見出しを足さずに既存の見出し(確かめたこと、など)の中に入れる。テンプレートが無ければ「Codex レビュー」の節にする。PR がすでにあれば、コメントにする。どちらの場合も、PR に出す前に本文をユーザーに見せて OK を取る。
+- 保留にしたものは、Issue にするかどうかをユーザーに聞く。
+- ユーザーへの報告には、件数(採用・却下・保留)と、採用したものの要約を書く。**採用が大半なら、根負けしていないか自分で見直してから報告する。**
+
+## やらないこと
+- Codex に再レビューを頼む、指摘が0件になるまで回す。
+- Codex の指摘を理由に、PR の範囲を広げる。
+- `マージ予約` などマージを許すラベルを自分で付ける。マージはこれまでどおり CI のレビューとユーザーの OK で決まる。

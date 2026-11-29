@@ -1,10 +1,14 @@
 # agent-plugins
 
-Claude Code と Codex の両方で使えるプラグインのマーケットプレイス。
+Claude Code と Codex で使えるプラグインのマーケットプレイス。どちらで使えるかはプラグインごとに違う(下の表を参照)。
 
 | プラグイン | 中身 |
 |---|---|
 | [smart-pr](plugins/smart-pr) | PR を出す前の下ごしらえ(規約の確認、重複チェック、セルフレビュー、チェック、before/after、テンプレどおりの本文)を一続きでやるスキル |
+| [codex-review](plugins/codex-review) | PR を出す前に Codex に1回だけレビューさせ、指摘を Claude が採用・却下・保留で判定するスキル(Claude Code 専用) |
+| [codex-image](plugins/codex-image) | Claude にできないラスター画像の生成を Codex に任せ、Claude が要件どおりか確かめるスキル(Claude Code 専用) |
+
+codex-review と codex-image は、Claude Code から [Orca](https://github.com/stablyai/orca) の worker として Codex を動かす。Codex 側から使うものではないので、Codex のマーケットプレイスには載せていない。使うには Orca と Codex CLI が要る。
 
 ## 入れ方
 
@@ -13,6 +17,8 @@ Claude Code:
 ```
 claude plugin marketplace add shiroinock/agent-plugins
 claude plugin install smart-pr@shiroinock
+claude plugin install codex-review@shiroinock
+claude plugin install codex-image@shiroinock
 ```
 
 Claude Code のセッションの中からなら:
@@ -20,9 +26,11 @@ Claude Code のセッションの中からなら:
 ```
 /plugin marketplace add shiroinock/agent-plugins
 /plugin install smart-pr@shiroinock
+/plugin install codex-review@shiroinock
+/plugin install codex-image@shiroinock
 ```
 
-Codex:
+Codex(Codex に対応したプラグインだけ。今は smart-pr):
 
 ```
 codex plugin marketplace add shiroinock/agent-plugins
@@ -35,6 +43,8 @@ codex plugin add smart-pr@shiroinock
 # Claude Code(反映には再起動が要る)
 claude plugin marketplace update shiroinock
 claude plugin update smart-pr@shiroinock
+claude plugin update codex-review@shiroinock
+claude plugin update codex-image@shiroinock
 
 # Codex
 codex plugin marketplace upgrade shiroinock
@@ -45,11 +55,12 @@ codex plugin add smart-pr@shiroinock
 
 - `.claude-plugin/marketplace.json`:Claude Code のマーケットプレイス
 - `.agents/plugins/marketplace.json`:Codex のマーケットプレイス
-- `plugins/<名前>/.claude-plugin/plugin.json` と `.codex-plugin/plugin.json`:それぞれのマニフェスト
-- `plugins/<名前>/skills/<名前>/SKILL.md`:スキル本体(両方で共有)
+- `plugins/<名前>/.claude-plugin/plugin.json`:Claude Code のマニフェスト
+- `plugins/<名前>/.codex-plugin/plugin.json`:Codex のマニフェスト(Codex に対応したプラグインだけ)
+- `plugins/<名前>/skills/<名前>/`:スキル本体(両方に対応したプラグインでは共有)
 
 ## プラグインを変えるとき
 
-プラグインの中身(スキルなど)を変えたら、同じ PR で `plugins/<名前>/.claude-plugin/plugin.json` と `plugins/<名前>/.codex-plugin/plugin.json` の `version` を両方上げる。2つの `version` はいつも同じ値にする。
+プラグインの中身(スキルなど)を変えたら、同じ PR でそのプラグインのマニフェストの `version` を上げる。`plugins/<名前>/.codex-plugin/plugin.json` もあるプラグインでは、`.claude-plugin/plugin.json` と両方上げて、2つの `version` をいつも同じ値にする。
 
 Claude Code も Codex も、入れたプラグインを `version` ごとにキャッシュする。版を上げずに中身だけ変えると、更新の手順を流しても利用者の手元に新しい中身が届かない。
