@@ -5,6 +5,10 @@ Claude Code と Codex の両方で使えるプラグインのマーケットプ�
 | プラグイン | 中身 |
 |---|---|
 | [smart-pr](plugins/smart-pr) | PR を出す前の下ごしらえ(規約の確認、重複チェック、セルフレビュー、チェック、before/after、テンプレどおりの本文)を一続きでやるスキル |
+| [codex-review](plugins/codex-review) | PR を出す前に Codex に1回だけレビューさせ、指摘を Claude が採用・却下・保留で判定するスキル(Claude Code 専用) |
+| [codex-image](plugins/codex-image) | Claude にできないラスター画像の生成を Codex に任せ、Claude が要件どおりか確かめるスキル(Claude Code 専用) |
+
+codex-review と codex-image は、Claude Code から [Orca](https://github.com/stablyai/orca) の worker として Codex を動かす。Codex 側から使うものではないので、Codex のマーケットプレイスには載せていない。使うには Orca と Codex CLI が要る。
 
 ## 入れ方
 
@@ -13,6 +17,8 @@ Claude Code:
 ```
 claude plugin marketplace add shiroinock/agent-plugins
 claude plugin install smart-pr@shiroinock
+claude plugin install codex-review@shiroinock
+claude plugin install codex-image@shiroinock
 ```
 
 Claude Code のセッションの中からなら:

@@ -9,6 +9,16 @@
       "name": "smart-pr",
       "source": "./plugins/smart-pr",
       "description": "PR を出す前の下ごしらえ(規約の確認、重複チェック、セルフレビュー、動作確認と before/after、テンプレどおりの本文)を一続きでやる"
+    },
+    {
+      "name": "codex-review",
+      "source": "./plugins/codex-review",
+      "description": "PR を出す前に Codex(Orca の worker)に1回だけレビューさせ、指摘を Claude が採用・却下・保留で判定して採用したものだけ直す。Claude Code 専用"
+    },
+    {
+      "name": "codex-image",
+      "source": "./plugins/codex-image",
+      "description": "Claude にできないラスター画像の生成を Codex(Orca の worker)に任せ、Claude が画像を見て要件どおりか確かめる。直しは2回まで。Claude Code 専用"
     }
   ]
 }
