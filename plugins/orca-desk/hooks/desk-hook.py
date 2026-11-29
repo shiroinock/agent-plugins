@@ -351,10 +351,80 @@ def file_names(mark, cwd, moved):
     return {m.group(1) for m in (re.match(r"\s*(?:export\s+)?(\w+)\s*=", line) for line in text.splitlines()) if m}
 
 
+# ghtkn(0.4.3)のオプション。大域のもの(サブコマンドの前でも後でもよい)と、exec のもの。
+GHTKN_VALUES = {"-c", "--config", "--log-level"}
+GHTKN_FLAGS = {"-h", "--help", "-v", "--version"}
+GHTKN_EXEC_VALUES = GHTKN_VALUES | {"-e", "--env", "-m", "--min-expiration"}
+GHTKN_EXEC_FLAGS = GHTKN_FLAGS | {"--continue-on-error"}
+GHTKN_SUBCOMMANDS = {"agent", "auth", "completion", "docs", "get", "git-credential", "help", "info", "init",
+                     "json-schema", "revoke", "version"}
+
+
+def ghtkn_option(words, i, values, flags):
+    """words[i] の ghtkn のオプションを読み、(名前, 値, 次の位置) を返す。表に無い形なら None。
+
+    pflag の形(`--env=X`・`--env X`・`-eX`・`-e=X`・`-e X`)を読む。短いオプションをまとめた形(`-hv`)は表に無いと見る。
+    """
+    w = words[i]
+    if w.startswith("--"):
+        opt, eq, value = w.partition("=")
+        attached = bool(eq)
+    else:
+        opt, value = w[:2], w[2:]
+        attached = bool(value)
+        if value.startswith("="):
+            value = value[1:]
+    if opt in values:
+        if attached:
+            return opt, value, i + 1
+        if i + 1 >= len(words):
+            return None
+        return opt, words[i + 1], i + 2
+    if opt in flags and (not attached or w.startswith("--")):
+        return opt, value, i + 1
+    return None
+
+
+def unwrap_ghtkn(words, names):
+    """`ghtkn exec [オプション] -- <コマンド>` の中のコマンドを返す。exec でなければ None(ghtkn のほかのサブ
+    コマンドは git・gh を流さない)。-e/--env で入れる環境変数の名前は names に足す(GH_REPO などなら上げる)。
+    表に無いオプション、`--` の前の位置引数、`--` が無い形は、中身を確かめられないので wrapped で返す。"""
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        got = ghtkn_option(words, i, GHTKN_VALUES, GHTKN_FLAGS)
+        if got is None or (not words[i].startswith("--") and len(words[i]) > 2):
+            # -cFILE の形は、-config のような長い名前の読み違い(値がサブコマンドの名前かもしれない)と見分けない
+            return wrapped(words)  # 表に無いオプションの値か、サブコマンドかを決められない
+        i = got[2]
+    if i >= len(words):
+        return None
+    if words[i] != "exec":
+        # ほかのサブコマンドは git・gh を流さない。表に無い語は、大域のオプションの読み違いかもしれないので上げる
+        return None if words[i] in GHTKN_SUBCOMMANDS else wrapped(words)
+    i += 1
+    while i < len(words) and words[i] != "--":
+        if not words[i].startswith("-"):
+            return wrapped(words)  # ghtkn exec は `--` のあとだけをコマンドとして読む
+        got = ghtkn_option(words, i, GHTKN_EXEC_VALUES, GHTKN_EXEC_FLAGS)
+        if got is None:
+            return wrapped(words)
+        opt, value, i = got
+        if opt in ("-e", "--env"):
+            name = value.split(":", 1)[0]  # <env name>[:<app name>](stringArray なのでカンマでは分けない)
+            if not re.fullmatch(r"\w+", name):
+                return wrapped(words)  # 名前として読めない(-env=X は -e に nv=X を渡す形)
+            names.add(name)
+    if i >= len(words) or not words[i + 1:] or words[i + 1].startswith("-"):
+        return wrapped(words)  # `--` が無い・コマンドが無い・コマンドが - で始まる(-env -- -- gh のような読み違い)
+    return words[i + 1:]
+
+
 def unwrap_launcher(words, names):
     """包みの中のコマンドを返す。包みでなければ None。"""
     if os.path.basename(words[0]) in ("nix", "nix-shell"):
         return unwrap_nix(words, names)
+    if os.path.basename(words[0]) == "ghtkn":
+        return unwrap_ghtkn(words, names)
     for key, (values, shell, mode, pkgs) in LAUNCHERS.items():
         start = launcher_start(words, key)
         if start is None:
@@ -424,13 +494,29 @@ RISKY_ENV = ("GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_CONFIG_PARAMETERS
 SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "unset", "read", "printf", "mapfile", "readarray",
              "getopts", "let"}
 # コマンドの語としての git・gh(x.git や github のような語の一部には当てない)。
-GIT_GH_RE = re.compile(r"(?:^|[\s;&|(`/'\"])(?:gh|git)(?=$|[\s;&|)`'\"])")
+GIT_GH_RE = re.compile(r"(?:^|[\s;&|(`/'\"])(?:gh-upstream|gh|git)(?=$|[\s;&|)`'\"])")
+# gh と同じ判定にかける別名(dotfiles の gh-upstream は、gh の OAuth のログインで流す gh)。
+GH_ALIASES = {"gh-upstream"}
+
+
+class Words(list):
+    """区切りの語の列。via に、外した前置きのうち使うトークンを変えうるもの(ghtkn exec・op run などの包みと
+    そのオプション、gh-upstream)を控える。控えとの照合で、承認したトークンと違うもので流すのを別と見るため。"""
+    via = ()
+
+
+def with_via(words, via):
+    """語の列に、外した前置きの控え(via)を付けて返す。途中で返すときも落とさないため。"""
+    out = Words(words)
+    out.via = tuple(via)
+    return out
 
 
 def strip_wrappers(words, names=None):
     """前置き・予約語・env などを外す。names に集合を渡すと、外した `VAR=` と env -u の名前、for の変数を足す。"""
     names = set() if names is None else names
     words = list(words)
+    via = []
     changed = True
     while words and changed:
         changed = False
@@ -447,6 +533,11 @@ def strip_wrappers(words, names=None):
             changed = True
             continue
         inner = unwrap_launcher(words, names)
+        if inner is not None and inner != words and inner[0] != "__wrapped__":
+            # 外した包みの前置き(ghtkn exec -e …・op run --env-file …・nix run … など)は、入れる環境や
+            # トークンを変えうるので、控えとの照合で比べる
+            suffix = bool(inner) and words[len(words) - len(inner):] == inner
+            via.append(" ".join(words[:len(words) - len(inner)] if suffix else words))
         if inner is not None and inner != words:
             words = inner
             changed = words[0] != "__wrapped__"
@@ -462,7 +553,7 @@ def strip_wrappers(words, names=None):
                     try:
                         words = shlex.split(value) + words  # -S の値はコマンドそのもの
                     except ValueError:
-                        return ["__unreadable__"]
+                        return with_via(["__unreadable__"], via)
                     continue
                 if head == "env" and (opt in ("-u", "--unset") or opt.startswith(("-u", "--unset="))):
                     names.add(words[0] if opt in ("-u", "--unset") and words else
@@ -473,7 +564,10 @@ def strip_wrappers(words, names=None):
                 if words:
                     words.pop(0)
             changed = True
-    return words
+    if words and os.path.basename(words[0]) in GH_ALIASES:
+        via.append(os.path.basename(words[0]))
+        words = ["gh"] + words[1:]  # 包みの中や前置きのあとでも、gh と同じに判定する
+    return with_via(words, via)
 
 
 def git_args(words, cwd):
@@ -853,7 +947,8 @@ def judged(command, cwd):
             cwd = os.path.join(cwd, os.path.expanduser(words[1])) if len(words) > 1 else os.path.expanduser("~")
             continue
         verdict, why = classify(words, cwd)
-        out.append(([head] + words[1:], verdict, why))
+        via = ["__via__:" + v for v in getattr(words, "via", ())]  # 控えとの照合で、使うトークンの違いも比べる
+        out.append((via + [head] + words[1:], verdict, why))
         if head in RUNS_STRINGS:  # bash -c '…' の中の gh pr merge などを、そのまま断る
             for a in words[1:]:
                 inner = judged(a, cwd) if not a.startswith("-") else []
@@ -894,7 +989,7 @@ def env_words(command):
         elif head in SETS_VARS:
             names.update(m.group(1) for m in (re.match(r"(\w+)(?:\+?=|$)", a) for a in words[1:]) if m)
         if head in ("git", "gh") or (head in SHELLS and (
-                any(os.path.basename(a) in ("git", "gh") for a in words[1:])
+                any(os.path.basename(a) in {"git", "gh"} | GH_ALIASES for a in words[1:])
                 or GIT_GH_RE.search(" ".join(words[1:])))):
             runs = True
         if head in ("source", ".") and len(words) > 1:
@@ -962,6 +1057,11 @@ def outward_parts(command, cwd):
     if parts is None:
         return [["__raw__", command.strip()]]  # 読めないコマンドは、控えと字面で比べる
     out = [w for w, verdict, _ in parts if verdict != "ok"]
+    got = env_words(command)
+    if out and got and got[0]:
+        # 環境変数を触るなら、値(GH_TOKEN=$(ghtkn get …) の app、GH_CONFIG_DIR=… の場所)ごと字面で比べる。
+        # 承認と違うトークンやログインで流すのを別と見るため
+        out.append(["__env__", strip_redirects(command)])
     for tag, hit, _ in WHOLE_CHECKS:
         if hit(command, cwd):
             out.append([tag, strip_redirects(command)])  # 中身を確かめられないので字面で比べる
