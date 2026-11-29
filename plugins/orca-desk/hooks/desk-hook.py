@@ -567,18 +567,18 @@ def strip_wrappers(words, names=None):
                                                           or opt.startswith(("--unset=", "--split-string=", "--chdir="))
                                                           or (opt[:2] in ("-u", "-S", "-C") and len(opt) > 2)):
                     # まとめた短いオプション(-vC dir)・長い名前の略(--chd=dir・--split-s=…)は読み違えうるので上げる
-                    return wrapped(["env", opt] + words)
+                    return with_via(wrapped(["env", opt] + words), via)
                 if head == "env" and opt == "--":
                     break
                 if head == "env" and (opt in ("-C", "--chdir") or opt.startswith(("--chdir=",))
                                       or (opt.startswith("-C") and len(opt) > 2)):
-                    return wrapped(["env", opt] + words)  # 中のコマンドが流れる場所を追えない
+                    return with_via(wrapped(["env", opt] + words), via)  # 中のコマンドが流れる場所を追えない
                 if head == "env" and (opt in ("-S", "--split-string") or opt.startswith(("-S", "--split-string="))):
                     value = opt.split("=", 1)[1] if "=" in opt else (opt[2:] if len(opt) > 2 and not opt.startswith("--") else (words.pop(0) if words else ""))
                     try:
                         words = shlex.split(value) + words  # -S の値はコマンドそのもの
                     except ValueError:
-                        return ["__unreadable__"]
+                        return with_via(["__unreadable__"], via)
                     continue
                 if head == "env" and (opt in ("-u", "--unset") or opt.startswith(("-u", "--unset="))):
                     names.add(words[0] if opt in ("-u", "--unset") and words else
@@ -592,6 +592,11 @@ def strip_wrappers(words, names=None):
     if words and os.path.basename(words[0]) in GH_ALIASES:
         via.append(os.path.basename(words[0]))
         words = ["gh"] + words[1:]  # 包みの中や前置きのあとでも、gh と同じに判定する
+    return with_via(words, via)
+
+
+def with_via(words, via):
+    """語の列に、外した前置きの控え(via)を付けて返す。途中で返すときも落とさないため。"""
     out = Words(words)
     out.via = tuple(via)
     return out
@@ -1121,6 +1126,43 @@ def risky_env(command, cwd=None):
     return any(is_risky_env(n) for n in names)
 
 
+# git config のオプションのうち、値を取るもの(値の語を、動詞やキーと読み違えないため)。
+GIT_CONFIG_VALUES = {"-f", "--file", "--blob", "--comment", "--type", "--default", "--value", "--url"}
+GIT_CONFIG_WRITES = {"--unset", "--unset-all", "--add", "--replace-all", "--rename-section", "--remove-section",
+                     "-e", "--edit"}
+GIT_CONFIG_VERBS = {"get": False, "list": False, "get-color": False, "get-colorbool": False, "set": True,
+                    "unset": True, "edit": True, "rename-section": True, "remove-section": True}
+
+
+def parse_git_config(args):
+    """git config の引数を読み、(書き込みか, キー, 確かめられないオプションがあるか) を返す。
+
+    値を取るオプション(--comment・--file など)の値は語から外す(`--comment get alias.p …` の get を動詞と見ない)。
+    """
+    opts, pos, i = [], [], 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("-"):
+            name = a.split("=", 1)[0]
+            opts.append(name)
+            i += 2 if name in GIT_CONFIG_VALUES and "=" not in a else 1
+            continue
+        pos.append(a)
+        i += 1
+    if pos and pos[0] in GIT_CONFIG_VERBS:  # git 2.46 からの動詞の形
+        write, key = GIT_CONFIG_VERBS[pos[0]], (pos[1] if len(pos) > 1 else "")
+    elif any(o in GIT_CONFIG_WRITES for o in opts):
+        write, key = True, (pos[0] if pos else "")
+    elif any(o.startswith("--get") or o in ("-l", "--list") for o in opts):
+        write, key = False, (pos[0] if pos else "")
+    else:
+        write, key = len(pos) != 1, (pos[0] if pos else "")  # 名前1つだけなら読むだけ
+    odd = any(o in ("-f", "--file", "--blob", "--config-env", "-e", "--edit", "--rename-section",
+                    "--remove-section") for o in opts) or (pos[:1] and pos[0] in ("edit", "rename-section",
+                                                                                   "remove-section"))
+    return write, key, bool(odd)
+
+
 def git_config_write(words):
     """git の設定やリモートを書き換える区切りか(git config の書き込み、git remote set-url・add など)。"""
     if os.path.basename(words[0]) != "git":
@@ -1130,23 +1172,21 @@ def git_config_write(words):
         return len(rest) > 1 and rest[1] not in ("-v", "--verbose", "show", "get-url")
     if rest[:1] != ["config"]:
         return False
-    args = rest[1:]
-    if any(a in ("--unset", "--unset-all", "--add", "--replace-all", "--rename-section", "--remove-section",
-                 "-e", "--edit", "set", "unset", "edit", "rename-section", "remove-section") for a in args):
-        return True
-    if any(a.startswith("--get") or a in ("-l", "--list", "get", "list") for a in args):
-        return False
-    return len([a for a in args if not a.startswith("-")]) != 1  # 名前1つだけなら読むだけ
+    return parse_git_config(rest[1:])[0]
+
+
+# git config で書いても、あとの check_push がその場で読み直すキー(remote.<名前>.url・pushurl、url.*)。
+# remote.pushDefault・remote.<名前>.push・mirror・receivepack・push.*・branch.* などは check_push が読まないので許さない。
+GIT_PUSH_READ_CONFIG = re.compile(r"remote\.[^.]+\.(?:url|pushurl|fetch)|url\..+\.(?:insteadof|pushinsteadof)", re.I)
 
 
 def config_key_safe(args):
     """git config で書くキーが、-c で許すもの(GIT_SAFE_CONFIG)か、あとの check_push がその場で読み直すもの
-    (remote.*・url.*・branch.*・push.*)か。キーを読めなければ False。"""
-    keys = [a for a in args if not a.startswith("-") and a not in ("set", "unset", "add", "replace-all")]
-    if any(a in ("--rename-section", "--remove-section", "-e", "--edit", "edit", "rename-section", "remove-section",
-                 "-f", "--file", "--blob", "--config-env") or a.startswith(("--file=", "--blob=")) for a in args):
+    (GIT_PUSH_READ_CONFIG)か。キーを読めない・別のファイルに書くなら False。"""
+    _, key, odd = parse_git_config(args)
+    if odd or not key:
         return False
-    return bool(keys) and keys[0].lower().startswith(GIT_SAFE_CONFIG + ("remote.", "url.", "branch.", "push."))
+    return key.lower().startswith(GIT_SAFE_CONFIG) or bool(GIT_PUSH_READ_CONFIG.fullmatch(key))
 
 
 def config_then_git(command, cwd=None):

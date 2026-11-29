@@ -49,6 +49,12 @@ PASS = [
     "env -u FOO -- gh pr view 3",
     "git config user.email x@example.com",
     "git config remote.origin.pushurl https://github.com/me/mine",
+    "git config remote.origin.url https://github.com/me/mine.git",
+    "git config get alias.p",
+    "git config --type bool get core.bare",  # --type の値を外し、get の動詞と読む
+    "git config --get --type bool core.bare",
+    "git config list",
+    "git config set user.name x",
     "git config --get alias.p",
     "git rebase --continue",
     "git fetch origin",
@@ -161,6 +167,15 @@ REFUSE = [
     ("git fetch --upload-pack='git push -f origin main;' ../mine", "引数のコマンド"),
     ("git clone -u 'x' ../mine y", "引数のコマンド"),
     ("git push --receive-pack='x' ../mine feature", "引数のコマンド"),
+    # #39 のレビュー(7回目):check_push が読まないキーの書き込み・値を取るオプションの読み違い
+    ("git config remote.pushDefault upstream", "git config"),
+    ("git config remote.origin.push +refs/heads/*:refs/heads/main", "git config"),
+    ("git config remote.origin.mirror true", "git config"),
+    ("git config remote.origin.receivepack 'gh pr merge 3'", "git config"),
+    ("git config push.default upstream", "git config"),
+    ("git config branch.feature.merge refs/heads/main", "git config"),
+    ("git config --comment get alias.p '!gh pr merge 3'", "git config"),
+    ("git config set alias.p push", "git config"),
     # ghtkn get の値を流す形でも、外の gh はふだんどおり
     ("GH_TOKEN=$(ghtkn get) gh pr merge 3", "マージしない"),
     ("GH_TOKEN=$(ghtkn get) gh issue create", "gh issue"),
