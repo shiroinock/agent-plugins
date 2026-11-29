@@ -347,12 +347,10 @@ def file_names(mark, cwd, moved):
     except (OSError, UnicodeDecodeError):
         return {UNKNOWN_ENV}
     if kind == SOURCED:
-        # 値を入れる・消す側に出る名前だけを拾う(NAME=・export/unset/declare … NAME・for NAME)。
-        # "$HOME/bin" のように値を読むだけの所は見ない
-        got = set(re.findall(r"(?<![\w$])([A-Za-z_]\w*)\+?=", text))
-        for m in re.finditer(r"(?:^|[\s;&|(])(?:export|unset|declare|typeset|local|readonly|for|read)\s+([^\n;&|]*)", text):
-            got |= {w for w in re.findall(r"(?<![\w$-])([A-Za-z_]\w*)", m.group(1))}
-        return {n for n in got if is_risky_env(n)}
+        # 値を読むだけの形($NAME・${NAME}・${#NAME}・${NAME:-…}・${NAME:+…}・${NAME:?…})を外し、残りのどこかに
+        # 名前が出れば拾う("$HOME/bin" は見ず、${GH_REPO:=…}・printf -v GH_REPO などは拾う)
+        text = re.sub(r"\$\{#?[A-Za-z_]\w*(?:\}|:?[-+?])|\$[A-Za-z_]\w*", " ", text)
+        return {n for n in re.findall(r"[A-Za-z_]\w*", text) if is_risky_env(n)}
     return {m.group(1) for m in (re.match(r"\s*(?:export\s+)?(\w+)\s*=", line) for line in text.splitlines()) if m}
 
 
@@ -495,7 +493,9 @@ RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", 
 # 出し先や作業場所を変える環境変数。コマンドの語で名前を触り(前置きの `VAR=`・env の引数・export などの組み込み・
 # for の変数)、かつ git・gh を流すなら上げる。引用符の中・heredoc の本文・ほかのコマンドの引数に名前が出るだけなら見ない。
 RISKY_ENV = ("GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "HOME",
-             "XDG_CONFIG_HOME")  # HOME・XDG_CONFIG_HOME は、git が読む ~/.gitconfig・git/config の場所を変える
+             "XDG_CONFIG_HOME", "EDITOR", "VISUAL", "SSH_ASKPASS")
+# HOME・XDG_CONFIG_HOME は git が読む ~/.gitconfig・git/config の場所を、EDITOR・VISUAL・SSH_ASKPASS は git が
+# シェルで流すコマンドを変える(GIT_EDITOR・core.editor と同じ働き)
 # この形で始まる名前も同じに見る(GIT_CONFIG_PARAMETERS・GIT_CONFIG_COUNT/KEY_<n>/VALUE_<n>・GIT_CONFIG_GLOBAL など、
 # git の設定を足して push 先をずらせるもの)。
 RISKY_ENV_PREFIX = "GIT_CONFIG"
@@ -561,6 +561,15 @@ def strip_wrappers(words, names=None):
             words = words[1:]
             while words and words[0].startswith("-"):
                 opt = words.pop(0)
+                if head == "env" and opt != "--" and not (opt in ("-i", "--ignore-environment", "-0", "--null", "-v",
+                                                                  "--debug", "-", "-u", "--unset", "-S",
+                                                                  "--split-string", "-C", "--chdir")
+                                                          or opt.startswith(("--unset=", "--split-string=", "--chdir="))
+                                                          or (opt[:2] in ("-u", "-S", "-C") and len(opt) > 2)):
+                    # まとめた短いオプション(-vC dir)・長い名前の略(--chd=dir・--split-s=…)は読み違えうるので上げる
+                    return wrapped(["env", opt] + words)
+                if head == "env" and opt == "--":
+                    break
                 if head == "env" and (opt in ("-C", "--chdir") or opt.startswith(("--chdir=",))
                                       or (opt.startswith("-C") and len(opt) > 2)):
                     return wrapped(["env", opt] + words)  # 中のコマンドが流れる場所を追えない
@@ -591,7 +600,8 @@ def strip_wrappers(words, names=None):
 # git の大域オプションのうち、値を取らず、push 先も変えないもの。
 GIT_SAFE_FLAGS = {"-p", "--paginate", "-P", "--no-pager", "--no-replace-objects", "--literal-pathspecs",
                   "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks",
-                  "--no-advice"}
+                  "--no-advice", "--version", "-v", "-h", "--help", "--exec-path", "--html-path", "--man-path",
+                  "--info-path"}
 # -c で足しても push 先を変えず、値をコマンドとして流さない設定のキーの頭。それ以外の -c(remote.*・url.*・
 # alias.*、値を git がコマンドとして流す credential.helper・core.editor・core.pager・pager.*・gpg.program・
 # diff.external など)は、確かめられないものと見る。
@@ -606,11 +616,28 @@ def git_runs_commands(rest):
     if not rest:
         return False
     sub, args = rest[0], rest[1:]
-    opt = lambda shorts, longs: any(a in shorts + longs or a.startswith(tuple(l + "=" for l in longs))
-                                    or (a[:2] in shorts and not a.startswith("--")) for a in args)
+
+    def opt(shorts, longs):
+        # 長い名前は略(--exe・--extc)も、短いものはまとめた形(-qx)も当たりと見る(git の parse-options が受け付ける)
+        for a in args:
+            if a == "--":
+                break
+            if a.startswith("--") and len(a) > 3:
+                name = a[2:].split("=", 1)[0]
+                if any(l.startswith(name) for l in longs):
+                    return True
+            elif a.startswith("-") and not a.startswith("--") and set(a[1:]) & set(shorts):
+                return True
+        return False
+    runs = {  # サブコマンドと、コマンドを値に取る (短い名前の文字, 長い名前)
+        "rebase": ("x", ("exec",)), "difftool": ("x", ("extcmd", "tool")), "mergetool": ("", ("tool",)),
+        "fetch": ("", ("upload-pack",)), "pull": ("", ("upload-pack",)), "ls-remote": ("", ("upload-pack",)),
+        "clone": ("u", ("upload-pack",)), "archive": ("", ("exec",)), "push": ("", ("receive-pack", "exec")),
+    }
+    if sub in runs and opt(*runs[sub]):
+        return True
     return sub in ("filter-branch", "filter-repo") or (sub == "submodule" and "foreach" in args) or \
-        (sub == "bisect" and "run" in args) or (sub == "rebase" and opt(("-x",), ("--exec",))) or \
-        (sub == "difftool" and opt(("-x",), ("--extcmd",))) or (sub == "mergetool" and opt((), ("--tool",)))
+        (sub == "bisect" and "run" in args)
 
 
 def git_args(words, cwd):
@@ -636,7 +663,7 @@ def git_args(words, cwd):
         else:
             sure = False
             i += 2 if "=" not in w and w in ("--git-dir", "--work-tree", "--namespace", "--config-env",
-                                              "--exec-path", "--super-prefix", "--attr-source") else 1
+                                              "--super-prefix", "--attr-source") else 1
     return cwd, words[i:], sure
 
 
@@ -873,6 +900,8 @@ def classify(words, cwd):
             return "ask-up", "git の大域オプション(--git-dir・--work-tree、remote.*・url.*・alias.*・コマンドを流す -c など)で、流すものや push 先が変わりうるので確かめられない"
         if rest[:1] and rest[0] in GIT_PUSHES:
             return "ask-up", f"git {rest[0]} は push と同じく外へ送るが、出し先を確かめられない"
+        if rest[:1] == ["config"] and git_config_write(words) and not config_key_safe(rest[1:]):
+            return "ask-up", "git config で書く設定(alias.*・core.editor などのコマンドを流すキーなど)は、あとの git の流すものを変えうる"
         if git_runs_commands(rest):
             return "ask-up", f"git {rest[0]} は引数のコマンドを流すので、中身を確かめられない"
         if rest[:1] == ["push"]:
@@ -1108,6 +1137,16 @@ def git_config_write(words):
     if any(a.startswith("--get") or a in ("-l", "--list", "get", "list") for a in args):
         return False
     return len([a for a in args if not a.startswith("-")]) != 1  # 名前1つだけなら読むだけ
+
+
+def config_key_safe(args):
+    """git config で書くキーが、-c で許すもの(GIT_SAFE_CONFIG)か、あとの check_push がその場で読み直すもの
+    (remote.*・url.*・branch.*・push.*)か。キーを読めなければ False。"""
+    keys = [a for a in args if not a.startswith("-") and a not in ("set", "unset", "add", "replace-all")]
+    if any(a in ("--rename-section", "--remove-section", "-e", "--edit", "edit", "rename-section", "remove-section",
+                 "-f", "--file", "--blob", "--config-env") or a.startswith(("--file=", "--blob=")) for a in args):
+        return False
+    return bool(keys) and keys[0].lower().startswith(GIT_SAFE_CONFIG + ("remote.", "url.", "branch.", "push."))
 
 
 def config_then_git(command, cwd=None):

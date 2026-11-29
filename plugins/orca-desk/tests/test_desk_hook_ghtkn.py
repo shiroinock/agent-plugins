@@ -42,6 +42,16 @@ PASS = [
     "git config user.name x",
     "git rebase -i HEAD~2",
     "env -C ../other-repo make test",
+    "git --version",
+    "git -h",
+    "git --exec-path",
+    "env -i PATH=/usr/bin gh pr view 3",
+    "env -u FOO -- gh pr view 3",
+    "git config user.email x@example.com",
+    "git config remote.origin.pushurl https://github.com/me/mine",
+    "git config --get alias.p",
+    "git rebase --continue",
+    "git fetch origin",
     # HOME を足しても、値を読むだけのファイルを source するのは通す
     "source home.sh && gh pr view 3",
     "ghtkn info",
@@ -133,6 +143,24 @@ REFUSE = [
     ("git config --unset remote.origin.pushurl && git push origin feature", "書き換え"),
     ("env -C ../other-repo git push origin feature", "包み"),
     ("ghtkn exec -- env --chdir=../other-repo git push origin feature", "包み"),
+    # #39 のレビュー(6回目)
+    ("EDITOR='git push --force origin main; true' git commit", "EDITOR"),
+    ("VISUAL=x git commit", "VISUAL"),
+    ("SSH_ASKPASS=x git push origin feature", "SSH_ASKPASS"),
+    ("git config alias.p push", "git config"),
+    ("git config --global alias.m '!gh pr merge 3'", "git config"),
+    ("git config core.editor 'gh pr merge 3; true'", "git config"),
+    ("git config -f other.cfg user.name x", "git config"),
+    ("source repo.sh && gh pr create --title x --body y", "GH_REPO"),
+    ("source printf.sh && gh pr view 3", "GH_REPO"),
+    ("env -vC ../other git push origin main", "包み"),
+    ("env --chd=../other git push origin feature", "包み"),
+    ("env --split-s='git push --force origin main'", "包み"),
+    ("git rebase -qx 'git push -f origin main' HEAD~1", "引数のコマンド"),
+    ("git rebase --exe 'git push -f origin main' HEAD~1", "引数のコマンド"),
+    ("git fetch --upload-pack='git push -f origin main;' ../mine", "引数のコマンド"),
+    ("git clone -u 'x' ../mine y", "引数のコマンド"),
+    ("git push --receive-pack='x' ../mine feature", "引数のコマンド"),
     # ghtkn get の値を流す形でも、外の gh はふだんどおり
     ("GH_TOKEN=$(ghtkn get) gh pr merge 3", "マージしない"),
     ("GH_TOKEN=$(ghtkn get) gh issue create", "gh issue"),
@@ -148,6 +176,10 @@ class GhtknTest(HookCase):
             f.write('export PATH="$HOME/.cargo/bin:$PATH"\n[ -d "$XDG_CONFIG_HOME" ] && echo ok\n')
         with open(os.path.join(mine, "sethome.sh"), "w") as f:
             f.write('HOME=/tmp/x\n')
+        with open(os.path.join(mine, "repo.sh"), "w") as f:
+            f.write('set -a\n: "${GH_REPO:=other/theirs}"\n')
+        with open(os.path.join(mine, "printf.sh"), "w") as f:
+            f.write('printf -v GH_REPO %s other/theirs\nexport GH_REPO\n')
         with open(os.path.join(mine, "exporthome.sh"), "w") as f:
             f.write('export GIT_SSH_COMMAND\n')
 
