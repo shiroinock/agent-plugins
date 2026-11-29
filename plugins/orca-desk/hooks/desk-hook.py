@@ -28,6 +28,11 @@ ROUTING = (
     "完了と進捗はタスクが終わるたびにまとめて一通。細かいやり取りは上げない。"
 )
 
+CONCIERGE_NOTE = (
+    "[orca-desk 窓口の注意] あなたは窓口。リポジトリを編集せず、作業は束ね役に渡す。"
+    "束ね役から上がった判断はユーザーに聞いて返す。束ね役の dispatch と Run は desk.json にある。"
+)
+
 
 def load_json(name, default):
     try:
@@ -47,7 +52,8 @@ def resolve_role(cwd):
         return env
     cwd = os.path.realpath(cwd or os.getcwd())
     for path, role in load_json("roles.json", {}).items():
-        if role in ROLES and cwd == os.path.realpath(os.path.expanduser(path)):
+        # 窓口は作業場所では決めない(指名で決める。claim_concierge を見る)
+        if role in ("coordinator", "task") and cwd == os.path.realpath(os.path.expanduser(path)):
             return role
     for root in CONFIG.get("taskRoots", []):
         r = os.path.realpath(os.path.expanduser(root))
@@ -527,6 +533,8 @@ def in_git_repo(path):
 def session_role(ev):
     """役はセッションの始まりに決めて控え、あとは session_id で引く(cd しても役が外れないように)。"""
     sid = ev.get("session_id") or ""
+    if sid and load_json("desk.json", {}).get("concierge") == sid:
+        return "concierge"  # 窓口は指名されたセッションだけ。毎回 desk.json を見る(引き継ぎで外れるように)
     rec = load_json("sessions.json", {}).get(sid)
     fresh = ev.get("hook_event_name") == "SessionStart" and ev.get("source") in (None, "startup")
     if fresh or not isinstance(rec, dict):
@@ -534,7 +542,40 @@ def session_role(ev):
         if sid:  # 役の無いセッションも控える(あとで cd しても役が付かないように)
             remember_session(sid, {"role": role, "cwd": ev.get("cwd") or os.getcwd()})
         return role
-    return rec.get("role", "")
+    role = rec.get("role", "")
+    return "" if role == "concierge" else role
+
+
+CLAIM = ("orca-desk", "claim-concierge")
+
+
+def claim_args(command):
+    """`: orca-desk claim-concierge --run <id> [--coordinator <dispatch>]` なら、その引数を返す。"""
+    for words in segments(command) or []:
+        if words[:1] == [":"] and tuple(words[1:3]) == CLAIM:
+            args, rest = {}, words[3:]
+            for i, w in enumerate(rest):
+                if w in ("--run", "--coordinator") and i + 1 < len(rest):
+                    args[w[2:]] = rest[i + 1]
+            return args
+    return None
+
+
+def claim_concierge(ev, args):
+    """このセッションを窓口にする。前の窓口は、次の hook から窓口でなくなる。"""
+    os.makedirs(STATE, exist_ok=True)
+    with open(os.path.join(STATE, "desk.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        desk = load_json("desk.json", {})
+        before = desk.get("concierge")
+        desk.update({k: v for k, v in args.items() if v})
+        desk["concierge"] = ev.get("session_id")
+        desk["at"] = datetime.now().isoformat(timespec="seconds")
+        tmp = os.path.join(STATE, f"desk.json.{os.getpid()}")
+        with open(tmp, "w") as f:
+            json.dump(desk, f, indent=2)
+        os.replace(tmp, os.path.join(STATE, "desk.json"))
+    log("concierge", f"claim (before={before}) {args}")
 
 
 def session_cwd(ev):
@@ -563,11 +604,20 @@ def remember_session(sid, value):
 
 
 def handle(ev):
+    name = ev.get("hook_event_name")
+    cwd = ev.get("cwd") or os.getcwd()
+    if name in ("PreToolUse", "PostToolUse") and ev.get("tool_name") == "Bash":
+        args = claim_args((ev.get("tool_input") or {}).get("command", ""))
+        if args is not None:
+            if name == "PreToolUse":
+                return  # 指名は、コマンドが実際に流れたあと(PostToolUse)で控える
+            claim_concierge(ev, args)
+            with open(os.path.join(HERE, "..", "roles", "concierge.md")) as f:
+                emit({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                             "additionalContext": "このセッションを窓口にした。\n\n" + f.read()}})
     role = session_role(ev)
     if not role:
         return
-    name = ev.get("hook_event_name")
-    cwd = ev.get("cwd") or os.getcwd()
 
     if name == "SessionStart":
         log(role, f"SessionStart source={ev.get('source')} cwd={cwd}")
@@ -575,10 +625,10 @@ def handle(ev):
             emit({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                          "additionalContext": f.read()}})
 
-    if name == "UserPromptSubmit" and role == "coordinator":
+    if name == "UserPromptSubmit" and role in ("coordinator", "concierge"):
         log(role, "UserPromptSubmit reminder")
         emit({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
-                                     "additionalContext": ROUTING}})
+                                     "additionalContext": ROUTING if role == "coordinator" else CONCIERGE_NOTE}})
 
     if name == "PreToolUse":
         tool = ev.get("tool_name")
