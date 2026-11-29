@@ -2,7 +2,7 @@
 // CLI(bin/inbox.mjs)とプラグインのワーカー(src/worker.ts)が、どちらもこれを使う。
 // 依存は Node の標準だけ。
 import { randomBytes } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, extname, join, resolve } from 'node:path'
 
@@ -222,7 +222,10 @@ export function closeTicket(id, by, text, root = inboxDir()) {
 export function imagePath(id, file, root = inboxDir()) {
   // 拡張子も確かめる。ticket.json と files/ は同じユーザーのエージェントが直接書けるので、画像でないものを OS に開かせない。
   if (!/^files\/[A-Za-z0-9._-]+$/.test(file) || file.includes('..') || !IMAGE_TYPES[extname(file).toLowerCase()]) throw new Error(`画像のパスの形が違う: ${file}`)
-  return join(ticketDir(root, id), file)
+  const p = join(ticketDir(root, id), file)
+  // ふつうのファイルだけを通す。copyImage は中身を写すのでリンクは生まれない。リンクは files/ の外を指せるので断る。
+  if (!lstatSync(p).isFile()) throw new Error(`画像のパスの形が違う: ${file}`)
+  return p
 }
 
 /** チケットの画像を data: URL にする(パネルは手元のファイルを読めないため)。 */

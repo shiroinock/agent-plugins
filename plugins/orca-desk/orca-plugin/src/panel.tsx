@@ -62,8 +62,9 @@ async function loadList(): Promise<void> {
 }
 
 async function open(id: string): Promise<void> {
+  // エラーの表示を消すのは、選ぶものが変わったときだけ(読み直しでは消さない)。
+  if (id !== read(selected)) set(error, null)
   set(selected, id)
-  set(error, null)
   const t = id ? await plugin.request('inbox.get', { id }) : null
   showIfSelected(t, id)
 }
