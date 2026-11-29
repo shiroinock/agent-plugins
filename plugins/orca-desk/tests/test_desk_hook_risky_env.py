@@ -29,6 +29,7 @@ REFUSE = [
     "env -u GH_REPO gh pr view 3",
     "env -uGH_REPO gh pr view 3",
     "env --unset=GH_REPO gh pr view 3",
+    "env --unset GH_REPO gh pr view 3",
     "env -S 'GH_REPO=other/theirs gh pr view 3'",
     # export・set -a などで効かせてから流す
     "export GH_REPO=other/theirs && gh pr edit 3 --title x",
@@ -108,6 +109,9 @@ PASS = [
     "orca orchestration send --body '例: $(GH_REPO=other/theirs gh pr view 3) は止まる'",
     "printf '%s\\n' GH_REPO; git status",
     "cat <<'EOF'\n$(GH_REPO=other/theirs gh pr view 3)\nEOF",
+    # 引用符の無い heredoc の本文で、エスケープした $( と ` は展開されない
+    "gh pr edit 3 --body-file - <<EOF\n\\`code\nEOF",
+    "gh pr edit 3 --body-file - <<EOF\n\\$(GH_REPO=other/theirs gh pr view 3)\nEOF",
     "GH_REPOSITORY=x gh pr view 3",
     "source plain.sh && gh pr view 3",  # 出し先を変える環境変数を触らないファイル
 ]

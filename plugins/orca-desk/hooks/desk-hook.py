@@ -207,11 +207,25 @@ NIX_VALUES = {"--option": 2, "--arg": 2, "--argstr": 2, "--override-input": 2, "
               "--profile": 1, "--reference-lock-file": 1, "--output-lock-file": 1, "--log-format": 1,
               "-j": 1, "--max-jobs": 1, "--cores": 1, "--store": 1, "--eval-store": 1, "-k": 1, "--keep": 1,
               "-u": 1, "--unset": 1, "--extra-experimental-features": 1, "--experimental-features": 1,
-              "--chdir": 1, "--phase": 1, "--build-dir": 1, "--redirect": 2, "-A": 1, "--attr": 1}
+              "--chdir": 1, "--phase": 1, "--build-dir": 1, "--redirect": 2, "-A": 1, "--attr": 1,
+              "--system": 1, "--extra-system": 1, "--substituters": 1, "--extra-substituters": 1,
+              "--trusted-public-keys": 1, "--extra-trusted-public-keys": 1, "--access-tokens": 1,
+              "--max-silent-time": 1, "--timeout": 1, "--log-lines": 1, "--builders": 1, "--extra-platforms": 1,
+              "--nix-path": 1, "--update-input": 1, "--commit-lock-file-summary": 1, "--keep-env-var": 1,
+              "--extra-nix-path": 1, "--warn-dirty": 0}
+# nix のオプションのうち、値を取らないとわかっているもの。表のどちらにも無いオプションの次に位置引数があれば、
+# その値か ref・サブコマンドかを決められないので、git・gh が出てくれば上げる。
+NIX_FLAGS = {"--impure", "--pure", "--offline", "--refresh", "-L", "--print-build-logs", "-v", "--verbose",
+             "--quiet", "--debug", "--show-trace", "--json", "--no-write-lock-file", "--recreate-lock-file",
+             "--no-update-lock-file", "--no-registries", "--accept-flake-config", "--keep-going", "--dry-run",
+             "--fallback", "--no-net", "-i", "--ignore-environment", "--ignore-env", "--no-use-registries",
+             "--no-sandbox", "--sandbox", "--keep-failed", "-K", "--repair", "--help", "--version",
+             "--commit-lock-file", "--no-substitute", "--print-out-paths", "--no-link", "--rebuild"}
 # nix run の ref の末尾(パッケージの名前)のうち、git と同じものとして見るもの。
 GIT_PACKAGES = {"git", "gitFull", "gitMinimal", "gitSVN", "gh", "github-cli"}
-# git・gh を指しているかもしれない語(nix の ref の中の gh・git、gh の flake の cli/cli)。
-MENTIONS_GIT_GH = re.compile(r"(?<![A-Za-z0-9])(?:gh|git)(?![A-Za-z0-9])|cli/cli", re.I)
+# git・gh を指しているかもしれない語(GIT_PACKAGES の名前、gh の flake の cli/cli)。
+MENTIONS_GIT_GH = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(sorted(map(re.escape, GIT_PACKAGES), key=len, reverse=True))
+                             + r")(?![A-Za-z0-9])|cli/cli", re.I)
 
 
 def wrapped(words):
@@ -221,12 +235,21 @@ def wrapped(words):
     return words
 
 
+def nix_unknown(words, i):
+    """words[i] が、値を取るかわからない nix のオプションで、次に位置引数が来るか。"""
+    w = words[i]
+    return "=" not in w and w not in NIX_VALUES and w not in NIX_FLAGS and i + 1 < len(words) \
+        and not words[i + 1].startswith("-")
+
+
 def unwrap_nix(words, names):
     """nix run・nix shell・nix develop・nix-shell の中のコマンドを返す。nix のほかのサブコマンドなら None。"""
     head = os.path.basename(words[0])
     i, sub = 1, None
     if head == "nix":
         while i < len(words) and words[i].startswith("-"):
+            if nix_unknown(words, i):
+                return wrapped(words)  # 表に無いオプションの値か、サブコマンドかを決められない
             i += 1 + NIX_VALUES.get(words[i], 0)
         if i >= len(words) or words[i] not in ("run", "shell", "develop"):
             return None
@@ -240,6 +263,8 @@ def unwrap_nix(words, names):
                 return ["bash", "-c", rest[0] if rest else ""]
             return rest or ["bash"]
         if w.startswith("-"):
+            if sub == "run" and nix_unknown(words, i):
+                return wrapped(words)  # 表に無いオプションの値か、ref かを決められない
             n = 0 if "=" in w else NIX_VALUES.get(w, 0)
             if w in ("-u", "--unset", "-k", "--keep") and i + 1 < len(words):
                 names.add(words[i + 1])
@@ -261,6 +286,8 @@ def unwrap_nix(words, names):
             rest += words[i + 1:]
             break
         if w.startswith("-"):
+            if nix_unknown(words, i):
+                return wrapped(words)  # 表に無いオプションの値か、流すコマンドの引数かを決められない
             i += 1 + (0 if "=" in w else NIX_VALUES.get(w, 0))
             continue
         rest.append(w)
@@ -363,6 +390,8 @@ def unwrap_launcher(words, names):
             before = rest[:rest.index("--")] if "--" in rest else rest
             for j, w in enumerate(before):
                 opt = w.split("=", 1)[0]
+                if opt in LAUNCHER_CHDIR:
+                    return wrapped(words)  # 中のコマンドが流れる場所を追えない
                 value = w.split("=", 1)[1] if "=" in w else (before[j + 1] if j + 1 < len(before) else "")
                 if opt in LAUNCHER_ENV_FILE or (key == ("dotenvx", "run") and opt == "-f"):
                     names.add(ENV_FILE + value)
@@ -436,7 +465,8 @@ def strip_wrappers(words, names=None):
                         return ["__unreadable__"]
                     continue
                 if head == "env" and (opt in ("-u", "--unset") or opt.startswith(("-u", "--unset="))):
-                    names.add(opt.split("=", 1)[1] if "=" in opt else (opt[2:] if len(opt) > 2 else (words[0] if words else "")))
+                    names.add(words[0] if opt in ("-u", "--unset") and words else
+                              opt.split("=", 1)[1] if "=" in opt else opt[2:])
                 if opt in takes and words:
                     words.pop(0)
             for _ in range(npos):
@@ -768,7 +798,7 @@ def substitutions(command, quotes=True):
     """
     out, i, n, double = [], 0, len(command), False
     while i < n:
-        if quotes and command[i] == "\\":
+        if command[i] == "\\":  # \$( と \` は展開されない(heredoc の本文でも)
             i += 2
             continue
         if quotes and command[i] == '"':
