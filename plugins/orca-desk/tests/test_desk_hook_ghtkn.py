@@ -71,6 +71,10 @@ REFUSE = [
     ("ghtkn exec -env=GH_REPO -- gh pr view 3", "包み"),
     ("ghtkn exec -e -- gh pr view 3", "包み"),
     ("ghtkn future-run -- gh pr merge 1", "包み"),
+    # #39 のレビュー:表にあるサブコマンドの名前が -config の値かもしれない形、- で始まるコマンド
+    ("ghtkn -config get exec -- gh pr merge 1", "包み"),
+    ("ghtkn -cx.yaml exec -- gh pr merge 1", "包み"),
+    ("ghtkn exec -env -- -- gh pr merge 1", "包み"),
     # ghtkn get の値を流す形でも、外の gh はふだんどおり
     ("GH_TOKEN=$(ghtkn get) gh pr merge 3", "マージしない"),
     ("GH_TOKEN=$(ghtkn get) gh issue create", "gh issue"),

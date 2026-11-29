@@ -4,6 +4,8 @@ repo のルートで `python3 -m unittest discover -s plugins/orca-desk/tests -v
 gh-upstream は gh と同じに判定する:先頭の語でも、nix shell・ghtkn exec などの包みの中でも、
 シェルに渡した文字列の中でも。読むだけは通し、書き込みは出し先のリポジトリで判定し、マージは断る。
 """
+import json
+import os
 import unittest
 
 from test_desk_hook_pr_edit import HookCase
@@ -52,6 +54,42 @@ class GhUpstreamTest(HookCase):
                 why = self.hook(command, "mine")
                 self.assertIsNotNone(why)
                 self.assertIn(word, why)
+
+
+class ApprovalTokenTest(HookCase):
+    """控えで通すとき、承認したものと違うトークン(gh-upstream・ghtkn exec の app・GH_TOKEN=)で流すのは別と見る。"""
+
+    def approve(self, command):
+        d = os.path.join(self.state, "approvals")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, "a1.json")
+        with open(path, "w") as f:
+            json.dump({"id": "a1", "worktree": os.path.join(self.ws, "mine"), "command": command,
+                       "approvedBy": "user"}, f)
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+
+    def test_differs(self):
+        cases = [
+            ("gh issue create --title x", "gh-upstream issue create --title x"),
+            ("gh-upstream issue create --title x", "gh issue create --title x"),
+            ("ghtkn exec -e GH_TOKEN:a/read -- gh issue create --title x",
+             "ghtkn exec -e GH_TOKEN:a/write -- gh issue create --title x"),
+            ("ghtkn exec -- gh issue create --title x", "gh issue create --title x"),
+            ("gh issue create --title x", "GH_TOKEN=$(ghtkn get a/write) gh issue create --title x"),
+        ]
+        for approved, command in cases:
+            with self.subTest(approved=approved, command=command):
+                self.approve(approved)
+                self.assertIsNotNone(self.hook(command, "mine"))
+                self.assertIsNone(self.hook(approved, "mine"))  # 承認したそのものは通り、控えは消える
+                self.assertIsNotNone(self.hook(approved, "mine"))
+
+    def test_same(self):
+        for command in ("gh-upstream issue create --title x",
+                        "ghtkn exec -e GH_TOKEN:a/write -- gh issue create --title x"):
+            with self.subTest(command=command):
+                self.approve(command)
+                self.assertIsNone(self.hook("cd . && " + command + " 2>&1", "mine"))
 
 
 if __name__ == "__main__":
