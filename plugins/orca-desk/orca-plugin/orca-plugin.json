@@ -1,6 +1,6 @@
 {
   "manifestVersion": 2,
-  "id": "orca-desk-inbox",
+  "id": "desk-inbox",
   "name": "orca-desk 受け箱",
   "version": "0.0.1",
   "description": "orca-desk の受け箱。ユーザーの TODO をチケットとして手元のファイルに貯め、開く先を Orca のタブで開き、答えを担当のエージェントに届ける。",
