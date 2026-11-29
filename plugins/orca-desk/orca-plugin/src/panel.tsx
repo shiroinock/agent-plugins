@@ -85,6 +85,18 @@ function draftFor(id: string): string {
   return d.id === id ? d.text : ''
 }
 
+/**
+ * plugin.request の入力は JSON の値だけ。値が undefined の鍵があると、Orca は「input: Invalid input」で断る。
+ * 無いものは鍵ごと入れない。
+ */
+function answerInput(id: string, choice: string | undefined, text: string): { id: string; choice?: string; text?: string } {
+  return { id, ...(choice ? { choice } : {}), ...(text ? { text } : {}) }
+}
+
+function openTargetInput(id: string, index: number, mode?: 'tab' | 'browser'): { id: string; index: number; mode?: 'tab' | 'browser' } {
+  return { id, index, ...(mode ? { mode } : {}) }
+}
+
 async function answer(choice?: string): Promise<void> {
   const t = read(current)
   if (!t) return
@@ -93,7 +105,7 @@ async function answer(choice?: string): Promise<void> {
   set(busy, true)
   set(error, null)
   try {
-    const after = await plugin.request('inbox.answer', { id: t.id, choice, text: text || undefined }, { timeoutMs: 60000 })
+    const after = await plugin.request('inbox.answer', answerInput(t.id, choice, text), { timeoutMs: 60000 })
     if (read(draft).id === t.id) set(draft, { id: '', text: '' })
     showIfSelected(after, t.id)
     await loadList()
@@ -130,7 +142,7 @@ async function tryOpen(fn: () => Promise<unknown>): Promise<void> {
 }
 
 function openAt(id: string, index: number, mode?: 'tab' | 'browser'): Promise<void> {
-  return tryOpen(() => plugin.request('inbox.openTarget', { id, index, mode }))
+  return tryOpen(() => plugin.request('inbox.openTarget', openTargetInput(id, index, mode)))
 }
 
 function baseName(path: string): string {
