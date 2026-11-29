@@ -493,7 +493,9 @@ RISKY_ENV = ("GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_CONFIG_PARAMETERS
 SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "unset", "read", "printf", "mapfile", "readarray",
              "getopts", "let"}
 # コマンドの語としての git・gh(x.git や github のような語の一部には当てない)。
-GIT_GH_RE = re.compile(r"(?:^|[\s;&|(`/'\"])(?:gh|git)(?=$|[\s;&|)`'\"])")
+GIT_GH_RE = re.compile(r"(?:^|[\s;&|(`/'\"])(?:gh-upstream|gh|git)(?=$|[\s;&|)`'\"])")
+# gh と同じ判定にかける別名(dotfiles の gh-upstream は、gh の OAuth のログインで流す gh)。
+GH_ALIASES = {"gh-upstream"}
 
 
 def strip_wrappers(words, names=None):
@@ -542,6 +544,8 @@ def strip_wrappers(words, names=None):
                 if words:
                     words.pop(0)
             changed = True
+    if words and os.path.basename(words[0]) in GH_ALIASES:
+        words = ["gh"] + words[1:]  # 包みの中や前置きのあとでも、gh と同じに判定する
     return words
 
 
@@ -963,7 +967,7 @@ def env_words(command):
         elif head in SETS_VARS:
             names.update(m.group(1) for m in (re.match(r"(\w+)(?:\+?=|$)", a) for a in words[1:]) if m)
         if head in ("git", "gh") or (head in SHELLS and (
-                any(os.path.basename(a) in ("git", "gh") for a in words[1:])
+                any(os.path.basename(a) in {"git", "gh"} | GH_ALIASES for a in words[1:])
                 or GIT_GH_RE.search(" ".join(words[1:])))):
             runs = True
         if head in ("source", ".") and len(words) > 1:
