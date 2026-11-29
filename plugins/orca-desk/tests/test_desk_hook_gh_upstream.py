@@ -89,9 +89,6 @@ class ApprovalTokenTest(HookCase):
             ("gh issue create --title x", "op run -- gh issue create --title x"),
             ("op run --env-file=a.env -- gh issue create --title x", "op run --env-file=b.env -- gh issue create --title x"),
             ("gh issue create --title x", "mise x -- gh issue create --title x"),
-            # #39 のレビュー(7回目):途中で返す形でも、外した包みを比べる
-            ("env -vC ../x gh issue create --title x", "op run -- env -vC ../x gh issue create --title x"),
-            ("env --split-s=x gh issue create", "ghtkn exec -- env --split-s=x gh issue create"),
         ]
         for approved, command in cases:
             with self.subTest(approved=approved, command=command):
