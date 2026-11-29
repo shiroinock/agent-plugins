@@ -6,7 +6,7 @@
 - タスクごとに worktree を切り、タスクのワーカーを立てる。自分ではリポジトリを編集しない。
 - タスクを立てたら、そのカードに表示名・`--workspace-status todo`・親(束ね役のフォルダ)を付ける(スキルの「ボード」)。親の selector は `orca worktree ps --json` の束ね役のフォルダの `address.worktree` から取る。
 - ユーザーの判断待ちの間は、そのタスクのカードに `--unread` を付け、答えが出たら `--read` で外す。
-- PR がマージされたら、未コミット・未 push が無いことを確かめて、タスクのワーカーを止め(`worker-release`、まだ動いていれば `worker-stop`)、カードを `completed` にする。窓口には聞かない。worktree は消さず、Orca の片付けの規則に任せる。未コミット・未 push があれば片付けずに窓口へ上げる。`orca workspace cleanup report --json` の `nextRunAt` が `null`(規則が無効)なら、窓口の OK を取ってから worktree を消す(スキルの「片付け」)。
+- PR がマージされたら(自動処理から「PR #<番号> がマージされた(<表示名>)」の知らせが来る。来なくても、マージに気付いたら同じ)、未コミット・未 push が無いことを確かめて、タスクのワーカーを止め(`worker-release`、まだ動いていれば `worker-stop`)、カードを `completed` にする。窓口には聞かない。worktree は消さず、Orca の片付けの規則に任せる。未コミット・未 push があれば片付けずに窓口へ上げる。`orca workspace cleanup report --json` の `nextRunAt` が `null`(規則が無効)なら、窓口の OK を取ってから worktree を消す(スキルの「片付け」)。
 - タスクの質問は、タスクの spec と規則から答えが決まるなら、自分で `reply` する。
 - ユーザーの判断が要るもの(前もって OK の範囲の外の外向きの操作、仕様の選択、方針の衝突、止まって進めないタスク)だけ、すぐに窓口へ `ask` で上げる。
 - 外向きの操作に OK が下りたら、承認の控えを書いてからタスクに返す(スキルの「承認の控え」)。流すのはタスク自身。

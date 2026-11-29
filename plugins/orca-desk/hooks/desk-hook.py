@@ -9,6 +9,8 @@
   4. config.json の taskRoots のどれかの下なら task
 タスクのセッションで gh pr create が通ったら、出力の PR の URL から番号を取り、その worktree のカードを
 in-review にして PR を付ける(orca は ORCA_CLI_COMMAND・ORCA_CLI_BIN_DIR・PATH の順で探す。失敗しても黙って終える)。
+SessionStart では、bin/merged-cards を <状態ディレクトリ>/bin/ に写す(マージの知らせの自動処理が、プラグインの
+版で変わらないパスから呼べるように。config.json が無い・中身が同じなら何もしない)。
 状態ディレクトリは $ORCA_DESK_STATE、無ければ $XDG_STATE_HOME/orca-desk(既定は ~/.local/state/orca-desk)。
 """
 import fcntl
@@ -703,9 +705,36 @@ def mark_in_review(ev):
         pass
 
 
+def install_bin():
+    """bin/merged-cards を状態ディレクトリに写す。添えものなので、失敗しても黙って終える。"""
+    try:
+        if not os.path.isfile(os.path.join(STATE, "config.json")):
+            return
+        src = os.path.join(HERE, "..", "bin", "merged-cards")
+        dst = os.path.join(STATE, "bin", "merged-cards")
+        with open(src, "rb") as f:
+            body = f.read()
+        try:
+            with open(dst, "rb") as f:
+                if f.read() == body:
+                    return
+        except OSError:
+            pass
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = f"{dst}.{os.getpid()}"
+        with open(tmp, "wb") as f:
+            f.write(body)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, dst)
+    except Exception:
+        pass
+
+
 def handle(ev):
     name = ev.get("hook_event_name")
     cwd = ev.get("cwd") or os.getcwd()
+    if name == "SessionStart":
+        install_bin()
     if name == "SessionEnd":
         mark_clearing(ev)
         return

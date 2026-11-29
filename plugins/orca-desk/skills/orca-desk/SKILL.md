@@ -43,7 +43,7 @@ description: Orca の上で、ユーザーと話すセッションを1つ(窓口
 | 節目(再現・実装・検証・PR・詰まり)ごと | タスク | `--comment "<短い一文>"` |
 | PR を出したとき | タスク(`gh pr create` が通ると hook も付ける) | `--workspace-status in-review`・`--pr <番号>` |
 | ユーザーの判断待ちの間 | 束ね役 | `--unread`(答えが出たら `--read`) |
-| PR がマージされたとき | 束ね役 | `--workspace-status completed`(ワーカーも止める。「片付け」) |
+| PR がマージされたとき(自動処理の知らせで気付く) | 束ね役 | `--workspace-status completed`(ワーカーも止める。「片付け」) |
 | 「状況は?」と聞かれたとき | 窓口 | 書かない。`orca worktree ps --json` で読む |
 
 束ね役:タスクを立てたら
@@ -101,6 +101,32 @@ hook は Bash のコマンドを `;`・`&&`・`|`・改行で区切り、各区�
 3. Codex をタスクの下のワーカーにするなら、このプラグインの `codex/orca.rules` を `~/.codex/rules/orca.rules` に置く。置かないと、Codex のワーカーが報告を送る `orca orchestration` のコマンドで、sandbox の許可待ちになって止まる。設定を緩める操作なので、ユーザーが自分で置く。
    - 確認なしに流すのは、`orca orchestration` の `send`・`ask`・`check`・`reply` だけ(`orca` と Orca.app の中の実行ファイルの両方)。`worker-start`・`dispatch`・`worker-stop`・`reset`・`gate-resolve` などのほかの操作は、これまでどおり確認を取る。
    - 規則はコマンドの先頭の語で当たる。Codex がコマンドをシェルで包む(`/bin/zsh -lc "…"` など)と規則に当たらず、`send` などでも確認が出ることがある。
+4. PR のマージを束ね役に知らせる自動処理を作る。Orca は PR がマージされても束ね役を起こさないので、15 分ごとにボードを見て、マージ済みなのに `completed` でないタスクのカードがあれば、束ね役に `orca orchestration send` で知らせる。GitHub の出来事をきっかけにする自動処理(`github.pr_merged` など)は Orca Cloud が要るので使わない。
+
+   ```sh
+   STATE="${ORCA_DESK_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/orca-desk}"
+   MC="$STATE/bin/merged-cards"
+   ls -l "$MC"    # 無ければ Claude のセッションを1つ開き直す(SessionStart の hook が写す)
+   mkdir -p ~/orca-desk-notify
+   orca repo add --path ~/orca-desk-notify --kind folder
+   (cd ~/orca-desk-notify && claude)    # 一度だけ開いて、このフォルダを信頼する。済んだら閉じる
+   orca automations create --name "orca-desk マージの知らせ" --trigger "*/15 * * * *" \
+     --provider claude --workspace "path:$HOME/orca-desk-notify" --reuse-session \
+     --precheck "ORCA_CLI_COMMAND=$(command -v orca) $MC" \
+     --prompt "orca-desk のマージの知らせ。次のコマンドを1回だけ流す: $MC
+   出力が空なら何もせずに終える。出力の各行は JSON で、行ごとに次の2つを流す:
+   1. orca orchestration send --to <to> --type status --subject '<message>' --body '<message> <url> 片付けの手順で片付ける'
+   2. 送れたら $MC --mark <key>
+   これ以外の操作(カードの書き換え、ワーカーの停止、git、gh、ファイルの編集など)はしない。終わったら止まる。" \
+     --json
+   ```
+
+   - `merged-cards` は `orca worktree ps --json` を読み、タスクのカード(親が束ね役のフォルダのもの、または `taskRoots` の下のもの)で、`linkedPR.state` が `merged` なのに `workspaceStatus` が `completed` でないものを、1行1件の JSON(`key`・`to`・`message`・`url`・`worktree`)で出す。まだ知らせていないものがあれば 0、無ければ 1、ボードが読めない・`desk.json` に束ね役が無いときは 2 で終わる。前の確かめ(`--precheck`)が 0 以外なら、その回はエージェントを立てない。
+   - 同じマージは1回だけ知らせる。エージェントが送れたものを `--mark` で `<状態ディレクトリ>/notified-merges.json` に控え、次からは出さない。送る前に落ちたら控えないので、次の回にもう一度出る。カードが `completed` になるかボードから消えたら、控えからも外す。
+   - 流す場所は、役の付かない専用のフォルダにする。`~/orca-desk` で流すと、hook がそのエージェントに束ね役の役を付ける(`roles.json` に当たる)。ホームのフォルダは Claude の信頼の確認が毎回出て、そこで止まる。`--reuse-session` で、回ごとに端末が増えないようにする。
+   - スクリプトは、プラグインの中でなく `<状態ディレクトリ>/bin/merged-cards` を指す。プラグインの版が上がるとキャッシュのパスが変わるため。hook が SessionStart のたびに、使っている版のスクリプトをそこへ写す(中身が同じなら何もしない)。
+   - 前の確かめは、Orca が流すシェルで `orca` が `PATH` に無いことがあるので、作るときの `orca` の場所を `ORCA_CLI_COMMAND` で渡す。
+   - `orca automations run <id>` で手で流すと、前の確かめは飛ばされる。そのときもエージェントは `merged-cards` を流し、出力が空なら何もしない。
 
 ## 窓口:始める
 
@@ -150,6 +176,8 @@ Codex のレビュー(codex-review)などを下に立てるときは、先に自
 ## 片付け
 
 タスクの PR がマージされたら、束ね役が片付ける。窓口には聞かない(どれも手元の操作で、外に何も出ないため)。
+
+マージは、「はじめの用意」の自動処理が `PR #<番号> がマージされた(<表示名>)` という知らせ(type `status`)で束ね役に伝える。知らせが来たら、そのタスクを次の手順で片付ける。知らせの前に片付け済みなら、何もしない。
 
 1. worktree に未コミット・未 push の変更が無いことを確かめる:`git -C <worktree> status --porcelain` が空で、`git -C <worktree> log @{u}..` も空(上流が無ければ、ブランチが PR に出した先と同じ commit を指していること)。あれば、片付けずに窓口へ上げる。
 2. タスクのワーカーを止める。`worker_done` を送り終えたワーカーは `orca orchestration worker-release --dispatch <dispatch>`、まだ動いているものは `orca orchestration worker-stop --dispatch <dispatch>`。
