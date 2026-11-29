@@ -493,7 +493,9 @@ RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", 
             "{", "}", "!", "select", "function"}
 # 出し先や作業場所を変える環境変数。コマンドの語で名前を触り(前置きの `VAR=`・env の引数・export などの組み込み・
 # for の変数)、かつ git・gh を流すなら上げる。引用符の中・heredoc の本文・ほかのコマンドの引数に名前が出るだけなら見ない。
-RISKY_ENV = ("GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_WORK_TREE")
+# GH_BROWSER・BROWSER は gh が流すランチャー(`gh browse` などが、端末でなくても流す)を変えうる(gh config set browser と同じ)
+RISKY_ENV = ("BROWSER", "GH_BROWSER", "GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_CONFIG_PARAMETERS", "GIT_DIR",
+             "GIT_WORK_TREE")
 # 引数の名前の変数を触る組み込み(export -n・unset・read・printf -v なども、効き方は見分けずに上げる)。
 SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "unset", "read", "printf", "mapfile", "readarray",
              "getopts", "let"}
@@ -968,7 +970,9 @@ def check_api(words, cwd):
     if tail.startswith("/labels") and (MERGE_LABEL in text or "$" in text or "`" in text or hidden_body(words)):
         return "ask-up", f"{MERGE_LABEL} という名前のラベルを作る・名前を変えると、そのラベルの PR が自動マージに乗る"
     labels = re.fullmatch(r"/issues/[^/]+/labels(?:/.*)?", tail)
-    issue = re.fullmatch(r"/issues/[^/]+", tail)  # PATCH の labels でも付けられる(PR も issue の番号で引ける)
+    # PATCH の labels でも付けられる(PR も issue の番号で引ける)。POST /issues で作った issue も、
+    # POST /pulls の issue=<n> で PR に変えられる
+    issue = re.fullmatch(r"/issues(?:/[^/]+)?", tail)
     if (labels or issue) and (MERGE_LABEL_RE.search(text) or hidden_body(words)
                               or ((labels or "labels" in text) and ("$" in text or "`" in text))):
         return "ask-up", MERGE_LABEL_WHY
@@ -1536,6 +1540,9 @@ def expands_risky(command, cwd=None):
         if head == "git":
             if "push" in [w[0] for w in rest] and any(w[1] or w[2] for w in rest):
                 return True
+            first = next((w for w in rest if not w[0].startswith("-") or w[1] or w[2]), None)
+            if first and (first[1] or first[2]):
+                return True  # サブコマンドの位置の展開(`P=push; git "$P" --force origin main`)
             continue
         if any(w[1] for w in rest):
             return True
@@ -1564,6 +1571,9 @@ def expands_risky(command, cwd=None):
             if w[0] in SAFE_VALUE_OPTS and not w[2]:
                 j += 2
                 continue
+            if "=" in w[0] and w[0].split("=", 1)[0] in SAFE_VALUE_OPTS:
+                j += 1  # `--body="$(cat body.md)"`:引用符の中の展開は値のまま(引用符の外の展開は上で当てた)
+                continue
             if w[2] and (w[3] or w[0].startswith("-")):
                 return True
             j += 1
@@ -1575,7 +1585,7 @@ WHOLE_CHECKS = (
     ("__stdin_shell__", stdin_shell, "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"),
     ("__expands__", expands_risky, "gh・git push のサブコマンドやオプションが、シェルの展開(変数・コマンド置換・グロブ)で変わりうるので確かめられない"),
     ("__graphql_expands__", graphql_expands, "gh api graphql の本文に、シェルが展開する変数・コマンド置換が入りうるので中身を確かめられない"),
-    ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh は出し先を確かめられない"),
+    ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh は、出し先や gh が流すコマンドを確かめられない"),
 )
 
 

@@ -82,6 +82,10 @@ PASS = [
     "gh pr edit 3 --title \"-$T\"",
     "gh pr create --title x \\\n  --body \"$B\"",
     "gh api --hostname github.com -X POST repos/me/mine/pulls -f head=x -f base=main",
+    # #45 のレビュー(15e4f7e):安全なオプションを = で書いた値の展開、issue の作成
+    "gh pr create --title x --body=\"$(cat body.md)\"",
+    "gh pr edit 3 --title=\"$T\"",
+    "gh api repos/me/mine/issues -f title=x -f 'labels[]=bug'",
 ]
 
 # 止めるもの。2つ目は理由の文に入るはずの言葉。
@@ -245,6 +249,13 @@ REFUSE = [
     ('gh pr edit 3 --title x \\\n"$L"', "展開"),
     ("gh api --hostname ghe.example.com -X POST repos/me/mine/pulls -f head=x -f base=main", "hostname"),
     ("gh api --hostname=ghe.example.com -X PATCH repos/me/mine/issues/3 -f body=x", "hostname"),
+    # #45 のレビュー(15e4f7e):POST /issues のマージ予約、GH_BROWSER・BROWSER
+    ("gh api repos/me/mine/issues -f title=x -f 'labels[]=マージ予約'", "マージ予約"),
+    ("gh api -X POST repos/me/mine/issues --input issue.json", "マージ予約"),
+    ("GH_BROWSER='sh -c \"gh pr merge 3\"' gh browse", "GH_BROWSER"),
+    ("export BROWSER=x; gh browse", "BROWSER"),
+    ('gh pr create --title x --body="$B" "$L"', "展開"),
+    ('P=push; git "$P" --force origin main', "展開"),
     # 中身を確かめられない包み
     ("bash -c 'gh repo list'", "シェル"),
     ("echo 3 | xargs gh pr view", "シェル"),
