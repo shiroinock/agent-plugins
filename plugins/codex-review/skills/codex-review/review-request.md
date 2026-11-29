@@ -4,7 +4,7 @@
 {要件}
 
 ## 対象
-- 差分: `git diff origin/{base}...HEAD`
+- 差分: `git diff {remote}/{base}...HEAD`
 - 必要なら周りのコードを読んでかまいません。テストやビルドも走らせてかまいません。
 - ファイルの変更、commit、push はしないでください。
 

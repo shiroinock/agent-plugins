@@ -14,11 +14,12 @@ Codex は細かい指摘を出し続けがちで、Claude はそれを全部受�
 ## 手順
 
 ### 1. 前提をそろえる
-- 変更は commit 済みにしておく(Codex は `git diff origin/<base>...HEAD` を見る)。`git fetch origin <base>` も済ませる。
-- base ブランチ(通常は `main`)と、変更の目的(Issue 番号や要件の要約)を確かめる。目的が会話から分からなければ、ユーザーに聞く。
+- 差分の基準 `<remote>/<base>` を決める。base はリポジトリの既定ブランチで、remote は通常 `origin`。フォークから upstream に出すなら、upstream の remote と upstream の既定ブランチにする(smart-pr と同じ決まり。`git remote -v`、`gh repo view --json isFork,parent` で確かめる)。`git fetch <remote> <base>` も済ませる。
+- 変更はすべて commit 済みにして、`git status --porcelain` が空であることを確かめ、`git rev-parse HEAD` を控えておく。空でなければ、未 commit の変更をどうするかユーザーに聞く(手順 4 で Codex がファイルを変えていないかを確かめるため)。
+- 変更の目的(Issue 番号や要件の要約)を確かめる。会話から分からなければ、ユーザーに聞く。
 
 ### 2. 依頼文を作る
-`review-request.md` を scratchpad にコピーし、`{要件}` と `{base}` を埋める。ほかの部分は書き換えない。自分の見立てや「ここが怪しい」という結論は書き足さない(Codex の目を自分の見方に寄せないため)。
+`review-request.md` を scratchpad にコピーし、`{要件}`、`{remote}`、`{base}` を埋める。ほかの部分は書き換えない。自分の見立てや「ここが怪しい」という結論は書き足さない(Codex の目を自分の見方に寄せないため)。
 
 ### 3. Codex の worker を起動する
 - モデルは、`~/.codex/models_cache.json` の `models[].slug` のうち `-sol` で終わるものの中で一番新しいもの、effort は `medium` にする。ユーザーが別のモデルを指定したら、そちらに従う。
@@ -26,7 +27,7 @@ Codex は細かい指摘を出し続けがちで、Claude はそれを全部受�
   python3 -I -c "import json,re;s=[m['slug'] for m in json.load(open('$HOME/.codex/models_cache.json'))['models'] if m['slug'].endswith('-sol')];print(max(s,key=lambda x:[int(n) for n in re.findall(r'\d+',x)]))"
   ```
 - 初めて使うときは `orca skills get orchestration` でその版の手引きを読み、Orca の CLI の決まり(heredoc を使わない、ポーリングしない、など)に従う。
-- 同じ worktree で、読み取り専用のレビューとして起動する。
+- 同じ worktree で起動する。ファイルを変えないことは依頼文で頼むだけで、仕組みとしては止められないので、手順 4 の頭で必ず確かめる。
   ```sh
   orca orchestration worker-start --environment local --worktree current --agent codex \
     --model <最新の sol> --effort medium \
@@ -35,12 +36,12 @@ Codex は細かい指摘を出し続けがちで、Claude はそれを全部受�
 - 起動したら**ターンを終える**。結果は Orca が `worker_done` で知らせてくる。
 
 ### 4. 指摘を判定して直す
-Codex の結果が届いたら、`triage.md` の手順で1件ずつ判定する。
-- 採用したものだけ直して commit する。
-- Codex がファイルを変えていたら(依頼文では禁じている)、その変更は取り込まずにユーザーに伝える。
+Codex の結果が届いたら、まず `git status --porcelain` が空のままか、`git rev-parse HEAD` が手順 1 で控えたものと同じかを確かめる。違っていたら(Codex がファイルを変えた、または commit した)、そこで止めてユーザーに伝え、どうするか聞く。その変更を自分の修正と一緒に commit しない。
+
+そのうえで、`triage.md` の手順で1件ずつ判定する。採用したものだけ直して commit する。
 
 ### 5. 結果を残す
-- 判定の表を PR の本文の「Codex レビュー」の節に入れる。PR がまだなら、smart-pr の本文に入れる。PR がすでにあれば、コメントにする。
+- 判定の表を PR の本文の「Codex レビュー」の節に入れる。PR がまだなら、smart-pr の本文に入れる。PR がすでにあれば、コメントにする。どちらの場合も、PR に出す前に本文をユーザーに見せて OK を取る。
 - 保留にしたものは、Issue にするかどうかをユーザーに聞く。
 - ユーザーへの報告には、件数(採用・却下・保留)と、採用したものの要約を書く。**採用が大半なら、根負けしていないか自分で見直してから報告する。**
 
