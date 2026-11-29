@@ -1090,6 +1090,8 @@ def classify(words, cwd):
             return "ask-up", GH_FENCED[sub]
         if sub[:1] == ("copilot",):
             return "ask-up", "gh copilot はコマンドを流せるエージェントを起こすので、流すコマンドを確かめられない"
+        if sub[:1] in (("codespace",), ("cs",)):
+            return "ask-up", "gh codespace は codespace の中でコマンドを流しうる(ssh・cp・create など)ので、中身を確かめられない"
         if sub in GH_FENCED_OPTS:
             opts, why = GH_FENCED_OPTS[sub]
             if any(w.split("=", 1)[0] in opts for w in words) or any(
@@ -1356,12 +1358,14 @@ def raw_segments(command):
     command = strip_heredocs(command)[0]
     segs, words = [], []
     cur, unq, qexp, starts, started = [], False, False, False, False
-    brace = 0
+    brace, redir = 0, False
     i, n, quote = 0, len(command), ""
 
     def flush():
-        nonlocal cur, unq, qexp, starts, started, brace
-        if started:
+        nonlocal cur, unq, qexp, starts, started, brace, redir
+        if started and redir:
+            redir = False  # リダイレクトの先(`> "$OUT"`)。シェルはコマンドに渡さない
+        elif started:
             words.append(("".join(cur), unq, qexp, starts))
         cur, unq, qexp, starts, started, brace = [], False, False, False, False, 0
 
@@ -1457,7 +1461,10 @@ def raw_segments(command):
             continue
         if c in ";&|()<>\n":
             flush()
-            if c not in "<>":
+            if c in "<>":
+                redir = True
+            else:
+                redir = False
                 if words:
                     segs.append(words)
                 words = []
@@ -1556,24 +1563,24 @@ def expands_risky(command, cwd=None):
             if first and (first[1] or first[2]):
                 return True  # サブコマンドの位置の展開(`P=push; git "$P" --force origin main`)
             continue
-        if any(w[1] for w in rest):
-            return True
         pos, j = [], 0
         while j < len(rest) and len(pos) < 2:
             if rest[j][0] in ("-R", "--repo"):
                 j += 2
                 continue
-            if not rest[j][0].startswith("-") or rest[j][2]:
+            if not rest[j][0].startswith("-") or rest[j][1] or rest[j][2]:
                 pos.append(j)
             j += 1
         if pos and rest[pos[0]][0] in ("api", "help", "version", "status", "browse"):
             pos = pos[:1]  # 1語のコマンド。2語目は引数(api の叩く先の変数は check_api が見る)
-        if any(rest[p][2] for p in pos):
-            return True
+        last = pos[-1] if pos else len(rest) - 1
+        if any(w[1] for w in rest[:last + 1]) or any(rest[p][2] for p in pos):
+            return True  # サブコマンドの2語(とその前)の展開
         sub = tuple(rest[p][0] for p in pos)
-        last = pos[-1] if pos else -1
         if sub in GH_READ_SUBS:
-            continue
+            continue  # 読むだけのサブコマンドは、あとの語が分かれたりグロブになったりしても読むだけのまま
+        if any(w[1] for w in rest[last + 1:]):
+            return True
         # オプションと値を前から組にして読む。安全なオプション(`=` の無い `--title` など)の次の語は、`-` で
         # 始まっても pflag が値として読むので飛ばす(`--body --title "$L"` の "$L" は新しい語)。`--title=x "$L"`
         # の "$L" も新しい語。展開を持つ語は、展開から始まるか `-` で始まる(`"-$X"`・`"--add-$L"`)なら当てる

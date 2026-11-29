@@ -90,6 +90,12 @@ PASS = [
     "gh pr create --base main --title \"$T\" --body \"$B\"",
     "gh pr edit 3 --add-label bug --body \"$B\"",
     "gh pr create --draft --title \"$T\"",
+    # #45 のレビュー(c327487):読むだけの gh の引用符の外の展開、リダイレクトの先
+    "for n in 1 2 3; do gh pr view $n; done",
+    "gh run view $RUN_ID --log-failed",
+    "gh pr view 3 --json files --jq .files[].path",
+    "gh api repos/me/mine/pulls/3/comments --paginate > \"$OUT\"",
+    "gh pr create --title x --body y > \"$LOG\" 2>&1",
 ]
 
 # 止めるもの。2つ目は理由の文に入るはずの言葉。
@@ -268,6 +274,13 @@ REFUSE = [
     ("gh copilot", "copilot"),
     ('P=push; git -C . "$P" --force origin main', "展開"),
     ('git -c x=y "$P" -f origin main', "展開"),
+    # #45 のレビュー(c327487):読むだけでないサブコマンドの引用符の外の展開は上げ続ける、gh codespace
+    ("gh pr close 3 $D", "展開"),
+    ("gh pr $S view 3", "展開"),
+    ("gh $C view 3", "展開"),
+    ("gh pr edit 3 --title x > \"$OUT\" $L", "展開"),
+    ("gh codespace cp -e 'remote:$(gh pr merge 3)' .", "codespace"),
+    ("gh cs create -R me/mine", "codespace"),
     # 中身を確かめられない包み
     ("bash -c 'gh repo list'", "シェル"),
     ("echo 3 | xargs gh pr view", "シェル"),
