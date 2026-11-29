@@ -823,15 +823,36 @@ def api_unreadable(words):
     return methods > 1
 
 
+def api_options(words):
+    """gh api のオプションを pflag と同じに読み、(名前, 値) の並びを返す(値を取らない旗の値は None)。
+    値を取るオプションの値(`-p --method=GET` の `--method=GET`)は、オプションとして読まない。"""
+    out, i = [], gh_sub_at(words)[0] + 1
+    while i < len(words):
+        w = words[i]
+        if w == "--":
+            break
+        if not w.startswith("-") or w == "-":
+            i += 1
+            continue
+        if w.startswith("--"):
+            name, eq, value = w.partition("=")
+        else:
+            name, value, eq = w[:2], w[2:], w[2:]
+        if name in GH_API_VALUES and not eq:
+            value = words[i + 1] if i + 1 < len(words) else ""
+            i += 1
+        out.append((name, value if name in GH_API_VALUES else None))
+        i += 1
+    return out
+
+
 def api_method(words):
     """gh api の HTTP のメソッド(-X/--method。無ければ -f/-F/--field/--raw-field/--input があると POST、なければ GET)。"""
-    for i, w in enumerate(words):
-        if w in ("-X", "--method") and i + 1 < len(words):
-            return words[i + 1].upper()
-        if w.startswith("--method=") or (w.startswith("-X") and len(w) > 2):
-            return w.split("=", 1)[-1].removeprefix("-X").upper()
-    writes = any(w in ("-f", "-F", "--field", "--raw-field", "--input") or re.fullmatch(r"-[fF].+", w) or
-                 w.startswith(("--field=", "--raw-field=", "--input=")) for w in words)
+    opts = api_options(words)
+    methods = [v for n, v in opts if n in ("-X", "--method")]
+    if methods:
+        return methods[-1].upper()  # pflag は最後の値を採る
+    writes = any(n in ("-f", "-F", "--field", "--raw-field", "--input") for n, _ in opts)
     return "POST" if writes else "GET"
 
 
@@ -843,7 +864,8 @@ def api_endpoint(words):
         if not w.startswith("-") or w == "-":
             return w
         attached = ("=" in w) if w.startswith("--") else len(w) > 2
-        i += 2 if w in GH_API_VALUES and not attached else 1
+        name = w.split("=", 1)[0] if w.startswith("--") else w[:2]
+        i += 2 if name in GH_API_VALUES and not attached else 1
     return ""
 
 
@@ -905,7 +927,7 @@ def check_api(words, cwd):
         return "ok", ""
     if method == "GET":
         return "ok", ""
-    if "$" in endpoint or "`" in endpoint or other_host or re.search(r"%|\.\.|\\|\s", endpoint):
+    if "$" in endpoint or "`" in endpoint or other_host or re.search(r"%|\.\.|\\|\s|[*?\[]", endpoint):
         return "ask-up", "gh api の書き込み先を確かめられない(変数・ほかのホスト・エンコードや .. を含む先)"
     # repositories/<id>/… は repos/<o>/<r>/… と同じ先(owner/repo は ID からは確かめられない)。パスの語は大文字・小文字をそろえる
     ep = re.sub(r"^repositories/(\d+)", r"repos/{id}/\1", ep, flags=re.I)
@@ -956,6 +978,7 @@ GH_COMMANDS = {
 GH_FENCED = {
     ("repo", "delete"): "gh repo delete はリポジトリを消す(取り返しがつかない)",
     ("repo", "sync"): "gh repo sync は既定ブランチを書き換える(既定ブランチへの push と同じ)",
+    ("config", "set"): "gh config set は gh が流すコマンド(browser・editor・pager など)を変えうる",
     ("alias", "set"): "gh alias set は gh のコマンドの意味を変える(別名で gh pr merge を流せる)",
     ("alias", "import"): "gh alias import は gh のコマンドの意味を変える(別名で gh pr merge を流せる)",
     ("codespace", "ssh"): "gh codespace ssh は codespace の中でコマンドを流すので、中身を確かめられない",
@@ -1308,9 +1331,183 @@ def graphql_expands(command, cwd=None):
     return any(graphql(w) for w, _, _ in parts) and shell_expands(command)
 
 
+def raw_segments(command):
+    """引用符を見ながらコマンドを語に分け、区切りごとに語の並びを返す。読めなければ None。
+
+    語は (字面, 引用符の外の展開があるか, 引用符の中の展開があるか, 展開から始まるか)。引用符の外の展開は、
+    `$名前`・`$(…)`・`` `…` ``・グロブ(`*`・`?`・`[`)・ブレース展開(`{a,b}`)。語分割やグロブで、語の数や
+    中身がシェルの中で変わりうる。heredoc の本文は先に外す。
+    """
+    command = strip_heredocs(command)[0]
+    segs, words = [], []
+    cur, unq, qexp, starts, started = [], False, False, False, False
+    brace = 0
+    i, n, quote = 0, len(command), ""
+
+    def flush():
+        nonlocal cur, unq, qexp, starts, started, brace
+        if started:
+            words.append(("".join(cur), unq, qexp, starts))
+        cur, unq, qexp, starts, started, brace = [], False, False, False, False, 0
+
+    def skip_sub(j):  # $( の中身を、入れ子の括弧と引用符をおおまかに見て飛ばす。閉じなければ -1
+        depth, q = 1, ""
+        while j < n:
+            c = command[j]
+            if q:
+                if c == q:
+                    q = ""
+            elif c in "'\"":
+                q = c
+            elif c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+                if not depth:
+                    return j + 1
+            j += 1
+        return -1
+
+    while i < n:
+        c = command[i]
+        if quote == "'":
+            if c == "'":
+                quote = ""
+            else:
+                cur.append(c)
+            i += 1
+            continue
+        if c == "\\":
+            cur.append(command[i + 1:i + 2])
+            started = True
+            i += 2
+            continue
+        if c in "$`":
+            nxt = command[i + 1:i + 2]
+            if c == "`" or re.match(r"[A-Za-z_{(@*0-9#?!'\"-]", nxt):
+                if not cur:  # 開きの引用符のあとでも、語の最初の文字なら展開から始まる
+                    starts = True
+                started = True
+                if quote:
+                    qexp = True
+                else:
+                    unq = True
+                if c == "`":
+                    j = command.find("`", i + 1)
+                elif nxt == "(":
+                    j = skip_sub(i + 2)
+                else:
+                    j = i + 1
+                if j < 0:
+                    return None
+                cur.append(command[i:j + (1 if c == "`" else 0)] if c == "`" else command[i:j])
+                i = j + (1 if c == "`" else 0)
+                continue
+        if quote == '"':
+            if c == '"':
+                quote = ""
+            else:
+                cur.append(c)
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            started = True
+            i += 1
+            continue
+        if c in " \t\r":
+            flush()
+            i += 1
+            continue
+        if c in ";&|()<>\n":
+            flush()
+            if c not in "<>":
+                if words:
+                    segs.append(words)
+                words = []
+            i += 1
+            continue
+        if c in "*?[":
+            unq = True
+        elif c == "{":
+            brace += 1
+        elif c == "}" and brace:
+            brace -= 1
+        elif c == "," and brace:
+            unq = True
+        cur.append(c)
+        started = True
+        i += 1
+    if quote:
+        return None
+    flush()
+    if words:
+        segs.append(words)
+    return segs
+
+
+# 値として安全なオプション(本文・題・jq など)。その値は、変数やコマンド置換から始まってもよい(引用符の中なら)。
+SAFE_VALUE_OPTS = {"--body", "-b", "--title", "-t", "--jq", "-q", "--template", "--comment", "-c", "--notes",
+                   "--body-file", "--message"}
+# 読むだけのサブコマンド。位置引数が引用符の中の変数でもよい(1語の値のまま、旗になっても害が無い)。
+GH_READ_SUBS = {("pr", "view"), ("pr", "list"), ("pr", "checks"), ("pr", "diff"), ("pr", "status"),
+                ("issue", "view"), ("issue", "list"), ("issue", "status"), ("run", "view"), ("run", "list"),
+                ("run", "watch"), ("repo", "view"), ("release", "view"), ("release", "list"),
+                ("workflow", "view"), ("workflow", "list"), ("label", "list"), ("auth", "status")}
+
+
+def expands_risky(command, cwd=None):
+    """gh・git push の区切りで、シェルの展開がサブコマンドやオプションを変えうるか。
+
+    git push の区切りの展開は、どれも当てる(`$F` が --force や main になりうる)。gh の区切りでは、引用符の外の
+    展開(語分割・グロブ・ブレース展開)は当て、引用符の中の展開は、サブコマンドの2語にあるか、展開から始まる語が
+    SAFE_VALUE_OPTS の値でも、読むだけのサブコマンドの引数でもないときに当てる。
+    """
+    if not GIT_GH_RE.search(command):
+        return False
+    segs = raw_segments(command)
+    if segs is None:
+        return True
+    for seg in segs:
+        lits = [os.path.basename(w[0]) for w in seg]
+        k = next((j for j, x in enumerate(lits) if x in ("gh", "git") or x in GH_ALIASES), None)
+        if k is None:
+            continue
+        rest = seg[k + 1:]
+        if lits[k] == "git":
+            if "push" in lits[k + 1:] and any(w[1] or w[2] for w in rest):
+                return True
+            continue
+        if any(w[1] for w in rest):
+            return True
+        pos, j = [], 0
+        while j < len(rest) and len(pos) < 2:
+            if rest[j][0] in ("-R", "--repo"):
+                j += 2
+                continue
+            if not rest[j][0].startswith("-") or rest[j][2]:
+                pos.append(j)
+            j += 1
+        if pos and rest[pos[0]][0] in ("api", "help", "version", "status", "browse"):
+            pos = pos[:1]  # 1語のコマンド。2語目は引数(api の叩く先の変数は check_api が見る)
+        if any(rest[p][2] for p in pos):
+            return True
+        sub = tuple(rest[p][0] for p in pos)
+        last = pos[-1] if pos else -1
+        for j, w in enumerate(rest):
+            if j <= last or not w[2] or not w[3]:
+                continue
+            prev = rest[j - 1][0] if j else ""
+            if prev in SAFE_VALUE_OPTS or prev.split("=", 1)[0] in SAFE_VALUE_OPTS or sub in GH_READ_SUBS:
+                continue
+            return True
+    return False
+
+
 # コマンド全体を見る判定。区切りごとの判定では見えないもの。(控えで比べるときの印, 当たるか, 理由)
 WHOLE_CHECKS = (
     ("__stdin_shell__", stdin_shell, "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"),
+    ("__expands__", expands_risky, "gh・git push のサブコマンドやオプションが、シェルの展開(変数・コマンド置換・グロブ)で変わりうるので確かめられない"),
     ("__graphql_expands__", graphql_expands, "gh api graphql の本文に、シェルが展開する変数・コマンド置換が入りうるので中身を確かめられない"),
     ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh は出し先を確かめられない"),
 )
