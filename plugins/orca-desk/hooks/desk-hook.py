@@ -671,6 +671,12 @@ def repo_of_flag(value):
     return tuple(parts) if len(parts) == 2 and all(parts) else None
 
 
+def short_value(w):
+    """短いオプションに付けた値(`-Xv`・`-X=v`)。pflag は、名前の直後の `=` を1つだけ落とす。"""
+    v = w[2:]
+    return v[1:] if v.startswith("=") else v
+
+
 def short_values(words, letter):
     """短いオプションをまとめた語(`-dR x`・`-dRx`)から、letter の値を返す(pflag の読み方)。`-R x` の形も含む。
 
@@ -683,7 +689,7 @@ def short_values(words, letter):
         for j, ch in enumerate(a[1:], 1):
             if ch == letter:
                 rest = a[j + 1:]
-                out.append(rest.lstrip("=") if rest else (words[i + 1] if i + 1 < len(words) else ""))
+                out.append((rest[1:] if rest.startswith("=") else rest) if rest else (words[i + 1] if i + 1 < len(words) else ""))
                 break
             if not ch.isalpha():
                 break
@@ -837,7 +843,7 @@ def api_options(words):
         if w.startswith("--"):
             name, eq, value = w.partition("=")
         else:
-            name, value, eq = w[:2], w[2:], w[2:]
+            name, value, eq = w[:2], short_value(w), w[2:]
         if name in GH_API_VALUES and not eq:
             value = words[i + 1] if i + 1 < len(words) else ""
             i += 1
@@ -880,7 +886,7 @@ def hidden_body(words):
         elif w.startswith("--field="):
             value = w.split("=", 1)[1]
         elif w.startswith("-F") and len(w) > 2:
-            value = w[2:]
+            value = short_value(w)
         if value is not None and re.match(r"[^=]*=@", value):
             return True
     return False
@@ -894,8 +900,8 @@ def opaque_query(words):
             value = words[i + 1]
         elif w.startswith(("--field=", "--raw-field=")):
             value = w.split("=", 1)[1]
-        elif re.fullmatch(r"-[fF].+", w):
-            value = w[2:]
+        elif re.fullmatch(r"-[fF].+", w, re.S):
+            value = short_value(w)
         if value is not None and value.startswith("query=") and "{" not in value:
             return True
     return False
@@ -1351,9 +1357,27 @@ def raw_segments(command):
         cur, unq, qexp, starts, started, brace = [], False, False, False, False, 0
 
     def skip_sub(j):  # $( の中身を、入れ子の括弧と引用符をおおまかに見て飛ばす。閉じなければ -1
-        depth, q = 1, ""
+        depth, q, pending = 1, "", []
         while j < n:
             c = command[j]
+            m = None if q else HEREDOC.match(command, j)
+            if m:
+                pending.append((m.group(1) == "-", m.group(3)))
+                j = m.end()
+                continue
+            if c == "\n" and pending and not q:
+                # 置換の中の heredoc の本文(`"$(cat <<'EOF'` …)は、引用符も括弧も字として飛ばす
+                for dash, word in pending:
+                    while True:
+                        e = command.find("\n", j + 1)
+                        line = command[j + 1:e if e >= 0 else n]
+                        j = e if e >= 0 else n
+                        if (line.lstrip("\t") if dash else line) == word:
+                            break
+                        if e < 0:
+                            return -1
+                pending = []
+                continue
             if q:
                 if c == q:
                     q = ""
@@ -1456,6 +1480,27 @@ GH_READ_SUBS = {("pr", "view"), ("pr", "list"), ("pr", "checks"), ("pr", "diff")
                 ("workflow", "view"), ("workflow", "list"), ("label", "list"), ("auth", "status")}
 
 
+def gh_git_args(seg):
+    """raw_segments の1区切りから、包み(nix run・npx・env など)を外した git・gh と、その引数の語を返す。
+
+    ("gh" か "git", 引数の語の並び)。git・gh を流さない区切りは None。包みを外した語が元の語の並びの
+    後ろの部分と重ならない(env -S の中など)のに git・gh を流すときは "__any__"(展開があれば当てる)。
+    """
+    texts = [w[0] for w in seg]
+    lits = [os.path.basename(t) for t in texts]
+    k = next((j for j, x in enumerate(lits) if x in ("gh", "git") or x in GH_ALIASES), None)
+    inner = strip_wrappers(texts)
+    if inner and os.path.basename(inner[0]) in {"gh", "git"} | GH_ALIASES:
+        head = "git" if os.path.basename(inner[0]) == "git" else "gh"
+        n = len(inner) - 1
+        if n == 0 or texts[len(texts) - n:] == list(inner[1:]):
+            return head, seg[len(seg) - n:] if n else []
+        return "__any__" if any(w[1] or w[2] for w in seg) else None
+    if k is None:
+        return None
+    return ("git" if lits[k] == "git" else "gh"), seg[k + 1:]
+
+
 def expands_risky(command, cwd=None):
     """gh・git push の区切りで、シェルの展開がサブコマンドやオプションを変えうるか。
 
@@ -1463,19 +1508,27 @@ def expands_risky(command, cwd=None):
     展開(語分割・グロブ・ブレース展開)は当て、引用符の中の展開は、サブコマンドの2語にあるか、展開から始まる語が
     SAFE_VALUE_OPTS の値でも、読むだけのサブコマンドの引数でもないときに当てる。
     """
-    if not GIT_GH_RE.search(command):
+    if not (GIT_GH_RE.search(command) or MENTIONS_GIT_GH.search(command)):
         return False
+    stripped, bodies = strip_heredocs(command)
+    subs = substitutions(stripped)
     segs = raw_segments(command)
-    if segs is None:
+    if segs is None or subs is None:
+        return True
+    # コマンド置換の中と、シェルが展開する heredoc の本文の置換も、同じに見る(`echo $(gh pr "$S" 3)`)
+    if any(expands_risky(body, cwd) for body in subs + bodies if body != "__unreadable__"):
+        return True
+    if "__unreadable__" in bodies:
         return True
     for seg in segs:
-        lits = [os.path.basename(w[0]) for w in seg]
-        k = next((j for j, x in enumerate(lits) if x in ("gh", "git") or x in GH_ALIASES), None)
-        if k is None:
+        rest = gh_git_args(seg)
+        if rest is None:
             continue
-        rest = seg[k + 1:]
-        if lits[k] == "git":
-            if "push" in lits[k + 1:] and any(w[1] or w[2] for w in rest):
+        if rest == "__any__":
+            return True
+        head, rest = rest
+        if head == "git":
+            if "push" in [w[0] for w in rest] and any(w[1] or w[2] for w in rest):
                 return True
             continue
         if any(w[1] for w in rest):
@@ -1498,7 +1551,7 @@ def expands_risky(command, cwd=None):
             if j <= last or not w[2] or not w[3]:
                 continue
             prev = rest[j - 1][0] if j else ""
-            if prev in SAFE_VALUE_OPTS or prev.split("=", 1)[0] in SAFE_VALUE_OPTS or sub in GH_READ_SUBS:
+            if prev in SAFE_VALUE_OPTS or sub in GH_READ_SUBS:  # `--title=x "$L"` の "$L" は値でなく新しい語
                 continue
             return True
     return False

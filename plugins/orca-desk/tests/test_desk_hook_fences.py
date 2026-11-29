@@ -74,6 +74,10 @@ PASS = [
     "gh api graphql -f query='query($n: Int!) { repository(owner: \"me\", name: \"mine\") { pullRequest(number: $n) { title } } }' -F n=3",
     # 前もって OK の push
     "git push origin feature",
+    # #45 のレビュー(27dbab7):置換の中の heredoc の本文に ' があっても、PR の作成は通す
+    "gh pr create --title x --body \"$(cat <<'EOF'\nThis doesn't break\nEOF\n)\"",
+    "gh pr edit 3 --title \"$T\"",
+    "nix run nixpkgs#gh -- pr view \"$N\"",
 ]
 
 # 止めるもの。2つ目は理由の文に入るはずの言葉。
@@ -213,6 +217,18 @@ REFUSE = [
     ("git push origin $(echo main)", "展開"),
     ("gh config set browser \"bash -c 'gh pr merge 3'\"", "config set"),
     ("gh api 'graphql#x' -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'", "マージしない"),
+    # #45 のレビュー(27dbab7):短いオプションの `-X=v`、置換の中・nix の包み越しの展開、`--title=x "$L"`
+    ("gh api -X=DELETE repos/me/old", "削除"),
+    ("gh api -X=POST repos/other/theirs/pulls -f head=x -f base=main", "出し先"),
+    ("gh api graphql -F=query=@merge.graphql", "graphql"),
+    ("gh api graphql -f=query=$Q", "展開"),
+    ('S=merge; echo $(gh pr "$S" 3)', "展開"),
+    ('S=merge; echo "$(gh pr "$S" 3)"', "展開"),
+    ('S=merge; nix run nixpkgs#gh -- pr "$S" 3', "展開"),
+    ('F=--force; nix run nixpkgs#gitFull -- push origin "$F"', "展開"),
+    ('L=--add-label=マージ予約; gh pr edit 3 --title=x "$L"', "展開"),
+    ('D=--delete-branch; gh pr close 3 --comment=x "$D"', "展開"),
+    ('R=--repo=other/theirs; gh pr create --title=x "$R"', "展開"),
     # 中身を確かめられない包み
     ("bash -c 'gh repo list'", "シェル"),
     ("echo 3 | xargs gh pr view", "シェル"),
