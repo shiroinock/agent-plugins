@@ -22,8 +22,6 @@ STATE = os.environ.get("ORCA_DESK_STATE") or os.path.join(
 ROLES = ("concierge", "coordinator", "task")
 
 SEPARATORS = {";", "&&", "||", "|", "&", "(", ")"}
-NEEDS_OK = [("gh", "pr", "comment"), ("gh", "pr", "review"), ("gh", "issue", "create"),
-            ("gh", "issue", "comment"), ("gh", "release", "create")]
 ROUTING = (
     "[orca-desk 束ね役の注意] タスクと規則から答えが決まる質問は自分で reply する。"
     "ユーザーの判断が要るもの(前もって OK の範囲の外の外向きの操作、仕様の選択、方針の衝突、止まったタスク)だけ窓口へ ask で上げる。"
@@ -74,25 +72,34 @@ def decide(event, decision, reason):
                                  "permissionDecisionReason": reason}})
 
 
-def run(args, cwd):
-    r = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
-    return r.stdout.strip() if r.returncode == 0 else ""
+def run(args, cwd, timeout=10):
+    """外のコマンドを流して標準出力を返す。失敗や時間切れは None(呼んだ側で断る側に倒す)。"""
+    try:
+        r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
 
 
 def segments(command):
-    """コマンドを ; && | などで区切り、各区切りの語の列を返す。読めなければ None。"""
+    """コマンドを ; && | 改行 などで区切り、各区切りの語の列を返す。読めなければ None。
+
+    # はコメントとして扱わない(コメントの中に隠した操作も見るため、断る側に倒す)。
+    """
     try:
-        lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
+        lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
+        lex.whitespace = " \t\r"
+        lex.commenters = ""
         lex.whitespace_split = True
         tokens = list(lex)
     except ValueError:
         return None
     out, seg = [], []
     for tok in tokens + [";"]:
-        if tok in SEPARATORS:
+        if tok and set(tok) <= set(";&|()\n"):
             words = seg
-            while words and re.fullmatch(r"\w+=.*", words[0]):  # 先頭の VAR=... を飛ばす
-                words = words[1:]
+            while words and (re.fullmatch(r"\w+=.*", words[0]) or words[0] in ("env", "command", "builtin", "time", "nohup")):
+                words = words[1:]  # 先頭の VAR=... や env を飛ばす
             if words:
                 out.append(words)
             seg = []
@@ -107,7 +114,7 @@ def git_args(words, cwd):
     while i < len(words) and words[i].startswith("-"):
         if words[i] in ("-C", "-c") and i + 1 < len(words):
             if words[i] == "-C":
-                cwd = os.path.join(cwd, words[i + 1])
+                cwd = os.path.join(cwd, os.path.expanduser(words[i + 1]))
             i += 2
         else:
             i += 1
@@ -119,61 +126,165 @@ def repo_of_url(url):
     return (m.group(1), m.group(2)) if m else None
 
 
+def repo_info(owner_repo):
+    """(fork か, 既定ブランチ)。引けなければ None。結果は状態ディレクトリに1時間とっておく。"""
+    key = "/".join(owner_repo)
+    cache = load_json("repo-cache.json", {})
+    hit = cache.get(key)
+    now = datetime.now().timestamp()
+    if hit and now - hit.get("at", 0) < 3600:
+        return hit["fork"], hit["default"]
+    out = run(["gh", "api", f"repos/{key}", "--jq", "[.fork, .default_branch] | @tsv"], None)
+    if not out or "\t" not in out:
+        return None
+    fork, default = out.split("\t", 1)
+    cache[key] = {"fork": fork == "true", "default": default, "at": now}
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        with open(os.path.join(STATE, "repo-cache.json"), "w") as f:
+            json.dump(cache, f)
+    except OSError:
+        pass
+    return fork == "true", default
+
+
 def own_repo(owner_repo):
+    """自分のリポジトリ(フォーク以外)なら既定ブランチの名前を、違えば None を返す。"""
     if not owner_repo or not OWNER or owner_repo[0] != OWNER:
-        return False
-    fork = run(["gh", "api", f"repos/{owner_repo[0]}/{owner_repo[1]}", "--jq", ".fork"], None)
-    return fork == "false"
-
-
-def default_branch(owner_repo):
-    return run(["gh", "api", f"repos/{owner_repo[0]}/{owner_repo[1]}", "--jq", ".default_branch"], None)
+        return None
+    info = repo_info(owner_repo)
+    if not info or info[0]:
+        return None
+    return info[1]
 
 
 def check_push(rest, cwd):
     """git push が前もって OK の範囲か。(True/False, 理由)"""
     args = rest[1:]
-    if any(a in ("-f", "--force", "--force-with-lease", "--mirror", "--delete", "-d") or
-           a.startswith("--force") for a in args):
-        return False, "force push や削除は前もって OK の範囲の外"
+    risky = ("-f", "--force", "--mirror", "--delete", "-d", "--all", "--prune", "--tags", "--follow-tags")
+    if any(a in risky or a.startswith("--force") for a in args):
+        return False, "force push・削除・一括の push は前もって OK の範囲の外"
     pos = [a for a in args if not a.startswith("-")]
-    remote = pos[0] if pos else (run(["git", "config", f"branch.{run(['git', 'branch', '--show-current'], cwd)}.remote"], cwd) or "origin")
+    current = run(["git", "branch", "--show-current"], cwd) or ""
+    remote = pos[0] if pos else (run(["git", "config", f"branch.{current}.remote"], cwd) or "origin")
     target = repo_of_url(run(["git", "remote", "get-url", remote], cwd))
-    if not own_repo(target):
-        return False, f"push 先 {remote} が自分のリポジトリ(フォーク以外)ではない"
-    refs = pos[1:] or [run(["git", "branch", "--show-current"], cwd)]
-    base = default_branch(target)
+    base = own_repo(target)
+    if not base:
+        return False, f"push 先 {remote} が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
+    refs = pos[1:] or [current]
     for ref in refs:
-        dst = ref.split(":")[-1].removeprefix("+").removeprefix("refs/heads/")
         if ref.startswith("+"):
             return False, "force push は前もって OK の範囲の外"
-        if not dst or dst == base or dst == "HEAD":
-            return False, f"既定ブランチ({base})や HEAD への push は前もって OK の範囲の外"
+        src, _, dst = ref.partition(":")
+        if _ and not src:
+            return False, "リモートのブランチの削除は前もって OK の範囲の外"
+        dst = (dst or src)
+        if dst == "HEAD":
+            dst = current
+        dst = dst.removeprefix("refs/heads/")
+        if not dst or dst == base:
+            return False, f"既定ブランチ({base})への push は前もって OK の範囲の外"
     return True, ""
 
 
-def check_pr_create(rest, cwd):
-    args = rest[2:]
+def check_pr_create(words, cwd):
     repo = None
-    for i, a in enumerate(args):
-        if a in ("-R", "--repo") and i + 1 < len(args):
-            repo = tuple(args[i + 1].split("/")[-2:])
+    for i, a in enumerate(words):
+        if a in ("-R", "--repo") and i + 1 < len(words):
+            repo = tuple(words[i + 1].split("/")[-2:])
         elif a.startswith("--repo="):
             repo = tuple(a.split("=", 1)[1].split("/")[-2:])
     if repo is None:
         repo = repo_of_url(run(["git", "remote", "get-url", "origin"], cwd))
     if not own_repo(repo):
-        return False, "PR の出し先が自分のリポジトリ(フォーク以外)ではない"
+        return False, "PR の出し先が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
     return True, ""
 
 
+def writes_via_api(words):
+    """gh api が GET 以外で叩くか(-X/--method、または -f/-F/--field/--raw-field/--input があると POST になる)。"""
+    for i, w in enumerate(words):
+        if w in ("-X", "--method") and i + 1 < len(words):
+            return words[i + 1].upper() != "GET"
+        if w.startswith("--method=") or (w.startswith("-X") and len(w) > 2):
+            return w.split("=", 1)[-1].removeprefix("-X").upper() != "GET"
+    return any(w in ("-f", "-F", "--field", "--raw-field", "--input") or
+               w.startswith(("--field=", "--raw-field=", "--input=")) for w in words)
+
+
+# 読むだけの gh のサブコマンド。これと pr create(出し先を確かめる)と api の GET のほかは、すべて上げる。
+GH_READ = {
+    ("pr", "view"), ("pr", "list"), ("pr", "checks"), ("pr", "diff"), ("pr", "status"),
+    ("issue", "view"), ("issue", "list"), ("issue", "status"),
+    ("repo", "view"), ("run", "view"), ("run", "list"), ("run", "watch"),
+    ("workflow", "list"), ("workflow", "view"), ("release", "view"), ("release", "list"),
+    ("search", "issues"), ("search", "prs"), ("search", "code"), ("search", "repos"), ("search", "commits"),
+    ("auth", "status"), ("label", "list"), ("ruleset", "list"), ("ruleset", "view"),
+}
+SHELLS = ("bash", "sh", "zsh", "eval", "xargs", "sudo", "exec", "watch", "parallel")
+
+
+def gh_sub(words):
+    """gh の大域オプション(-R など)を外して、サブコマンドの2語を返す。"""
+    w = [x for x in words[1:]]
+    out = []
+    i = 0
+    while i < len(w) and len(out) < 2:
+        if w[i] in ("-R", "--repo"):
+            i += 2
+            continue
+        if w[i].startswith("-"):
+            i += 1
+            continue
+        out.append(w[i])
+        i += 1
+    return tuple(out)
+
+
+def task_bash(command, cwd):
+    segs = segments(command)
+    if segs is None:
+        return "ask-up", "コマンドを読めなかった"
+    for words in segs:
+        head = os.path.basename(words[0])
+        if head in ("cd", "pushd"):
+            cwd = os.path.join(cwd, os.path.expanduser(words[1])) if len(words) > 1 else os.path.expanduser("~")
+            continue
+        if head in SHELLS and re.search(r"\bgit\b[^\n]*\bpush\b|\bgh\b", " ".join(words[1:])):
+            return "ask-up", "シェルや xargs などに包まれた git push・gh は中身を確かめられない"
+        if head == "git":
+            wcwd, rest = git_args(words, cwd)
+            if rest[:1] == ["push"]:
+                ok, why = check_push(rest, wcwd)
+                if not ok:
+                    return "ask-up", why
+        elif head == "gh":
+            sub = gh_sub(words)
+            if sub == ("pr", "merge"):
+                return "never", "エージェントはマージしない。マージ予約からの自動マージに任せる"
+            if sub == ("pr", "create"):
+                ok, why = check_pr_create(words, cwd)
+                if not ok:
+                    return "ask-up", why
+            elif sub[:1] == ("api",):
+                if writes_via_api(words):
+                    return "ask-up", "gh api での書き込み(GET 以外)はそのたびに OK が要る"
+            elif sub not in GH_READ:
+                return "ask-up", f"gh {' '.join(sub)} は読むだけのコマンドではないので、そのたびに OK が要る"
+    return "ok", ""
+
+
+REDIRECT = re.compile(r"\d?>&?\d*|\d?>>?|&>|<")
+
+
 def outward_parts(command):
-    """外向きの操作に当たる区切りだけを、語の列で返す(2>&1 などの付け足しは比べない)。"""
+    """外向きの操作に当たる区切りだけを、語の列で返す(2>&1 などの付け足しや cd は比べない)。"""
     out = []
     for words in segments(command) or []:
-        words = [w for w in words if not re.fullmatch(r"\d?>&?\d*|\d?>>?|&>", w)]
-        if words[:1] == ["git"] and "push" in words or words[:1] == ["gh"]:
-            out.append(words)
+        words = [w for w in words if not REDIRECT.fullmatch(w)]
+        head = os.path.basename(words[0]) if words else ""
+        if head == "git" and "push" in words or head == "gh" or head in SHELLS:
+            out.append([head] + words[1:])
     return out
 
 
@@ -183,7 +294,7 @@ def same_outward(approved, command):
 
 
 def take_approval(command):
-    """束ね役が書いた承認の控えに、このコマンドとぴったり同じものがあれば消して True。"""
+    """束ね役が書いた承認の控えに、外向きの操作の部分が同じものがあれば消して返す。"""
     d = os.path.join(STATE, "approvals")
     try:
         names = sorted(os.listdir(d))
@@ -202,43 +313,6 @@ def take_approval(command):
     return None
 
 
-def writes_via_api(words):
-    """gh api が GET 以外で叩くか(-X/--method、または -f/-F/--field/--raw-field/--input があると POST になる)。"""
-    for i, w in enumerate(words):
-        if w in ("-X", "--method") and i + 1 < len(words):
-            return words[i + 1].upper() != "GET"
-        if w.startswith("--method=") or (w.startswith("-X") and len(w) > 2):
-            return w.split("=", 1)[-1].removeprefix("-X").upper() != "GET"
-    return any(w in ("-f", "-F", "--field", "--raw-field", "--input") or
-               w.startswith(("--field=", "--raw-field=", "--input=")) for w in words)
-
-
-def task_bash(command, cwd):
-    segs = segments(command)
-    if segs is None:
-        return "ask-up", "コマンドを読めなかった"
-    for words in segs:
-        if words[0] == "git":
-            wcwd, rest = git_args(words, cwd)
-            if rest[:1] == ["push"]:
-                ok, why = check_push(rest, wcwd)
-                if not ok:
-                    return "ask-up", why
-        elif words[0] == "gh":
-            sub = tuple(w for w in words[1:3])
-            if sub == ("pr", "merge"):
-                return "never", "エージェントはマージしない。マージ予約からの自動マージに任せる"
-            if sub == ("pr", "create"):
-                ok, why = check_pr_create(words, cwd)
-                if not ok:
-                    return "ask-up", why
-            if ("gh",) + sub in NEEDS_OK:
-                return "ask-up", "issue・コメント・リリースの投稿はそのたびに OK が要る"
-            if sub[:1] == ("api",) and writes_via_api(words):
-                return "ask-up", "gh api での書き込み(GET 以外)はそのたびに OK が要る"
-    return "ok", ""
-
-
 def in_git_repo(path):
     d = path if os.path.isdir(path) else os.path.dirname(path) or "."
     while d and not os.path.isdir(d):
@@ -246,11 +320,28 @@ def in_git_repo(path):
     return run(["git", "-C", d, "rev-parse", "--is-inside-work-tree"], None) == "true"
 
 
-def main():
-    ev = json.load(sys.stdin)
-    role = resolve_role(ev.get("cwd"))
+def session_role(ev):
+    """役はセッションの始まりに決めて控え、あとは session_id で引く(cd しても役が外れないように)。"""
+    sid = ev.get("session_id") or ""
+    roles = load_json("sessions.json", {})
+    if ev.get("hook_event_name") == "SessionStart" or sid not in roles:
+        role = resolve_role(ev.get("cwd"))
+        if sid and role:
+            roles[sid] = role
+            try:
+                os.makedirs(STATE, exist_ok=True)
+                with open(os.path.join(STATE, "sessions.json"), "w") as f:
+                    json.dump(roles, f)
+            except OSError:
+                pass
+        return role
+    return roles[sid]
+
+
+def handle(ev):
+    role = session_role(ev)
     if not role:
-        sys.exit(0)
+        return
     name = ev.get("hook_event_name")
     cwd = ev.get("cwd") or os.getcwd()
 
@@ -272,7 +363,7 @@ def main():
             command = inp.get("command", "")
             verdict, why = task_bash(command, cwd)
             if verdict == "ok":
-                sys.exit(0)
+                return
             if verdict == "ask-up":
                 rec = take_approval(command)
                 if rec:
@@ -283,13 +374,33 @@ def main():
                 decide("PreToolUse", "deny", f"orca-desk: {why}")
             decide("PreToolUse", "deny",
                    f"orca-desk: {why}。束ね役に ask で、このコマンドをそのまま添えて OK を求める。"
-                   "OK が下りたら、同じコマンドを一字も変えずに流し直す")
+                   "OK が下りたら、同じコマンドを流し直す")
         if role in ("concierge", "coordinator") and tool in ("Edit", "Write", "NotebookEdit"):
             path = inp.get("file_path") or inp.get("notebook_path") or ""
             if path and in_git_repo(path):
                 log(role, f"deny edit: {path}")
                 decide("PreToolUse", "deny",
                        f"orca-desk: {role} はリポジトリの中を編集しない。タスクのワーカーに任せる")
+
+
+def main():
+    raw = sys.stdin.read()
+    try:
+        ev = json.loads(raw)
+    except ValueError:
+        sys.exit(0)
+    try:
+        handle(ev)
+    except SystemExit:
+        raise
+    except Exception as e:  # 落ちたときは、PreToolUse だけ断る側に倒す
+        if ev.get("hook_event_name") == "PreToolUse" and ev.get("tool_name") in ("Bash", "Edit", "Write", "NotebookEdit"):
+            try:
+                role = session_role(ev)
+            except Exception:
+                role = "unknown"
+            if role:
+                decide("PreToolUse", "deny", f"orca-desk: hook が落ちたので止めた({type(e).__name__}: {e})")
     sys.exit(0)
 
 
