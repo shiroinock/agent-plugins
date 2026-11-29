@@ -298,7 +298,10 @@ GH_READ = {
     ("search", "issues"), ("search", "prs"), ("search", "code"), ("search", "repos"), ("search", "commits"),
     ("auth", "status"), ("label", "list"), ("ruleset", "list"), ("ruleset", "view"),
 }
-SHELLS = ("bash", "sh", "zsh", "eval", "xargs", "sudo", "exec", "watch", "parallel")
+# シェルそのもの。-c もスクリプトの引数も無ければ、標準入力のコマンドを流す。
+SHELL_NAMES = ("bash", "sh", "zsh", "dash", "ksh", "fish")
+# 引数や標準入力をコマンドとして流すもの。
+SHELLS = SHELL_NAMES + ("eval", "xargs", "sudo", "exec", "watch", "parallel", "ssh", "source", ".")
 
 
 def gh_sub(words):
@@ -353,7 +356,7 @@ def classify(words, cwd):
 
 HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 # 本文をコマンドとして読むもの。これに渡した heredoc の本文は、コマンドとして判定する。
-RUNS_BODY = re.compile(r"(^|[\s;&|(])(bash|sh|zsh|dash|ksh|fish|eval|xargs|sudo|ssh|source|\.)(\s|$)")
+RUNS_BODY = re.compile(r"(^|[\s;&|(])(" + "|".join(re.escape(x) for x in SHELLS) + r")(\s|$)")
 
 
 def outside_quotes(line, pos):
@@ -446,6 +449,17 @@ def judged(command, cwd):
     return out
 
 
+def reads_stdin(words):
+    """シェルが、-c もスクリプトも無しに標準入力のコマンドを流すか。"""
+    args = words[1:]
+    return not any(a == "-c" or (a.startswith("-") and "c" in a[1:] and not a.startswith("--")) or not a.startswith("-") for a in args)
+
+
+def stdin_shell(command):
+    return any(os.path.basename(w[0]) in SHELL_NAMES and reads_stdin(w)
+               for w in segments(strip_heredocs(command)[0]) or []) and bool(re.search(r"\bgh\b|\bgit\b", command))
+
+
 def task_bash(command, cwd):
     parts = judged(command, cwd)
     if parts is None:
@@ -453,6 +467,8 @@ def task_bash(command, cwd):
     for _, verdict, why in parts:
         if verdict == "never":
             return verdict, why
+    if stdin_shell(command):
+        return "ask-up", "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"
     for _, verdict, why in parts:
         if verdict != "ok":
             return verdict, why
@@ -464,7 +480,14 @@ def outward_parts(command, cwd):
     parts = judged(command, cwd)
     if parts is None:
         return [["__raw__", command.strip()]]  # 読めないコマンドは、控えと字面で比べる
-    return [w for w, verdict, _ in parts if verdict != "ok"]
+    out = [w for w, verdict, _ in parts if verdict != "ok"]
+    if stdin_shell(command):
+        out.append(["__stdin_shell__", strip_redirects(command)])  # 中身を確かめられないので字面で比べる
+    return out
+
+
+def strip_redirects(command):
+    return re.sub(r"\s*\d?>&\d+\s*$", "", command.strip())
 
 
 def same_outward(approved, command, cwd):
