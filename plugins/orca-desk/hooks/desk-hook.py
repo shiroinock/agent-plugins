@@ -14,6 +14,7 @@ SessionStart では、bin/merged-cards を <状態ディレクトリ>/bin/ に�
 状態ディレクトリは $ORCA_DESK_STATE、無ければ $XDG_STATE_HOME/orca-desk(既定は ~/.local/state/orca-desk)。
 """
 import fcntl
+import functools
 import time
 import json
 import os
@@ -143,20 +144,20 @@ WRAPPERS = {
 # 区切りの頭に来るシェルの予約語。外して、そのあとのコマンドを見る。
 RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case", "esac",
             "{", "}", "!", "select", "function"}
-# 出し先や作業場所を変える環境変数。前置きにあれば、中身を確かめられないものとして上げる。
-RISKY_ENV = {"GH_REPO", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_PARAMETERS"}
+# 出し先や作業場所を変える環境変数。コマンドに名前があれば(前置き・export・set -a のどれでも)、その git・gh は上げる。
+RISKY_ENV = ("GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_WORK_TREE")
+RISKY_ENV_RE = re.compile(r"\b(" + "|".join(RISKY_ENV) + r")\b")
+# コマンドの語としての git・gh(x.git や github のような語の一部には当てない)。
+GIT_GH_RE = re.compile(r"(?:^|[\s;&|(`/'\"])(?:gh|git)(?=$|[\s;&|)`'\"])")
 
 
 def strip_wrappers(words):
     words = list(words)
-    risky = []
     changed = True
     while words and changed:
         changed = False
         m = re.fullmatch(r"(\w+)=.*", words[0])
         if m:
-            if m.group(1) in RISKY_ENV:
-                risky.append(words[0])
             words = words[1:]
             changed = True
             continue
@@ -183,8 +184,6 @@ def strip_wrappers(words):
                 if words:
                     words.pop(0)
             changed = True
-    if risky and words:
-        return ["__risky_env__", " ".join(risky)] + words
     return words
 
 
@@ -202,7 +201,7 @@ def git_args(words, cwd):
 
 
 def repo_of_url(url):
-    m = re.search(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$", url or "")
+    m = re.fullmatch(r"(?:(?:https?|ssh|git)://)?(?:[^@/]+@)?github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?", url or "")
     return (m.group(1), m.group(2)) if m else None
 
 
@@ -275,67 +274,97 @@ def check_push(rest, cwd):
     return True, ""
 
 
-def check_pr_create(words, cwd):
-    repo = None
+def repo_of_flag(value):
+    """-R/--repo の値([HOST/]OWNER/REPO か URL)を (owner, repo) にする。github.com 以外のホストや読めない形は None。"""
+    if "://" in value:
+        return repo_of_url(value)
+    parts = value.split("/")
+    if len(parts) == 3 and parts[0] == "github.com":
+        parts = parts[1:]
+    return tuple(parts) if len(parts) == 2 and all(parts) else None
+
+
+def flag_repos(words):
+    """gh の引数のうち -R/--repo に見えるものの値を、(owner, repo) か None で返す(ほかの引数の値かは見分けない)。"""
+    out = []
     for i, a in enumerate(words):
         if a in ("-R", "--repo") and i + 1 < len(words):
-            repo = tuple(words[i + 1].split("/")[-2:])
+            out.append(repo_of_flag(words[i + 1]))
         elif a.startswith("--repo="):
-            repo = tuple(a.split("=", 1)[1].split("/")[-2:])
+            out.append(repo_of_flag(a.split("=", 1)[1]))
         elif a.startswith("-R") and len(a) > 2:
-            repo = tuple(a[2:].lstrip("=").split("/")[-2:])
-    if repo is None:
-        repo = repo_of_url(run(["git", "remote", "get-url", "origin"], cwd))
-    if not own_repo(repo):
+            out.append(repo_of_flag(a[2:].lstrip("=")))
+    return out
+
+
+def all_own(repos):
+    """どれも自分のリポジトリ(フォーク以外)か。読めなかったもの(None)があれば、gh api を叩く前に断る。"""
+    return None not in repos and all(own_repo(r) for r in repos)
+
+
+@functools.lru_cache(maxsize=None)
+def default_repos(cwd):
+    """-R が無いときに gh が出し先にしうるリポジトリ(すべてのリモートと gh repo set-default の値)。
+
+    gh は origin のほかに upstream のリモートや set-default の値を選ぶことがあるので、どれを選ばれても
+    よいかを見るために全部返す。GH_REPO・GH_HOST が効いているときと、リモートを読めないときは [None]。
+    """
+    if os.environ.get("GH_REPO") or os.environ.get("GH_HOST"):
+        return (None,)
+    out = run(["git", "remote", "-v"], cwd)
+    if not out:
+        return (None,)
+    repos = {repo_of_url(line.split()[1]) for line in out.splitlines() if len(line.split()) > 1}
+    for line in (run(["git", "config", "--get-regexp", r"^remote\..*\.gh-resolved$"], cwd) or "").splitlines():
+        value = line.split(None, 1)[1] if " " in line else ""
+        if value != "base":
+            repos.add(repo_of_flag(value))
+    return tuple(repos)
+
+
+def check_pr_create(words, cwd):
+    # 引数を全部は読まないので、-R に見えるものがタイトルなどの値だったときに備え、既定のリポジトリも見る
+    if not all_own(flag_repos(words) + list(default_repos(cwd))):
         return False, "PR の出し先が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
     return True, ""
 
 
 # gh pr edit で前もって OK にする引数(タイトルと本文の書き換え)。どれも値を1つ取る。
-PR_EDIT_OK = {"-t": "--title", "-b": "--body", "-F": "--body-file"}
+PR_EDIT_OK = {"-t", "--title", "-b", "--body", "-F", "--body-file"}
 
 
 def check_pr_edit(words, cwd):
     """gh pr edit が前もって OK の範囲(自分のリポジトリの PR のタイトルと本文だけ)か。(True/False, 理由)"""
+    sub = gh_sub_at(words)
+    args = [a for i, a in enumerate(words) if i and i not in sub]  # -R などの大域オプションも一緒に読む
     repos, picks = [], []
-    args = list(words[1:])
-    for sub in ("pr", "edit"):  # サブコマンドの2語を外す(-R などの大域オプションは前にあってもよい)
-        i = next(i for i, a in enumerate(args) if a == sub and not (i and args[i - 1] in ("-R", "--repo")))
-        del args[i]
-    i, flags = 0, True
+    i = 0
     while i < len(args):
         a = args[i]
-        if flags and a == "--":
-            flags = False
-        elif flags and a in ("-R", "--repo"):
-            if i + 1 < len(args):
-                repos.append(tuple(args[i + 1].split("/")[-2:]))
-            i += 1
-        elif flags and a.startswith("--repo="):
-            repos.append(tuple(a.split("=", 1)[1].split("/")[-2:]))
-        elif flags and a.startswith("-R") and not a.startswith("--"):
-            repos.append(tuple(a[2:].lstrip("=").split("/")[-2:]))
-        elif flags and (a in PR_EDIT_OK or a in PR_EDIT_OK.values()):
-            i += 1  # 値を読み飛ばす
-        elif flags and (a.split("=", 1)[0] in PR_EDIT_OK.values() and "=" in a
-                        or a[:2] in PR_EDIT_OK and len(a) > 2):
-            pass  # --title=… や -t… の形
-        elif flags and a.startswith("-") and a != "-":
-            return False, f"gh pr edit の {a.split('=', 1)[0]} は前もって OK の範囲の外(タイトルと本文の書き換えだけが範囲)"
-        else:
+        if a == "--":
+            picks += args[i + 1:]
+            break
+        key = a.split("=", 1)[0] if a.startswith("--") else a[:2]  # --title=… や -t… の形も同じ引数と見る
+        if not a.startswith("-") or a == "-":
             picks.append(a)
+        elif key in ("-R", "--repo"):
+            repos.append(repo_of_flag(a[len(key):].lstrip("=") if a != key else
+                                      (args[i + 1] if i + 1 < len(args) else "")))
+            i += a == key  # 値を読み飛ばす
+        elif key in PR_EDIT_OK:
+            i += a == key
+        else:
+            return False, f"gh pr edit の {key} は前もって OK の範囲の外(タイトルと本文の書き換えだけが範囲)"
         i += 1
     if len(picks) > 1:
         return False, "gh pr edit の PR の指定が2つ以上あり、どの PR か確かめられない"
     for pick in picks:
         if "://" in pick:  # URL で指定した PR は、その URL のリポジトリで確かめる(ブランチ名には : が入らない)
-            m = re.fullmatch(r"https?://github\.com/([^/]+)/([^/]+)/pull/\d+/?(?:[#?].*)?", pick)
+            m = re.fullmatch(r"(https?://github\.com/[^/]+/[^/]+)/pull/\d+/?(?:[#?].*)?", pick)
             if not m:
                 return False, f"gh pr edit の PR の指定 {pick} からリポジトリを確かめられない"
-            repos.append((m.group(1), m.group(2)))
-    if not repos:
-        repos.append(repo_of_url(run(["git", "remote", "get-url", "origin"], cwd)))
-    if not all(own_repo(r) for r in repos):
+            repos.append(repo_of_url(m.group(1)))
+    if not all_own(repos or list(default_repos(cwd))):
         return False, "書き換える PR が自分のリポジトリ(フォーク以外)のものではない(または確かめられなかった)"
     return True, ""
 
@@ -367,21 +396,23 @@ SHELL_NAMES = ("bash", "sh", "zsh", "dash", "ksh", "fish")
 SHELLS = SHELL_NAMES + ("eval", "xargs", "sudo", "exec", "watch", "parallel", "ssh", "source", ".")
 
 
-def gh_sub(words):
-    """gh の大域オプション(-R など)を外して、サブコマンドの2語を返す。"""
-    w = [x for x in words[1:]]
+def gh_sub_at(words):
+    """gh の大域オプション(-R など)を外して、サブコマンドの2語の位置(words の添字)を返す。"""
     out = []
-    i = 0
-    while i < len(w) and len(out) < 2:
-        if w[i] in ("-R", "--repo"):
+    i = 1
+    while i < len(words) and len(out) < 2:
+        if words[i] in ("-R", "--repo"):
             i += 2
             continue
-        if w[i].startswith("-"):
-            i += 1
-            continue
-        out.append(w[i])
+        if not words[i].startswith("-"):
+            out.append(i)
         i += 1
-    return tuple(out)
+    return out
+
+
+def gh_sub(words):
+    """サブコマンドの2語を返す。"""
+    return tuple(words[i] for i in gh_sub_at(words))
 
 
 def classify(words, cwd):
@@ -389,10 +420,6 @@ def classify(words, cwd):
     head = os.path.basename(words[0])
     if head == "__unreadable__":
         return "ask-up", "コマンドを読めなかった"
-    if head == "__risky_env__":
-        if re.search(r"\bgit\b|\bgh\b", " ".join(words[2:])):
-            return "ask-up", f"{words[1]} で出し先を変えた git・gh は確かめられない"
-        return "ok", ""
     if head in SHELLS and re.search(r"\bgit\b[^\n]*\bpush\b|\bgh\b", " ".join(words[1:])):
         return "ask-up", "シェルや xargs などに包まれた git push・gh は中身を確かめられない"
     if head == "git":
@@ -524,7 +551,19 @@ def reads_stdin(words):
 
 def stdin_shell(command):
     return any(os.path.basename(w[0]) in SHELL_NAMES and reads_stdin(w)
-               for w in segments(strip_heredocs(command)[0]) or []) and bool(re.search(r"\bgh\b|\bgit\b", command))
+               for w in segments(strip_heredocs(command)[0]) or []) and bool(GIT_GH_RE.search(command))
+
+
+def risky_env(command):
+    """出し先を変える環境変数の名前が、git・gh と一緒にある(export・set -a などで効かせていても見分けない)。"""
+    return bool(RISKY_ENV_RE.search(command)) and bool(GIT_GH_RE.search(command))
+
+
+# コマンド全体を見る判定。区切りごとの判定では見えないもの。(控えで比べるときの印, 当たるか, 理由)
+WHOLE_CHECKS = (
+    ("__stdin_shell__", stdin_shell, "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"),
+    ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh は出し先を確かめられない"),
+)
 
 
 def task_bash(command, cwd):
@@ -534,8 +573,9 @@ def task_bash(command, cwd):
     for _, verdict, why in parts:
         if verdict == "never":
             return verdict, why
-    if stdin_shell(command):
-        return "ask-up", "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"
+    for _, hit, why in WHOLE_CHECKS:
+        if hit(command):
+            return "ask-up", why
     for _, verdict, why in parts:
         if verdict != "ok":
             return verdict, why
@@ -548,8 +588,9 @@ def outward_parts(command, cwd):
     if parts is None:
         return [["__raw__", command.strip()]]  # 読めないコマンドは、控えと字面で比べる
     out = [w for w, verdict, _ in parts if verdict != "ok"]
-    if stdin_shell(command):
-        out.append(["__stdin_shell__", strip_redirects(command)])  # 中身を確かめられないので字面で比べる
+    for tag, hit, _ in WHOLE_CHECKS:
+        if hit(command):
+            out.append([tag, strip_redirects(command)])  # 中身を確かめられないので字面で比べる
     return out
 
 
