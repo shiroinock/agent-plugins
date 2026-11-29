@@ -155,6 +155,11 @@ REFUSE = [
     ("gh api -X DELETE repositories/123", "削除"),
     ("gh api -X POST repositories/123/pulls -f head=x -f base=main", "自分のリポジトリ"),
     ("gh api -X PUT Repos/me/mine/Pulls/3/Merge", "マージしない"),
+    ("gh api -X PUT 'repos/me/mine/pulls/3/merge#x'", "マージしない"),
+    ("gh api -X PUT repos/me/mine/pulls//3/merge/", "マージしない"),
+    ("gh api -X PUT repos/me/mine/pulls/3/%6Derge", "書き込み先"),
+    ("gh api -X PUT repos/me/mine/issues/../pulls/3/merge", "書き込み先"),
+    ("gh api 'graphql#x' -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'", "マージしない"),
     # 中身を確かめられない包み
     ("bash -c 'gh repo list'", "シェル"),
     ("echo 3 | xargs gh pr view", "シェル"),

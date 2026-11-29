@@ -852,7 +852,9 @@ def check_api(words, cwd):
     endpoint = api_endpoint(words)
     method = api_method(words)
     # 叩く先は、前の / と https://api.github.com/ を外し、? のあとを落として読む(大文字・小文字は gh のとおり区別しない)
-    ep = re.sub(r"^https://api\.github\.com/", "", endpoint, flags=re.I).lstrip("/").split("?", 1)[0].rstrip("/")
+    ep = re.sub(r"^https://api\.github\.com/", "", endpoint, flags=re.I).lstrip("/")
+    other_host = "://" in ep
+    ep = re.sub(r"/+", "/", re.split(r"[?#]", ep, maxsplit=1)[0]).rstrip("/")  # ?・# のあとは先に入らない
     if ep.lower() == "graphql":
         if GRAPHQL_MERGE.search(text):
             return "never", MERGE_NEVER
@@ -863,8 +865,8 @@ def check_api(words, cwd):
         return "ok", ""
     if method == "GET":
         return "ok", ""
-    if "$" in endpoint or "`" in endpoint or "://" in ep:
-        return "ask-up", "gh api の書き込み先を確かめられない(変数・ほかのホスト)"
+    if "$" in endpoint or "`" in endpoint or other_host or re.search(r"%|\.\.|\\|\s", endpoint):
+        return "ask-up", "gh api の書き込み先を確かめられない(変数・ほかのホスト・エンコードや .. を含む先)"
     # repositories/<id>/… は repos/<o>/<r>/… と同じ先(owner/repo は ID からは確かめられない)。パスの語は大文字・小文字をそろえる
     ep = re.sub(r"^repositories/(\d+)", r"repos/{id}/\1", ep, flags=re.I)
     m = re.fullmatch(r"repos/([^/]+)/([^/]+)(/.*)?", ep, re.I)
@@ -1216,8 +1218,8 @@ def graphql_expands(command, cwd=None):
         words = [x for x in w if not x.startswith("__via__:")]
         if not words or words[0] != "gh" or gh_sub(words)[:1] != ("api",):
             return False
-        ep = re.sub(r"^https://api\.github\.com/", "", api_endpoint(words), flags=re.I).lstrip("/").split("?", 1)[0]
-        return ep.rstrip("/").lower() == "graphql"
+        ep = re.sub(r"^https://api\.github\.com/", "", api_endpoint(words), flags=re.I).lstrip("/")
+        return re.split(r"[?#]", ep, maxsplit=1)[0].rstrip("/").lower() == "graphql"
     return any(graphql(w) for w, _, _ in parts) and shell_expands(command)
 
 

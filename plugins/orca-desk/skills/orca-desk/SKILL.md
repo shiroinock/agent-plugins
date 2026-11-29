@@ -89,7 +89,7 @@ hook は、タスクのセッションで `gh pr create` が通ると、出力�
 
 出し先の確かめ方:`gh pr create` は、`-R`/`--repo` の値(github.com のものだけ)と、gh が選びうるリポジトリ(すべてのリモートと `gh repo set-default` の値)が、どれも自分のリポジトリ(`config.json` の `owner` のもので、フォークでない)のときだけ通す。引数を全部は読まないので、`-R` があっても既定のリポジトリも見る(`upstream` のリモートがある clone や、git の外からの `-R` 付きの `pr create` は上げる)。`gh api` の `POST …/pulls` は、パスの owner/repo(`{owner}/{repo}` なら gh が選びうるリポジトリ)で見る。コマンドの語で `GH_REPO`・`GH_HOST` などを触り(前置きの `VAR=`、`env` の引数、`ghtkn exec -e` の名前、`export`・`declare`・`unset`・`read` などの組み込みの引数、`for` の変数。コマンド置換の中とシェルに読ませる heredoc の本文も)、かつ git・gh を流すなら、サブコマンドにかかわらず上げる。引用符の中・heredoc の本文・ほかのコマンドの引数(`orca orchestration send --body "…"` や `git commit -m "…"` など)に名前が出てくるだけなら見ない。シェルのプロファイルで export した `GH_REPO` など(`nix develop` の shellHook、`direnv` の `.envrc`、mise の設定が入れるものも)は hook から見えない。
 
-gh の判定は、読むだけのコマンドの一覧に頼らない。サブコマンドの別名(`pr new`・`issue new`・`release new`・`ext exec`)は元の名前にそろえ、短いオプションをまとめた形(`-dR x`・`-dlマージ予約`・`-dc x`)も読む。`gh api` の `repositories/<id>/…` は `repos/<o>/<r>/…` と同じ先と見て(owner/repo は確かめられないので、PR の作成は上げる)、パスの大文字・小文字もそろえる。gh の組み込みのコマンドの名前(`pr`・`issue`・`api` など)だけを持ち、それに無い語(別名・拡張)は、`gh pr merge` を流せるので上げる。サブコマンドが読むだけかどうかは見ない。
+gh の判定は、読むだけのコマンドの一覧に頼らない。サブコマンドの別名(`pr new`・`issue new`・`release new`・`ext exec`)は元の名前にそろえ、短いオプションをまとめた形(`-dR x`・`-dlマージ予約`・`-dc x`)も読む。`gh api` の `repositories/<id>/…` は `repos/<o>/<r>/…` と同じ先と見て(owner/repo は確かめられないので、PR の作成は上げる)、パスの大文字・小文字、重なった `/`、`?`・`#` のあとをそろえ、`%` のエンコードや `..` を含む書き込み先は上げる。gh の組み込みのコマンドの名前(`pr`・`issue`・`api` など)だけを持ち、それに無い語(別名・拡張)は、`gh pr merge` を流せるので上げる。サブコマンドが読むだけかどうかは見ない。
 
 ### 前もって OK の範囲(エージェントの決まり)
 
