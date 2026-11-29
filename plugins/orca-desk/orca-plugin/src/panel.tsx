@@ -65,6 +65,8 @@ async function loadList(): Promise<void> {
 }
 
 async function open(id: string): Promise<void> {
+  // 書きかけは開いているチケットのもの。ほかのチケットに替えたら捨てる(別の届け先へ送らないため)。
+  if (id !== read(selected)) set(draft, '')
   set(selected, id)
   set(error, null)
   set(current, id ? await plugin.request('inbox.get', { id }) : null)

@@ -41,11 +41,11 @@ export type Summary = Pick<Ticket, 'id' | 'kind' | 'urgency' | 'title' | 'status
 declare module 'orca' {
   interface PluginRequests {
     'inbox.list': { output: { tickets: Summary[]; dir: string } }
-    /** 画像は src に data: URL を入れて返す。 */
+    /** 画像は、パネルが描けるときだけ src に data: URL を入れて返す。 */
     'inbox.get': { input: { id: string }; output: Ticket }
-    /** ユーザーの答え。書き足してから、届け先に送る。 */
     /** 画像を OS の既定のビューアで開く(パネルが Image を描けない Orca のため)。 */
     'inbox.openImage': { input: { id: string; file: string }; output: { opened: boolean } }
+    /** ユーザーの答え。書き足してから、届け先に送る。 */
     'inbox.answer': { input: { id: string; choice?: string; text?: string }; output: Ticket }
   }
   interface PluginPanelEvents {

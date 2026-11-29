@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -39,4 +39,21 @@ test('画像はチケットのフォルダに写し、data: URL で読める', (
   assert.equal(t.images[0].file, 'files/a_b.png')
   assert.match(imageDataUrl(t.id, t.images[0].file, r), /^data:image\/png;base64,/)
   assert.throws(() => imageDataUrl(t.id, '../../x.png', r), /形/)
+})
+
+test('`.` の続く画像の名前は縮めて写し、開ける', () => {
+  const r = root()
+  const png = join(r, 'shot..png')
+  writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  const t = addTicket({ kind: 'read', title: 'Q', images: [png], deliverTo: { kind: 'reply', id: 'm' } }, r)
+  assert.equal(t.images[0].file, 'files/shot.png')
+  assert.match(imageDataUrl(t.id, t.images[0].file, r), /^data:image\/png;base64,/)
+})
+
+test('画像で断られたら、チケットのフォルダを残さない', () => {
+  const r = root()
+  const txt = join(r, 'a.txt')
+  writeFileSync(txt, 'x')
+  assert.throws(() => addTicket({ kind: 'read', title: 'Q', images: [txt], deliverTo: { kind: 'reply', id: 'm' } }, r), /画像/)
+  assert.deepEqual(readdirSync(r).filter((x) => x.startsWith('t-')), [])
 })

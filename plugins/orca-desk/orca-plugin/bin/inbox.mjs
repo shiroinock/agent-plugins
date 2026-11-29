@@ -2,8 +2,9 @@
 // 受け箱の書き込みの口。窓口・束ね役・エージェントがチケットを足す・書き足す・閉じる・読む。
 //
 //   inbox add   --kind decide --urgency now --title "…" [--body-file f.md] [--image a.png]...
-//               [--link URL[ ラベル]]... [--choice id=ラベル]... --deliver-to dispatch:<id>|reply:<msg_id>
-//               [--run <run>] [--dispatch <id>] [--task <id>] [--message <id>] [--by <名前>]
+//               [--link URL[ ラベル]]... [--choice id=ラベル]...
+//               --deliver-to dispatch:<id>|reply:<msg_id>|session:<orca_session_id:…> --by <名前>(例:窓口)
+//               [--run <run>] [--dispatch <id>] [--task <id>] [--message <id>]
 //   inbox say   <id> --by <名前> --text "…" [--image a.png]... [--status user|agent|done]
 //   inbox close <id> --by <名前> [--text "…"]
 //   inbox list  [--status user|agent|done] [--json]

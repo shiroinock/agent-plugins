@@ -77,14 +77,20 @@ function readTicketFile(dir) {
   return JSON.parse(readFileSync(join(dir, 'ticket.json'), 'utf8'))
 }
 
-/** 画像をチケットのフォルダに写し、チケットからの相対パスを返す。元のパスは控えない。 */
-function copyImage(dir, src) {
+/** 画像を写せるか確かめる(拡張子・大きさ・あるかどうか)。写す前に、まとめて流す。 */
+function checkImage(src) {
   const ext = extname(src).toLowerCase()
   if (!IMAGE_TYPES[ext]) throw new Error(`画像は png・jpg・gif・webp だけ: ${src}`)
   const size = statSync(src).size
   if (size > MAX_IMAGE_BYTES) throw new Error(`画像が大きすぎる(5 MiB まで): ${src}`)
+}
+
+/** 画像をチケットのフォルダに写し、チケットからの相対パスを返す。元のパスは控えない。 */
+function copyImage(dir, src) {
+  checkImage(src)
   mkdirSync(join(dir, 'files'), { recursive: true })
-  let name = basename(src).replace(/[^A-Za-z0-9._-]/g, '_')
+  // imagePath が通す形にそろえる(使える字だけにし、`.` の続きは1つに縮める)。
+  let name = basename(src).replace(/[^A-Za-z0-9._-]/g, '_').replace(/\.{2,}/g, '.')
   while (existsSync(join(dir, 'files', name))) name = `${randomBytes(2).toString('hex')}-${name}`
   copyFileSync(src, join(dir, 'files', name))
   return `files/${name}`
@@ -104,6 +110,8 @@ export function addTicket(input, root = inboxDir()) {
   if (!input.title) throw new Error('title が要る')
   if (!input.deliverTo) throw new Error('deliverTo(答えの届け先)が要る')
   for (const l of input.links ?? []) if (!/^(https?:|mailto:)/.test(l.url)) throw new Error(`リンクは http(s): か mailto: だけ: ${l.url}`)
+  // 確かめてから作る(画像で断られて ticket.json の無いフォルダが残らないように)。
+  for (const p of input.images ?? []) checkImage(p)
   mkdirSync(root, { recursive: true })
   const id = newId()
   const dir = ticketDir(root, id)

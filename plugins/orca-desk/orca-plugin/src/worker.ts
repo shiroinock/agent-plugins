@@ -1,7 +1,7 @@
 // 受け箱のワーカー。チケットのファイルを読み、パネルに渡し、ユーザーの答えを届け先に送る。
 // 下の帯の数と、デスクトップの通知もここで出す(statusBarItems があるので、有効な間は動き続ける)。
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -10,6 +10,8 @@ import type { Entry, Ticket } from './protocol'
 
 /** パネルの1回の描画は 512 KiB まで。大きい画像は出さずに名前だけにする。 */
 const INLINE_IMAGE_BYTES = 300 * 1024
+/** panel.tsx の INLINE_IMAGES と同じ値にする。 */
+const INLINE_IMAGES = false
 const NOTIFIED = 'notified'
 const CLI = fileURLToPath(new URL('../bin/inbox.mjs', import.meta.url))
 
@@ -89,18 +91,19 @@ async function deliver(orca: OrcaWorkerApi, t: Ticket, e: Entry): Promise<Ticket
   const fail = (error: string) => markDelivery(t.id, e.seq, { state: 'failed', error: error.slice(0, 500) })
   const dest = t.deliverTo.kind === 'reply' ? t.deliverTo.id : t.deliverTo.to
   if (t.deliverTo.kind === 'reply' ? !MSG_RE.test(dest) : !TO_RE.test(dest)) return fail(`届け先の形が違う: ${dest}`)
-  const out = join(inboxDir(), t.id, 'out')
-  mkdirSync(out, { recursive: true })
-  const base = join(out, `${e.seq}-${Date.now()}`)
-  writeFileSync(`${base}.body`, deliveryBody(t, e))
-  const cli = await orcaCli(orca)
-  const cmd =
-    t.deliverTo.kind === 'reply'
-      ? [cli, 'orchestration', 'reply', '--id', dest, '--body-file', `${base}.body`, '--json']
-      : [cli, 'orchestration', 'send', '--to', dest, '--type', 'status', '--subject', `受け箱: ${t.id}`, '--body-file', `${base}.body`, '--json']
-  const line = `${cmd.map(shq).join(' ')} > ${shq(`${base}.out`)} 2>&1; echo $? > ${shq(`${base}.code`)}; exit`
   let terminalId: string | undefined
+  // 前準備も try の中に置き、どこで投げても fail() を通す(「届け中」のまま残さない)。
   try {
+    const out = join(inboxDir(), t.id, 'out')
+    mkdirSync(out, { recursive: true })
+    const base = join(out, `${e.seq}-${Date.now()}`)
+    writeFileSync(`${base}.body`, deliveryBody(t, e))
+    const cli = await orcaCli(orca)
+    const cmd =
+      t.deliverTo.kind === 'reply'
+        ? [cli, 'orchestration', 'reply', '--id', dest, '--body-file', `${base}.body`, '--json']
+        : [cli, 'orchestration', 'send', '--to', dest, '--type', 'status', '--subject', `受け箱: ${t.id}`, '--body-file', `${base}.body`, '--json']
+    const line = `${cmd.map(shq).join(' ')} > ${shq(`${base}.out`)} 2>&1; echo $? > ${shq(`${base}.code`)}; exit`
     const workspaceId = await deliveryWorkspace(orca)
     terminalId = (await orca.host.call('terminal.create', { workspaceId, title: `受け箱 ${t.id}`, command: line })).terminalId
     const code = await waitFile(`${base}.code`, 30000)
@@ -121,10 +124,12 @@ async function deliver(orca: OrcaWorkerApi, t: Ticket, e: Entry): Promise<Ticket
 }
 
 function withImages(t: Ticket): Ticket {
+  // パネルが画像を描かない間(panel.tsx の INLINE_IMAGES が false)は、使わない base64 を送らない。
+  if (!INLINE_IMAGES) return t
   const inline = (img: { file: string; alt: string }) => {
     try {
-      const src = imageDataUrl(t.id, img.file)
-      return src.length * 0.75 > INLINE_IMAGE_BYTES ? img : { ...img, src }
+      if (statSync(imagePath(t.id, img.file)).size > INLINE_IMAGE_BYTES) return img
+      return { ...img, src: imageDataUrl(t.id, img.file) }
     } catch {
       return img
     }
