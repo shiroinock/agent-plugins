@@ -103,7 +103,9 @@ REPOS = {
 }
 
 
-class PrEditTest(unittest.TestCase):
+class HookCase(unittest.TestCase):
+    """偽のリポジトリと状態ディレクトリを用意し、hook を流す。試験は持たない(ほかの試験からも使う)。"""
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -145,6 +147,9 @@ class PrEditTest(unittest.TestCase):
                            env=env, cwd=cwd, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecisionReason"] if r.stdout.strip() else None
+
+
+class PrEditTest(HookCase):
 
     def test_pass(self):
         for command, where in PASS:
