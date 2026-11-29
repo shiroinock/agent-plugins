@@ -78,6 +78,13 @@ class ApprovalTokenTest(HookCase):
             ("gh issue create --title x", "GH_TOKEN=$(ghtkn get a/write) gh issue create --title x"),
             ("gh issue create --title x", "GH_CONFIG_DIR=/tmp/oauth gh issue create --title x"),
             ("gh issue create --title x", "env GH_CONFIG_DIR=/tmp/oauth gh issue create --title x"),
+            # #39 のレビュー:値の違い(app・トークンの出どころ・ログインの場所)
+            ("GH_TOKEN=$(ghtkn get a/read) gh issue create --title x",
+             "GH_TOKEN=$(ghtkn get b/write) gh issue create --title x"),
+            ("GH_TOKEN=$(ghtkn get a/write) gh issue create --title x",
+             "GH_TOKEN=$(cat ~/oauth-token) gh issue create --title x"),
+            ("GH_TOKEN=$(ghtkn get a/write) gh issue create --title x", "GH_TOKEN=$OAUTH gh issue create --title x"),
+            ("GH_CONFIG_DIR=/tmp/a gh issue create --title x", "GH_CONFIG_DIR=/tmp/b gh issue create --title x"),
         ]
         for approved, command in cases:
             with self.subTest(approved=approved, command=command):
@@ -88,11 +95,17 @@ class ApprovalTokenTest(HookCase):
 
     def test_same(self):
         for command in ("gh-upstream issue create --title x",
-                        "GH_CONFIG_DIR=/tmp/oauth gh issue create --title x",
-                        "ghtkn exec -e GH_TOKEN:a/write -- gh issue create --title x"):
+                        "ghtkn exec -- gh issue create --title x"):
             with self.subTest(command=command):
                 self.approve(command)
                 self.assertIsNone(self.hook("cd . && " + command + " 2>&1", "mine"))
+        # 環境変数を触るもの(ghtkn exec -e も含む)は、末尾のリダイレクトのほかは字面で比べる
+        for command in ("GH_CONFIG_DIR=/tmp/oauth gh issue create --title x",
+                        "GH_TOKEN=$(ghtkn get a/write) gh issue create --title x",
+                        "ghtkn exec -e GH_TOKEN:a/write -- gh issue create --title x"):
+            with self.subTest(command=command):
+                self.approve(command)
+                self.assertIsNone(self.hook(command + " 2>&1", "mine"))
 
 
 if __name__ == "__main__":

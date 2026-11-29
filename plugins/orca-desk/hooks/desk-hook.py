@@ -567,17 +567,40 @@ def strip_wrappers(words, names=None):
     return out
 
 
+# git の大域オプションのうち、値を取らず、push 先も変えないもの。
+GIT_SAFE_FLAGS = {"-p", "--paginate", "-P", "--no-pager", "--no-replace-objects", "--literal-pathspecs",
+                  "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks",
+                  "--no-advice"}
+# -c で足しても push 先を変えない設定のキーの頭(それ以外の -c は、push 先を確かめられないものと見る)。
+GIT_SAFE_CONFIG = ("credential.", "user.", "color.", "advice.", "gpg.", "commit.", "core.pager", "pager.",
+                   "core.editor", "core.quotepath", "i18n.", "log.", "diff.", "format.")
+
+
 def git_args(words, cwd):
-    """git の大域オプション(-C dir、-c k=v)を外し、(作業ディレクトリ, サブコマンド以降)を返す。"""
-    i = 1
+    """git の大域オプション(-C dir、-c k=v)を外し、(作業ディレクトリ, サブコマンド以降, 確かめられるか)を返す。
+
+    --git-dir・--work-tree・--namespace・--config-env・push 先を変えうる -c(remote.*・url.* など)・表に無い
+    大域オプションがあれば、確かめられない(False)と返す。hook が引く push 先と、実際の push 先がずれうるため。
+    """
+    i, sure = 1, True
     while i < len(words) and words[i].startswith("-"):
-        if words[i] in ("-C", "-c") and i + 1 < len(words):
-            if words[i] == "-C":
-                cwd = os.path.join(cwd, os.path.expanduser(words[i + 1]))
+        w = words[i]
+        if w == "-C" and i + 1 < len(words):
+            cwd = os.path.join(cwd, os.path.expanduser(words[i + 1]))
             i += 2
-        else:
+        elif w == "-c" and i + 1 < len(words):
+            sure = sure and words[i + 1].lower().startswith(GIT_SAFE_CONFIG)
+            i += 2
+        elif w.startswith("-c") and len(w) > 2:  # -ck=v
+            sure = sure and w[2:].lower().startswith(GIT_SAFE_CONFIG)
             i += 1
-    return cwd, words[i:]
+        elif w in GIT_SAFE_FLAGS:
+            i += 1
+        else:
+            sure = False
+            i += 2 if "=" not in w and w in ("--git-dir", "--work-tree", "--namespace", "--config-env",
+                                              "--exec-path", "--super-prefix", "--attr-source") else 1
+    return cwd, words[i:], sure
 
 
 def repo_of_url(url):
@@ -807,7 +830,9 @@ def classify(words, cwd):
     if head in SHELLS and re.search(r"\bgit\b[^\n]*\bpush\b|\bgh\b", " ".join(words[1:])):
         return "ask-up", "シェルや xargs などに包まれた git push・gh は中身を確かめられない"
     if head == "git":
-        wcwd, rest = git_args(words, cwd)
+        wcwd, rest, sure = git_args(words, cwd)
+        if not sure and "push" in words[1:]:
+            return "ask-up", "git の大域オプション(--git-dir・--work-tree・remote.*・url.* などの -c)で push 先をずらしうるので、確かめられない"
         if rest[:1] == ["push"]:
             ok, why = check_push(rest, wcwd)
             if not ok:
@@ -1055,10 +1080,10 @@ def outward_parts(command, cwd):
         return [["__raw__", command.strip()]]  # 読めないコマンドは、控えと字面で比べる
     out = [w for w, verdict, _ in parts if verdict != "ok"]
     got = env_words(command)
-    touched = sorted(n for n in got[0] if not n.startswith((ENV_FILE, SOURCED))) if got else []
-    if out and touched:
-        # GH_TOKEN=$(ghtkn get …)・GH_CONFIG_DIR=… などで、承認と違うトークンやログインを使うのを別と見る
-        out.append(["__env__"] + touched)
+    if out and got and got[0]:
+        # 環境変数を触るなら、値(GH_TOKEN=$(ghtkn get …) の app、GH_CONFIG_DIR=… の場所)ごと字面で比べる。
+        # 承認と違うトークンやログインで流すのを別と見るため
+        out.append(["__env__", strip_redirects(command)])
     for tag, hit, _ in WHOLE_CHECKS:
         if hit(command, cwd):
             out.append([tag, strip_redirects(command)])  # 中身を確かめられないので字面で比べる

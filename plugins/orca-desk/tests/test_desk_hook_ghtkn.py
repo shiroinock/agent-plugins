@@ -33,6 +33,8 @@ PASS = [
     "ghtkn agent stop",
     "ghtkn git-credential get",
     "git -c credential.helper='!ghtkn git-credential' push origin feature",
+    "git --no-pager -c user.name=x push origin feature",
+    "git --git-dir /other/.git log --oneline",
     "ghtkn info",
     "ghtkn docs list",
     "ghtkn version",
@@ -80,6 +82,14 @@ REFUSE = [
      "GIT_CONFIG_VALUE_0=https://github.com/other/theirs git push origin feature", "GIT_CONFIG"),
     ("GIT_CONFIG_GLOBAL=/tmp/cfg git push origin feature", "GIT_CONFIG"),
     ("ghtkn exec -e GIT_CONFIG_PARAMETERS -- git push origin feature", "GIT_CONFIG"),
+    # #39 のレビュー:git の大域オプションで push 先をずらす
+    ("ghtkn exec -- git --work-tree . push --force origin main", "大域オプション"),
+    ("ghtkn exec -- git --git-dir /other/.git push origin feature", "大域オプション"),
+    ("ghtkn exec -- git --git-dir=/other/.git push origin feature", "大域オプション"),
+    ("ghtkn exec -- git -c remote.origin.pushurl=https://github.com/other/theirs push origin feature", "大域オプション"),
+    ("git -c url.https://github.com/other/.insteadOf=https://github.com/me/ push origin feature", "大域オプション"),
+    ("git --config-env=remote.origin.pushurl=X push origin feature", "大域オプション"),
+    ("git --namespace x push origin feature", "大域オプション"),
     # ghtkn get の値を流す形でも、外の gh はふだんどおり
     ("GH_TOKEN=$(ghtkn get) gh pr merge 3", "マージしない"),
     ("GH_TOKEN=$(ghtkn get) gh issue create", "gh issue"),
