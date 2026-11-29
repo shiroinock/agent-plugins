@@ -540,12 +540,20 @@ def session_role(ev):
     desk = load_json("desk.json", {})
     if sid and desk.get("concierge") == sid:
         return "concierge"  # 窓口は指名されたセッションだけ。毎回 desk.json を見る(引き継ぎで外れるように)
+    role = own_role(ev, sid)
     orca = os.environ.get("ORCA_AGENT_SESSION_ID", "")
-    if sid and orca and desk.get("orcaSession") == orca:
-        # /clear などで session_id が替わっても、同じ Orca のチャットなら窓口のまま。新しい id に付け替える
+    carried = ev.get("hook_event_name") == "SessionStart" and ev.get("source") in ("clear", "resume", "compact")
+    if not role and carried and sid and orca and desk.get("orcaSession") == orca:
+        # /clear などで同じプロセスの session_id が替わったときだけ、窓口を新しい id に付け替える。
+        # 同じチャットで新しく始めた claude(source=startup)や、役のあるセッションは付け替えない
         update_desk({"concierge": sid})
         log("concierge", f"session_id changed in the same Orca chat: {desk.get('concierge')} -> {sid}")
         return "concierge"
+    return role
+
+
+def own_role(ev, sid):
+    """窓口の指名を除いた、このセッションの役(作業場所から決めて控えたもの)。"""
     rec = load_json("sessions.json", {}).get(sid)
     fresh = ev.get("hook_event_name") == "SessionStart" and ev.get("source") in (None, "startup")
     if fresh or not isinstance(rec, dict):
@@ -633,9 +641,9 @@ def remember_session(sid, value):
 def handle(ev):
     name = ev.get("hook_event_name")
     cwd = ev.get("cwd") or os.getcwd()
-    if name in ("PreToolUse", "PostToolUse") and ev.get("tool_name") == "Bash":
+    if name == "PostToolUse" and ev.get("tool_name") == "Bash":  # 指名は、コマンドが実際に流れたあとで控える
         args = claim_args((ev.get("tool_input") or {}).get("command", ""))
-        if args is not None and name == "PostToolUse":  # 指名は、コマンドが実際に流れたあとで控える
+        if args is not None:
             current = session_role(ev)
             if current in ("coordinator", "task"):
                 log(current, "claim refused")
