@@ -274,7 +274,7 @@ orca-desk の「窓口が束ね役との間に立つ」決まりを守るため�
 - (a) 画像
   - `orca file open trial/inbox-panel.png --worktree path:~/orca-desk-inbox` → `{"kind": "image", "opened": true}`。Orca の画像のタブで開く。
   - `orca tab create --url file://…/inbox-panel.png --worktree path:~/orca-desk-inbox` → `orca tab list` で `loaded: true`・`title: "inbox-panel.png (380×1013)"`。ブラウザのタブで file: の画像が読める。注釈のツール(Annotate・Draw)はブラウザのタブのものなので、この画像にも使える。ユーザーが付けるまでは `orca tab annotations` は空(`[]`)。
-  - パネルのボタンと同じハンドラ(`orca plugin dev request . inbox.openTarget`)で、ファイル(行つき)・画像のタブ・ブラウザのタブが開いた(`{"opened": true}`)。ワークスペースは `workspace:write` が無いと `capability_denied` で断られたので、マニフェストに足した。
+  - パネルのボタンと同じハンドラ(`orca plugin dev request . inbox.openTarget`)で、ファイル(行つき)・画像のタブ・ブラウザのタブが開いた(`{"opened": true}`)。ワークスペースは `workspace:write` が無いと `capability_denied` で断られたので、マニフェストに足した。ユーザーの承認で読み直したあとは、`workspace.open` も `{"opened": true}` になった。
 - (b) 行コメントと注釈の届き方(Orca 1.4.281 のコードで確かめた。手で送る試しはしていない)
   - 送るときに「Send notes to」のメニューが出る。並ぶのは、そのワークスペースで開いているエージェント(チャットと端末)と「New agent」(そのワークスペースに新しく立てる)。ほかのワークスペースのエージェントは出ない。
   - 本文は `File: <path>` / `Line: 10`(範囲なら `Lines: 10-20`)/ `User comment: "…"` の形(`diff-comments-format.js`)。Markdown のノートは引用(`Excerpt:`)も付く。ブラウザの注釈は「Design Feedback」の見出しで、ページの URL と、要素ごとの番号つきの項目になる。
