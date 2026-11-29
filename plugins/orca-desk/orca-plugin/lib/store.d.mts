@@ -11,3 +11,5 @@ export function addTicket(input: Record<string, unknown>, root?: string): unknow
 export function imagePath(id: string, file: string, root?: string): string
 export const TO_RE: RegExp
 export const MSG_RE: RegExp
+export function parseTarget(kind: string, s: string): unknown
+export function checkTarget(t: unknown): unknown

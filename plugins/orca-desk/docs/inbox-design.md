@@ -61,6 +61,7 @@
 | `title`・`body` | 始まりの問い。本文は Markdown |
 | `images` | `[{file: "files/<名前>", alt}]`。チケットのフォルダからの相対パス |
 | `links` | `[{url, label}]`。`http:`・`https:`・`mailto:` だけ(`shell.openExternal` が開けるもの) |
+| `targets` | 開く先(「8. 開く先とコメント」)。`[{kind: "file", path, startLine?, endLine?} \| {kind: "image", path} \| {kind: "workspace", path} \| {kind: "pr", repo, number, url}]`。パスは正規化した絶対パス。中身は写さず、指すだけ |
 | `choices` | `[{id, label}]`。パネルのボタンになる。無ければコメントだけ |
 | `status` | `user`(あなた待ち)・`agent`(エージェント待ち)・`done`(済み) |
 | `origin` | 出どころ。`run`・`dispatch`・`taskId`・`messageId` |
@@ -83,6 +84,7 @@
 ```sh
 inbox add   --kind decide --urgency now --title "…" [--body-file f.md] [--image a.png]... \
             [--link "URL ラベル"]... [--choice id=ラベル]... --deliver-to dispatch:<id>|reply:<msg>|session:<orca_session_id:…> \
+            [--open-file /abs/path[#L10[-L20]]]... [--open-image /abs/a.png]... [--open-workspace /abs/dir]... [--pr owner/repo#12]... \
             [--run <run>] [--dispatch <id>] [--task <id>] [--message <id>] --by 窓口
 inbox say   <id> --by <名前> --text "…" [--image a.png]... [--status user|agent|done]
 inbox close <id> --by <名前> [--text "…"]
@@ -103,7 +105,7 @@ inbox show  <id>
 - png・jpg・gif・webp だけ。1枚 5 MiB まで。名前は英数字と `._-` に直す。
 - 開くとき(`imagePath`)も、`files/` の中で拡張子が画像のものだけを通す。`ticket.json` と `files/` は同じユーザーのエージェントが直接書けるので、画像でないもの(`.command`・`.app` など)を OS に開かせない。
 
-**分かったこと**:Orca 1.4.281 では、components の `Image` に data: URL を渡すと「このバージョンの Orca では Image を利用できません」と出る(`ui.has('Image')` は true を返す)。spike では「画像を開く」ボタンにした。押すと、ワーカーが OS の既定のビューア(macOS は `open`、ほかは `PATH` の `xdg-open`)で開く。`Image` が描ける版になったら、300 KiB までの画像はパネルの中に出す(1回の描画は 512 KiB まで)。パネルを HTML にすれば `<img>` で出せるが、components の部品が使えなくなるので選ばない。
+**分かったこと**:Orca 1.4.281 の components の `Image` は、プラグインのフォルダの中のファイルしか出さない作りで、URL と data: を受けない(`PluginDeclarativeImage.tsx`。不具合ではない)。data: URL を渡すと「このバージョンの Orca では Image を利用できません」と出る(`ui.has('Image')` は true を返す)。そこでパネルには画像を出さず、「画像を開く」ボタンで、届けに使うワークスペースのブラウザのタブに開く(spike は OS の既定のビューアだった)。原寸で見るのと注釈は、そのタブで行う(「8. 開く先とコメント」)。
 
 ## 3. ユーザーの答えをエージェントに届ける道
 
@@ -211,7 +213,7 @@ orca-desk の「窓口が束ね役との間に立つ」決まりを守るため�
 | 入れたもの | 入れていないもの(作り込みで) |
 |---|---|
 | チケットのファイルの形と、CLI(`add`・`say`・`close`・`list`・`show`) | CLI を `<状態ディレクトリ>/bin/` に写す hook |
-| パネル:一覧(急ぎの順)、詳細、糸、選択肢のボタン、コメントの欄、リンク | パネルの中の画像(`Image` が使える版で)、済みのものを畳む・探す |
+| パネル:一覧(急ぎの順)、詳細、糸、選択肢のボタン、コメントの欄、リンク | 開く先のボタン(作り込みで入れた。「8.」)、済みのものを畳む・探す |
 | ワーカー:`terminal.create` で `orchestration send`・`reply` を流し、届いたかを控える | 届かなかったものを送り直すボタン、窓口のセッションを `desk.json` から引く |
 | 下の帯の数、デスクトップの通知 | 承認のチケット |
 | 試験:store(`orca plugin test`)、パネルの描画(`orca plugin check`) | ワーカーの試験(`mountWorker`)、CLI の試験 |
@@ -228,3 +230,43 @@ orca-desk の「窓口が束ね役との間に立つ」決まりを守るため�
 ## 7. 決めきれなかったこと
 
 「設計を見て決めたこと」で、すべて決まった。
+
+## 8. 開く先とコメント
+
+ユーザーの判断で、チケットの中身をパネルに全部出すのはやめた。チケットは「何をどこで開くか」を指すだけにし、見るのとコメントは Orca にもとからあるタブで行う。HTML の custom editor でピンや引用のコメントを作る案は取りやめた。
+
+### 形
+
+1. チケットの `targets` が開く先を指す:ファイル(行の範囲つき)、画像、ワークスペース、PR。パスは絶対パスで、どの worktree のものかは、開くときにワーカーが `workspace.list` から決める(パスを含むワークスペースのうち、いちばん深いもの)。
+2. パネルのボタンで開く。パネルから来るのはチケットの id と開く先の番号だけで、パスはワーカーがチケットのファイルから読む。
+
+   | 開く先 | ボタン | ワーカーが流すもの |
+   |---|---|---|
+   | ファイル | ファイル: `a.ts:10–20` | `orca file open <path> --line <始まり> --worktree path:<ws> --focus`(Orca のエディタのタブ) |
+   | 画像 | 画像: `a.png` | 同じく `orca file open`(Orca の画像のタブ) |
+   | 画像 | 描き込む | `orca tab create --url file://<path> --worktree path:<ws> --focus`(Orca のブラウザのタブ。注釈と描き込みが使える) |
+   | ワークスペース | ワークスペース: `<名前>` | host の `workspace.open`(`workspace:write` が要る) |
+   | PR | リンク | パネルが `shell.openExternal` で開く |
+   | チケットに写した画像(`images`) | 画像を開く | 届けに使うワークスペースのブラウザのタブで開く |
+
+   `orca` は `execFile` で流し、シェルを通さない。host の `editor.open` は行を指せないので、ファイルと画像は CLI で開く。CLI は Orca の端末の外(ワーカーの子プロセス)からでも流せた(`orchestration send` と違い、送り手の端末が要らない)。
+3. コメントは Orca にもとからある機能で付ける:ファイルと差分の行コメント(diff-comments)、ブラウザのタブの注釈(annotate。`orca tab annotations` で読める)。どちらも、開いたタブの「Send notes」から、そのワークスペースのエージェントに直接届く。受け箱はコメントを運ばない。
+4. 届け先の決まり:
+   - ファイルや画面へのコメントは、開いた場所のタスクに直接届いてよい(窓口を通さない)。
+   - チケットの選択肢への答えと判断は、これまでどおり窓口を通す(「3. 届け先」)。
+5. パネルが持つのは、一覧・状態・選択肢への答え・短いやり取りだけ。
+
+画像にコメントしてもらうなら、エージェントは画像を自分の worktree に置いて `--open-image` で指す。チケットに写した画像(`--image`)は届けに使うワークスペース(`~/orca-desk-inbox`)で開くので、そこでの注釈はタスクに届かない(見る用)。
+
+### 試しの結果
+
+試し先は `~/orca-desk-inbox`(フォルダのプロジェクトとして Orca に足した)の中だけにし、外には何も出していない。画面収録は使っていないので、タブの見た目は確かめていない。
+
+- (a) 画像
+  - `orca file open trial/inbox-panel.png --worktree path:~/orca-desk-inbox` → `{"kind": "image", "opened": true}`。Orca の画像のタブで開く。
+  - `orca tab create --url file://…/inbox-panel.png --worktree path:~/orca-desk-inbox` → `orca tab list` で `loaded: true`・`title: "inbox-panel.png (380×1013)"`。ブラウザのタブで file: の画像が読める。注釈のツール(Annotate・Draw)はブラウザのタブのものなので、この画像にも使える。ユーザーが付けるまでは `orca tab annotations` は空(`[]`)。
+  - パネルのボタンと同じハンドラ(`orca plugin dev request . inbox.openTarget`)で、ファイル(行つき)・画像のタブ・ブラウザのタブが開いた(`{"opened": true}`)。ワークスペースは `workspace:write` が無いと `capability_denied` で断られたので、マニフェストに足した。
+- (b) 行コメントと注釈の届き方(Orca 1.4.281 のコードで確かめた。手で送る試しはしていない)
+  - 送るときに「Send notes to」のメニューが出る。並ぶのは、そのワークスペースで開いているエージェント(チャットと端末)と「New agent」(そのワークスペースに新しく立てる)。ほかのワークスペースのエージェントは出ない。
+  - 本文は `File: <path>` / `Line: 10`(範囲なら `Lines: 10-20`)/ `User comment: "…"` の形(`diff-comments-format.js`)。Markdown のノートは引用(`Excerpt:`)も付く。ブラウザの注釈は「Design Feedback」の見出しで、ページの URL と、要素ごとの番号つきの項目になる。
+  - したがって、コメントはユーザーが選んだ、開いた先のワークスペースのエージェントに、プロンプトとして届く。受け箱の届け(`orchestration send`)は通らない。

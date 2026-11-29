@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { addTicket, appendEntry, closeTicket, imageDataUrl, imagePath, listTickets, markDelivery, readTicket } from '../lib/store.mjs'
+import { addTicket, appendEntry, checkTarget, closeTicket, imageDataUrl, imagePath, listTickets, markDelivery, parseTarget, readTicket } from '../lib/store.mjs'
 
 const root = () => mkdtempSync(join(tmpdir(), 'inbox-'))
 
@@ -84,4 +84,31 @@ test('書き足しで断られたら、画像を写さない', () => {
   assert.throws(() => appendEntry(t.id, { by: '窓口', images: [png, txt] }, r), /画像/)
   assert.throws(() => appendEntry(t.id, { by: '窓口', images: [png], status: 'bogus' }, r), /状態/)
   assert.equal(existsSync(join(r, t.id, 'files')), false)
+})
+
+test('開く先は形をそろえて控え、形の違うものは断る', () => {
+  const r = root()
+  const targets = [
+    parseTarget('file', '/w/repo/src/a.ts#L10-L20'),
+    parseTarget('file', '/w/repo/src/b.ts#L3'),
+    parseTarget('image', '/w/repo/shot.png'),
+    parseTarget('workspace', '/w/repo'),
+    parseTarget('pr', 'o/r#12')
+  ]
+  const t = addTicket({ kind: 'read', title: 'Q', targets, deliverTo: { kind: 'reply', id: 'm' } }, r)
+  assert.deepEqual(readTicket(t.id, r).targets, [
+    { kind: 'file', path: '/w/repo/src/a.ts', startLine: 10, endLine: 20 },
+    { kind: 'file', path: '/w/repo/src/b.ts', startLine: 3 },
+    { kind: 'image', path: '/w/repo/shot.png' },
+    { kind: 'workspace', path: '/w/repo' },
+    { kind: 'pr', repo: 'o/r', number: 12, url: 'https://github.com/o/r/pull/12' }
+  ])
+  assert.throws(() => parseTarget('image', '/w/a.txt'), /画像/)
+  assert.throws(() => parseTarget('image', '/w/a.png#L3'), /行の範囲/)
+  assert.throws(() => parseTarget('pr', 'o/r/12'), /--pr/)
+  assert.throws(() => parseTarget('file', '/w/a.ts#L5-L2'), /行の範囲/)
+  assert.throws(() => checkTarget({ kind: 'file', path: 'rel/a.ts' }), /絶対パス/)
+  assert.throws(() => checkTarget({ kind: 'file', path: '/w/../etc/passwd' }), /絶対パス/)
+  assert.throws(() => checkTarget({ kind: 'url', path: '/w' }), /種類/)
+  assert.throws(() => addTicket({ kind: 'read', title: 'Q', targets: [{ kind: 'pr', repo: 'o/r;x', number: 1 }], deliverTo: { kind: 'reply', id: 'm' } }, r), /PR/)
 })

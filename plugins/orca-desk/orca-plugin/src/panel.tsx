@@ -24,7 +24,7 @@ import {
   ui,
   type PanelContext
 } from 'orca'
-import { INLINE_IMAGES, type Entry, type Kind, type Status, type Summary, type Ticket, type Urgency } from './protocol'
+import { INLINE_IMAGES, type Entry, type Kind, type Status, type Summary, type Target, type Ticket, type Urgency } from './protocol'
 
 const KIND: Record<Kind, string> = { decide: '決める', read: '読む', type: '打つ', hand: '渡す' }
 const URGENCY: Record<Urgency, { label: string; tone: 'danger' | 'warning' | 'neutral' }> = {
@@ -112,6 +112,58 @@ export function setup(ctx: PanelContext): void {
   })
 }
 
+async function openAt(id: string, index: number, mode?: 'tab' | 'browser'): Promise<void> {
+  set(error, null)
+  try {
+    await plugin.request('inbox.openTarget', { id, index, mode })
+  } catch (e) {
+    set(error, String((e as Error).message ?? e))
+  }
+}
+
+function baseName(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1) || path
+}
+
+function targetLabel(g: Target): string {
+  if (g.label) return g.label
+  if (g.kind === 'pr') return `${g.repo}#${g.number}`
+  if (g.kind === 'file' && g.startLine) return `${baseName(g.path)}:${g.startLine}${g.endLine ? `–${g.endLine}` : ''}`
+  return baseName(g.path)
+}
+
+/** 開く先のボタン。中身はパネルに出さず、Orca のタブで開いて、そこでコメントしてもらう。 */
+function Targets({ t }: { t: Ticket }) {
+  const targets = t.targets ?? []
+  if (!targets.length) return null
+  return (
+    <Stack gap="xs">
+      <Text weight="semibold" size="sm">
+        開いて見る
+      </Text>
+      {targets.map((g, i) =>
+        g.kind === 'pr' ? (
+          <Link onPress={() => void shell.openExternal(g.url)}>PR {targetLabel(g)}</Link>
+        ) : (
+          <Row gap="xs" wrap>
+            <Button variant="outline" size="sm" icon={g.kind === 'workspace' ? 'folder' : 'file'} onPress={() => openAt(t.id, i)}>
+              {g.kind === 'workspace' ? 'ワークスペース' : g.kind === 'image' ? '画像' : 'ファイル'}: {targetLabel(g)}
+            </Button>
+            {g.kind === 'image' ? (
+              <Button variant="outline" size="sm" icon="edit" onPress={() => openAt(t.id, i, 'browser')}>
+                描き込む
+              </Button>
+            ) : null}
+          </Row>
+        )
+      )}
+      <Text muted size="xs">
+        ファイルの行コメントやブラウザの注釈は、開いた先で付けて「Send notes」で送る。そのワークスペースのエージェントに直接届く。選択肢の答えとコメントの欄は窓口に届く。
+      </Text>
+    </Stack>
+  )
+}
+
 function deliveryText(e: Entry): string | null {
   if (!e.delivery) return null
   if (e.delivery.state === 'sent') return '届けた'
@@ -164,6 +216,7 @@ function Detail({ t }: { t: Ticket }) {
       {t.images.map((img) => (
         <Picture id={t.id} img={img} size="full" />
       ))}
+      <Targets t={t} />
       {t.links.length ? (
         <Stack gap="xs">
           {t.links.map((l) => (

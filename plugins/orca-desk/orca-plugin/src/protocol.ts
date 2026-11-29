@@ -24,6 +24,13 @@ export type Entry = {
   delivery?: Delivery
 }
 
+/** 何をどこで開くか。チケットは指すだけで、中身を写さない(store.mjs の checkTarget)。 */
+export type Target =
+  | { kind: 'file'; path: string; startLine?: number; endLine?: number; label?: string }
+  | { kind: 'image'; path: string; label?: string }
+  | { kind: 'workspace'; path: string; label?: string }
+  | { kind: 'pr'; repo: string; number: number; url: string; label?: string }
+
 export type Ticket = {
   schema: 1
   id: string
@@ -33,6 +40,8 @@ export type Ticket = {
   body: string
   images: { file: string; alt: string; src?: string }[]
   links: { url: string; label: string }[]
+  /** 0.0.1 のチケットには無い。 */
+  targets?: Target[]
   choices: { id: string; label: string }[]
   status: Status
   createdAt: string
@@ -49,8 +58,10 @@ declare module 'orca' {
     'inbox.list': { output: { tickets: Summary[]; dir: string } }
     /** 画像は、パネルが描けるときだけ src に data: URL を入れて返す。 */
     'inbox.get': { input: { id: string }; output: Ticket }
-    /** 画像を OS の既定のビューアで開く(パネルが Image を描けない Orca のため)。 */
+    /** チケットに写した画像を、届けに使うワークスペースのブラウザのタブで開く(パネルが Image を描けないため)。 */
     'inbox.openImage': { input: { id: string; file: string }; output: { opened: boolean } }
+    /** 開く先(targets の index 番目)を Orca のタブで開く。image は mode: 'browser' でブラウザのタブ(描き込み)。 */
+    'inbox.openTarget': { input: { id: string; index: number; mode?: 'tab' | 'browser' }; output: { opened: true; workspace: string } }
     /** ユーザーの答え。書き足してから、届け先に送る。 */
     'inbox.answer': { input: { id: string; choice?: string; text?: string }; output: Ticket }
   }
