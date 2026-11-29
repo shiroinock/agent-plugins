@@ -17,7 +17,7 @@ description: Orca の上で、ユーザーと話すセッションを1つ(窓口
 | 束ね役 | 1 | `roles.json` で束ね役にしたフォルダ(例:`~/orca-desk`) | 窓口のワーカー。自分の Run でタスクを立て、質問に答え、報告をまとめる。リポジトリを編集しない |
 | タスク | タスクごとに1 | `taskRoots` の下の worktree | 1つのタスクの実務を最後まで持つ。必要なら下にワーカーを立てる |
 
-窓口は、束ね役を立てたセッション(または引き継いだセッション)1つだけ。状態ディレクトリの `desk.json` に、窓口のセッションと、束ね役の dispatch・Run を控える。窓口でないセッションは、同じ場所で開いても役の無いふつうのセッションになる。指名できるのは役の無いセッションだけで、束ね役やタスクのセッションが指名しても断られる。窓口のセッションで `/clear` して session_id が替わっても、窓口のまま(hook が新しい id に付け替える)。そのほかの理由で外れたら、引き継ぎの手順で指名し直す。
+窓口は、束ね役を立てたセッション(または引き継いだセッション)1つだけ。状態ディレクトリの `desk.json` に、窓口のセッションと、束ね役の dispatch・Run を控える。窓口でないセッションは、同じ場所で開いても役の無いふつうのセッションになる。指名できるのは役の無いセッションだけで、束ね役やタスクのセッションが指名しても断られる。窓口のセッションで `/clear` して session_id が替わっても、窓口のまま(hook が新しい id に付け替える)。窓口のチャットのタブの名前は、指名のときに hook が「窓口」に変える(「窓口:始める」)。そのほかの理由で外れたら、引き継ぎの手順で指名し直す。
 
 束ね役とタスクは、hook が作業場所から決める。hook は起動時と圧縮のあとに役のプロンプトを入れる。窓口と束ね役には、起こされるたびに短い注意も入る(orca-desk が更新されたときの知らせも。「版が上がったとき」)。
 
@@ -151,7 +151,9 @@ orca orchestration worker-start --environment local --worktree path:<束ね役�
 : orca-desk claim-concierge --run <run_id> --coordinator <dispatch_id> --coordinator-session orca_session_id:<sessionId>
 ```
 
-`<sessionId>` は、`worker-start --json` の出力(足りなければ `orca orchestration worker-show --dispatch <dispatch_id> --json --full`)の `worker.effects` のうち `kind` が `terminal` のものの `sessionId`。束ね役のセッションは dispatch と違って終わらないので、マージの知らせ(`merged-cards`)はこのセッションに送る。最後の行は何もしないコマンド(`:`)で、ほかのコマンドと混ぜずにそれだけで流す。hook がこれを見て、このセッションを窓口として `desk.json` に控える(`run`・`coordinator`・`coordinatorSession`・`concierge`)。spec には、最初のタスクたち(リポジトリ、やること、完了の条件)と、「`orca-desk` スキルを読んでから始める」を書く。立てたら、窓口はターンを終える。
+`<sessionId>` は、`worker-start --json` の出力(足りなければ `orca orchestration worker-show --dispatch <dispatch_id> --json --full`)の `worker.effects` のうち `kind` が `terminal` のものの `sessionId`。束ね役のセッションは dispatch と違って終わらないので、マージの知らせ(`merged-cards`)はこのセッションに送る。最後の行は何もしないコマンド(`:`)で、ほかのコマンドと混ぜずにそれだけで流す。hook がこれを見て、このセッションを窓口として `desk.json` に控える(`run`・`coordinator`・`coordinatorSession`・`concierge`)。hook は指名を控えたあと、このチャットのタブの名前を「窓口」に変える(`orca chat rename --session <ORCA_AGENT_SESSION_ID> --name 窓口`。orca は `ORCA_CLI_COMMAND`・`ORCA_CLI_BIN_DIR`・`PATH` の順で探す)。変える前の名前は `desk.json` の `conciergeTitle` に、チャットは `conciergeOrcaSession` に控える(引き継ぎで戻すため)。Orca の外のセッション(`ORCA_AGENT_SESSION_ID` が無い)や、orca が無い・失敗・時間切れ(1回 5 秒)のときは、名前は変えずに黙って終える。指名そのものは通る。同じチャットで指名し直したとき(束ね役の立て直しなど)は、控えた元の名前を保つ。
+
+spec には、最初のタスクたち(リポジトリ、やること、完了の条件)と、「`orca-desk` スキルを読んでから始める」を書く。立てたら、窓口はターンを終える。
 
 束ね役がいれば、新しいタスクは `orca orchestration send --to dispatch:<束ね役の dispatch>` で渡す。
 
@@ -165,6 +167,8 @@ orca orchestration run-use --id <desk.json の run>
 ```
 
 `run-use` で、束ね役の質問と報告の行き先が新しいセッションに移り、前のセッションはその Run から外れる。`claim-concierge` で `desk.json` の窓口が新しいセッションに替わり、前のセッションは次の hook から窓口でなくなる。束ね役はそのままなので、`desk.json` の `coordinator`・`coordinatorSession` は残る。
+
+タブの名前:新しいセッションのタブは「窓口」になる(「窓口:始める」と同じ)。前の窓口のタブは、指名のときに控えた名前に戻す。戻すのは、前の窓口のチャットがまだ開いていて(`orca agent show` の `places` が空でない)、名前が「窓口」のままのときだけ。閉じていれば何もしない。手で別の名前に変えていれば、それを保つ。元の名前を控えていない(0.3.9 までに指名した、指名の前から「窓口」だった)ときも何もしないので、前の窓口のタブは手で直す。`/clear` で窓口を付け替えたときは、同じチャット(Orca のセッション ID は /clear をまたいで変わらない)なので、名前はそのまま。
 
 `desk.json` に `coordinatorSession` が無い(0.3.7 までに始めた)ときは、引き継ぎのついでに控える。`merged-cards` は無くても dispatch から引くが、控えておけば worker-show が読めないときも届く。
 

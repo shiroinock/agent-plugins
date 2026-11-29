@@ -9,6 +9,8 @@
   4. config.json の taskRoots のどれかの下なら task
 タスクのセッションで gh pr create が通ったら、出力の PR の URL から番号を取り、その worktree のカードを
 in-review にして PR を付ける(orca は ORCA_CLI_COMMAND・ORCA_CLI_BIN_DIR・PATH の順で探す。失敗しても黙って終える)。
+窓口の指名を控えたら、そのチャットのタブを「窓口」に変え、前の窓口のタブを控えた名前に戻す(Orca の外や、
+orca が失敗したときは黙って何もしない。指名は止めない)。
 SessionStart では、bin/merged-cards を <状態ディレクトリ>/bin/ に写す(マージの知らせの自動処理が、プラグインの
 版で変わらないパスから呼べるように。config.json が無い・中身が同じなら何もしない)。
 窓口と束ね役の UserPromptSubmit では、インストール済みの orca-desk(installed_plugins.json)がこの hook の版より
@@ -1015,6 +1017,57 @@ def claim_concierge(ev, args):
     values["clearing"] = None
     before = update_desk(values)
     log("concierge", f"claim (before={before.get('concierge')}) {args}")
+    name_concierge_tab(before)
+
+
+CONCIERGE_TAB = "窓口"
+
+
+def chat_title(orca, session):
+    """チャットのタブの名前。閉じている・読めないときは None。"""
+    out = run([orca, "agent", "show", session, "--json"], None, timeout=5)
+    try:
+        places = (json.loads(out).get("result") or {}).get("places") or []
+    except (TypeError, ValueError, AttributeError):
+        return None
+    titles = [p.get("title") for p in places if isinstance(p, dict) and isinstance(p.get("title"), str)]
+    return titles[0] if titles else None
+
+
+def rename_chat(orca, session, name):
+    return run([orca, "chat", "rename", "--session", session, "--name", name, "--json"], None, timeout=5) is not None
+
+
+def name_concierge_tab(before):
+    """窓口のチャットのタブを「窓口」にし、引き継ぎなら前の窓口のタブを指名の前の名前に戻す。
+
+    添えもの。Orca の外のセッション(ORCA_AGENT_SESSION_ID が無い)や、orca が無い・失敗・時間切れのときは
+    黙って何もしない。指名そのもの(desk.json)はもう書いてある。
+    """
+    try:
+        # chat rename は `orca_session_id:` の付かない uuid だけを受ける
+        me = (session_address(os.environ.get("ORCA_AGENT_SESSION_ID", "")) or "")[len("orca_session_id:"):]
+        orca = orca_bin()
+        if not orca:
+            return
+        prev, prev_title = before.get("conciergeOrcaSession"), before.get("conciergeTitle")
+        title = None
+        if me and prev == me:
+            title = prev_title  # 同じチャットでの指名し直し(束ね役の立て直しなど)。控えた名前を保つ
+        elif me:
+            title = chat_title(orca, me)
+            if title == CONCIERGE_TAB:
+                title = None  # 元の名前は分からない。戻すときは何もしない
+        update_desk({"conciergeOrcaSession": me or None, "conciergeTitle": title})
+        if me:
+            ok = rename_chat(orca, me, CONCIERGE_TAB)
+            log("concierge", f"tab rename {me} ok={ok}")
+        if prev and prev != me and prev_title and chat_title(orca, prev) == CONCIERGE_TAB:
+            # 前の窓口のチャットが開いていて、名前が「窓口」のままのときだけ戻す(閉じた・手で変えたものは触らない)
+            ok = rename_chat(orca, prev, prev_title)
+            log("concierge", f"tab restore {prev} ok={ok}")
+    except Exception:
+        pass
 
 
 def session_cwd(ev):
