@@ -87,6 +87,7 @@ def segments(command):
 
     # はコメントとして扱わない(コメントの中に隠した操作も見るため、断る側に倒す)。
     """
+    command = command.replace("\\\n", " ")  # 行末の \ で継いだ行は1行として見る
     try:
         lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
         lex.whitespace = " \t\r"
@@ -346,12 +347,42 @@ def classify(words, cwd):
     return "ok", ""
 
 
+def substitutions(command):
+    """$( … ) と ` … ` と <( … ) >( … ) の中身を取り出す(入れ子は外側だけ)。"""
+    out, i, n = [], 0, len(command)
+    while i < n:
+        if command[i] == "`":
+            j = command.find("`", i + 1)
+            if j < 0:
+                return None
+            out.append(command[i + 1:j])
+            i = j + 1
+        elif command.startswith(("$(", "<(", ">("), i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                depth += {"(": 1, ")": -1}.get(command[j], 0)
+                j += 1
+            if depth:
+                return None
+            out.append(command[i + 2:j - 1])
+            i = j
+        else:
+            i += 1
+    return out
+
+
 def judged(command, cwd):
-    """区切りごとの (語の列, 判定, 理由) を返す。cd は追う。読めなければ None。"""
+    """区切りごとの (語の列, 判定, 理由) を返す。cd は追い、コマンド置換の中も見る。読めなければ None。"""
     segs = segments(command)
-    if segs is None:
+    subs = substitutions(command)
+    if segs is None or subs is None:
         return None
     out = []
+    for body in subs:
+        inner = judged(body, cwd)
+        if inner is None:
+            return None
+        out.extend(inner)
     for words in segs:
         head = os.path.basename(words[0])
         if head in ("cd", "pushd"):
@@ -363,8 +394,6 @@ def judged(command, cwd):
 
 
 def task_bash(command, cwd):
-    if re.search(r"`|\$\(|[<>]\(", command) and re.search(r"\bgh\b|\bgit\b", command):
-        return "ask-up", "コマンド置換の中の git・gh は中身を確かめられない"
     parts = judged(command, cwd)
     if parts is None:
         return "ask-up", "コマンドを読めなかった"
@@ -379,7 +408,10 @@ def task_bash(command, cwd):
 
 def outward_parts(command, cwd):
     """判定で止まる区切りだけを、語の列で返す(控えとの照合はこの範囲で比べる)。"""
-    return [w for w, verdict, _ in (judged(command, cwd) or []) if verdict != "ok"]
+    parts = judged(command, cwd)
+    if parts is None:
+        return [["__raw__", command.strip()]]  # 読めないコマンドは、控えと字面で比べる
+    return [w for w, verdict, _ in parts if verdict != "ok"]
 
 
 def same_outward(approved, command, cwd):
@@ -420,7 +452,8 @@ def session_role(ev):
     """役はセッションの始まりに決めて控え、あとは session_id で引く(cd しても役が外れないように)。"""
     sid = ev.get("session_id") or ""
     rec = load_json("sessions.json", {}).get(sid)
-    if ev.get("hook_event_name") == "SessionStart" or not isinstance(rec, dict):
+    fresh = ev.get("hook_event_name") == "SessionStart" and ev.get("source") in (None, "startup")
+    if fresh or not isinstance(rec, dict):
         role = resolve_role(ev.get("cwd"))
         if sid and role:
             remember_session(sid, {"role": role, "cwd": ev.get("cwd") or os.getcwd()})
