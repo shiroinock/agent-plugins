@@ -1,0 +1,8 @@
+{
+  "name": "orca-desk",
+  "version": "0.1.0",
+  "description": "Orca の上で、窓口・束ね役・タスクの3つの役に分けて並行作業を進める。役は作業場所から hook が決め、外向きの操作は hook が承認の範囲で止める。Claude Code 専用",
+  "author": {
+    "name": "shiroinock"
+  }
+}

@@ -1,0 +1,4 @@
+# orca-desk: Orca のオーケストレーションのやり取り(報告・質問・返信)は sandbox の外で確認なしに流す
+prefix_rule(pattern=["orca", "orchestration"], decision="allow")
+prefix_rule(pattern=["/Applications/Orca.app/Contents/Resources/bin/orca", "orchestration"], decision="allow")
+
