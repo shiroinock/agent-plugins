@@ -127,6 +127,9 @@ WRAPPERS = {
     "caffeinate": ({"-t", "-w"}, 0),
     "command": (set(), 0), "builtin": (set(), 0), "time": (set(), 0), "nohup": (set(), 0),
 }
+# 区切りの頭に来るシェルの予約語。外して、そのあとのコマンドを見る。
+RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case", "esac",
+            "{", "}", "!", "select", "function"}
 # 出し先や作業場所を変える環境変数。前置きにあれば、中身を確かめられないものとして上げる。
 RISKY_ENV = {"GH_REPO", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GIT_DIR", "GIT_WORK_TREE", "GIT_CONFIG_PARAMETERS"}
 
@@ -140,7 +143,11 @@ def strip_wrappers(words):
         m = re.fullmatch(r"(\w+)=.*", words[0])
         if m:
             if m.group(1) in RISKY_ENV:
-                risky.append(m.group(1))
+                risky.append(words[0])
+            words = words[1:]
+            changed = True
+            continue
+        if words[0] in RESERVED:
             words = words[1:]
             changed = True
             continue
@@ -150,6 +157,13 @@ def strip_wrappers(words):
             words = words[1:]
             while words and words[0].startswith("-"):
                 opt = words.pop(0)
+                if head == "env" and (opt in ("-S", "--split-string") or opt.startswith(("-S", "--split-string="))):
+                    value = opt.split("=", 1)[1] if "=" in opt else (opt[2:] if len(opt) > 2 and not opt.startswith("--") else (words.pop(0) if words else ""))
+                    try:
+                        words = shlex.split(value) + words  # -S の値はコマンドそのもの
+                    except ValueError:
+                        return ["__unreadable__"]
+                    continue
                 if opt in takes and words:
                     words.pop(0)
             for _ in range(npos):
@@ -157,7 +171,7 @@ def strip_wrappers(words):
                     words.pop(0)
             changed = True
     if risky and words:
-        return ["__risky_env__", ",".join(risky)] + words
+        return ["__risky_env__", " ".join(risky)] + words
     return words
 
 
@@ -214,7 +228,7 @@ def own_repo(owner_repo):
 def check_push(rest, cwd):
     """git push が前もって OK の範囲か。(True/False, 理由)"""
     args = rest[1:]
-    risky = ("--force", "--mirror", "--delete", "--all", "--prune", "--tags", "--follow-tags")
+    risky = ("--force", "--mirror", "--delete", "--all", "--branches", "--prune", "--tags", "--follow-tags")
     short_risky = lambda a: bool(re.fullmatch(r"-[A-Za-z]+", a)) and bool(set(a[1:]) & set("fd"))
     if any(a in risky or a.startswith("--force") or short_risky(a) for a in args):
         return False, "force push・削除・一括の push は前もって OK の範囲の外"
@@ -229,11 +243,13 @@ def check_push(rest, cwd):
     for ref in refs:
         if ref.startswith("+"):
             return False, "force push は前もって OK の範囲の外"
+        if any(c in ref for c in "*?["):
+            return False, "glob の refspec は前もって OK の範囲の外"
         src, _, dst = ref.partition(":")
         if _ and not src:
             return False, "リモートのブランチの削除は前もって OK の範囲の外"
         dst = (dst or src)
-        if dst == "HEAD":
+        if dst in ("HEAD", "@"):
             dst = current
         dst = dst.removeprefix("refs/heads/")
         if not dst or dst == base:
@@ -248,6 +264,8 @@ def check_pr_create(words, cwd):
             repo = tuple(words[i + 1].split("/")[-2:])
         elif a.startswith("--repo="):
             repo = tuple(a.split("=", 1)[1].split("/")[-2:])
+        elif a.startswith("-R") and len(a) > 2:
+            repo = tuple(a[2:].lstrip("=").split("/")[-2:])
     if repo is None:
         repo = repo_of_url(run(["git", "remote", "get-url", "origin"], cwd))
     if not own_repo(repo):
@@ -295,59 +313,77 @@ def gh_sub(words):
     return tuple(out)
 
 
-def task_bash(command, cwd):
-    segs = segments(command)
-    if segs is None:
+def classify(words, cwd):
+    """区切り1つの判定。("ok"|"ask-up"|"never", 理由)。"""
+    head = os.path.basename(words[0])
+    if head == "__unreadable__":
         return "ask-up", "コマンドを読めなかった"
-    if re.search(r"`|\$\(|[<>]\(", command) and re.search(r"\bgh\b|\bgit\b", command):
-        return "ask-up", "コマンド置換の中の git・gh は中身を確かめられない"
-    for words in segs:
-        head = os.path.basename(words[0])
-        if head == "__risky_env__":
-            if re.search(r"\bgit\b|\bgh\b", " ".join(words[2:])):
-                return "ask-up", f"{words[1]} を変えた git・gh は出し先を確かめられない"
-            continue
-        if head in ("cd", "pushd"):
-            cwd = os.path.join(cwd, os.path.expanduser(words[1])) if len(words) > 1 else os.path.expanduser("~")
-            continue
-        if head in SHELLS and re.search(r"\bgit\b[^\n]*\bpush\b|\bgh\b", " ".join(words[1:])):
-            return "ask-up", "シェルや xargs などに包まれた git push・gh は中身を確かめられない"
-        if head == "git":
-            wcwd, rest = git_args(words, cwd)
-            if rest[:1] == ["push"]:
-                ok, why = check_push(rest, wcwd)
-                if not ok:
-                    return "ask-up", why
-        elif head == "gh":
-            sub = gh_sub(words)
-            if sub == ("pr", "merge"):
-                return "never", "エージェントはマージしない。マージ予約からの自動マージに任せる"
-            if sub == ("pr", "create"):
-                ok, why = check_pr_create(words, cwd)
-                if not ok:
-                    return "ask-up", why
-            elif sub[:1] == ("api",):
-                if writes_via_api(words):
-                    return "ask-up", "gh api での書き込み(GET 以外)はそのたびに OK が要る"
-            elif sub not in GH_READ:
-                return "ask-up", f"gh {' '.join(sub)} は読むだけのコマンドではないので、そのたびに OK が要る"
+    if head == "__risky_env__":
+        if re.search(r"\bgit\b|\bgh\b", " ".join(words[2:])):
+            return "ask-up", f"{words[1]} で出し先を変えた git・gh は確かめられない"
+        return "ok", ""
+    if head in SHELLS and re.search(r"\bgit\b[^\n]*\bpush\b|\bgh\b", " ".join(words[1:])):
+        return "ask-up", "シェルや xargs などに包まれた git push・gh は中身を確かめられない"
+    if head == "git":
+        wcwd, rest = git_args(words, cwd)
+        if rest[:1] == ["push"]:
+            ok, why = check_push(rest, wcwd)
+            if not ok:
+                return "ask-up", why
+    elif head == "gh":
+        sub = gh_sub(words)
+        if sub == ("pr", "merge"):
+            return "never", "エージェントはマージしない。マージ予約からの自動マージに任せる"
+        if sub == ("pr", "create"):
+            ok, why = check_pr_create(words, cwd)
+            if not ok:
+                return "ask-up", why
+        elif sub[:1] == ("api",):
+            if writes_via_api(words):
+                return "ask-up", "gh api での書き込み(GET 以外)はそのたびに OK が要る"
+        elif sub not in GH_READ:
+            return "ask-up", f"gh {' '.join(sub)} は読むだけのコマンドではないので、そのたびに OK が要る"
     return "ok", ""
 
 
-
-
-def outward_parts(command):
-    """外向きの操作に当たる区切りだけを、語の列で返す(2>&1 などの付け足しや cd は比べない)。"""
+def judged(command, cwd):
+    """区切りごとの (語の列, 判定, 理由) を返す。cd は追う。読めなければ None。"""
+    segs = segments(command)
+    if segs is None:
+        return None
     out = []
-    for words in segments(command) or []:
-        head = os.path.basename(words[0]) if words else ""
-        if head == "git" and "push" in words or head == "gh" or head in SHELLS:
-            out.append([head] + words[1:])
+    for words in segs:
+        head = os.path.basename(words[0])
+        if head in ("cd", "pushd"):
+            cwd = os.path.join(cwd, os.path.expanduser(words[1])) if len(words) > 1 else os.path.expanduser("~")
+            continue
+        verdict, why = classify(words, cwd)
+        out.append(([head] + words[1:], verdict, why))
     return out
 
 
-def same_outward(approved, command):
-    a, c = outward_parts(approved), outward_parts(command)
+def task_bash(command, cwd):
+    if re.search(r"`|\$\(|[<>]\(", command) and re.search(r"\bgh\b|\bgit\b", command):
+        return "ask-up", "コマンド置換の中の git・gh は中身を確かめられない"
+    parts = judged(command, cwd)
+    if parts is None:
+        return "ask-up", "コマンドを読めなかった"
+    for _, verdict, why in parts:
+        if verdict == "never":
+            return verdict, why
+    for _, verdict, why in parts:
+        if verdict != "ok":
+            return verdict, why
+    return "ok", ""
+
+
+def outward_parts(command, cwd):
+    """判定で止まる区切りだけを、語の列で返す(控えとの照合はこの範囲で比べる)。"""
+    return [w for w, verdict, _ in (judged(command, cwd) or []) if verdict != "ok"]
+
+
+def same_outward(approved, command, cwd):
+    a, c = outward_parts(approved, cwd), outward_parts(command, cwd)
     return bool(a) and a == c
 
 
@@ -367,7 +403,7 @@ def take_approval(command, worktree):
             continue
         own = rec.get("worktree") and worktree and \
             os.path.realpath(os.path.expanduser(rec["worktree"])) == os.path.realpath(worktree)
-        if own and same_outward(rec.get("command", ""), command):
+        if own and same_outward(rec.get("command", ""), command, worktree):
             os.remove(p)
             return rec
     return None
