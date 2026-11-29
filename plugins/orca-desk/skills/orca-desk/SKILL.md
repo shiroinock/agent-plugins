@@ -113,20 +113,20 @@ hook は Bash のコマンドを `;`・`&&`・`|`・改行で区切り、各区�
    orca automations create --name "orca-desk マージの知らせ" --trigger "*/15 * * * *" \
      --provider claude --workspace "path:$HOME/orca-desk-notify" --reuse-session \
      --precheck "ORCA_CLI_COMMAND=$(command -v orca) $MC" \
-     --prompt "orca-desk のマージの知らせ。次のコマンドを1回だけ流す: $MC
-   出力が空なら何もせずに終える。出力の各行は JSON で、行ごとに次の2つを流す:
-   1. orca orchestration send --to <to> --type status --subject '<message>' --body '<message> <url> 片付けの手順で片付ける'
-   2. 送れたら $MC --mark <key>
-   これ以外の操作(カードの書き換え、ワーカーの停止、git、gh、ファイルの編集など)はしない。終わったら止まる。" \
+     --prompt "orca-desk のマージの知らせ。次のコマンドを1回だけ流す: $MC --notify
+   出力や終わりのコードにかかわらず、流し直さずに止まる。これ以外の操作(カードの書き換え、ワーカーの停止、orca orchestration send、git、gh、ファイルの編集など)はしない。" \
      --json
    ```
 
-   - `merged-cards` は `orca worktree ps --json` を読み、タスクのカード(親が束ね役のフォルダのもの、または `taskRoots` の下のもの)で、`linkedPR.state` が `merged` なのに `workspaceStatus` が `completed` でないものを、1行1件の JSON(`key`・`to`・`message`・`url`・`worktree`)で出す。まだ知らせていないものがあれば 0、無ければ 1、ボードが読めない・`desk.json` に束ね役が無いときは 2 で終わる。前の確かめ(`--precheck`)が 0 以外なら、その回はエージェントを立てない。
-   - 同じマージは1回だけ知らせる。エージェントが送れたものを `--mark` で `<状態ディレクトリ>/notified-merges.json` に控え、次からは出さない。送る前に落ちたら控えないので、次の回にもう一度出る。カードが `completed` になるかボードから消えたら、控えからも外す。
+   - `merged-cards` は `orca worktree ps --json` を読み、タスクのカード(親が束ね役のフォルダのもの、または `taskRoots` の下のもの)で、`linkedPR.state` が `merged` なのに `workspaceStatus` が `completed` でないものを探す。
+     - 引数なし(前の確かめ):まだ知らせていないものを1行1件の JSON で出す。あれば 0、無ければ 1、ボードが読めない・`desk.json` に束ね役が無いときは 2 で終わる。0 以外なら、その回はエージェントを立てない。
+     - `--notify`(エージェントが流す):1件ずつ束ね役に `PR #<番号> がマージされた(<表示名>)` を `orca orchestration send --type status` で送る。send は引数の配列で呼び(シェルを通さない)、件名・本文はスクリプトの中で組む。表示名や PR のタイトルに引用符・`$()`・改行などが入っても、コマンドは崩れない。エージェントは外から来た文字列でコマンドを組まない。
+   - 同じマージは1回だけ知らせる。送れたものだけを `<状態ディレクトリ>/notified-merges.json` に控え、次からは出さない。送れなかったものは控えないので、次の回に送り直す(`--notify` は 3 で終わる)。カードが `completed` になるかボードから消えたら、控えからも外す。
+   - 試験は `python3 -m unittest discover -s plugins/orca-desk/tests -v`(repo のルートで)。偽の orca で send を受け、本物のボードや束ね役には触れない。
    - 流す場所は、役の付かない専用のフォルダにする。`~/orca-desk` で流すと、hook がそのエージェントに束ね役の役を付ける(`roles.json` に当たる)。ホームのフォルダは Claude の信頼の確認が毎回出て、そこで止まる。`--reuse-session` で、回ごとに端末が増えないようにする。
    - スクリプトは、プラグインの中でなく `<状態ディレクトリ>/bin/merged-cards` を指す。プラグインの版が上がるとキャッシュのパスが変わるため。hook が SessionStart のたびに、使っている版のスクリプトをそこへ写す(中身が同じなら何もしない)。
    - 前の確かめは、Orca が流すシェルで `orca` が `PATH` に無いことがあるので、作るときの `orca` の場所を `ORCA_CLI_COMMAND` で渡す。
-   - `orca automations run <id>` で手で流すと、前の確かめは飛ばされる。そのときもエージェントは `merged-cards` を流し、出力が空なら何もしない。
+   - `orca automations run <id>` で手で流すと、前の確かめは飛ばされる。そのときも `--notify` は、知らせることが無ければ何も送らない。
 
 ## 窓口:始める
 
