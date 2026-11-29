@@ -144,11 +144,12 @@ WRAPPERS = {
     "caffeinate": ({"-t", "-w"}, 0),
     "command": (set(), 0), "builtin": (set(), 0), "time": (set(), 0), "nohup": (set(), 0),
 }
-# 中のコマンドを流す包み(nix run・npx など)。(頭の語, 値を取るオプション, 文字列をシェルに流すオプション,
-# 最初の位置引数の読み方)。読み方は cmd(そのままコマンド)、pkg(パッケージの指定から実行ファイルの名前を取る。
-# pkgs のオプションで別にパッケージを渡したときは cmd)、dir(1つ飛ばして cmd)、dashdash(`--` のあとが
-# コマンド。無ければ中身を確かめられない)。文字列のオプションの値に None を置いたものは、値を取らない旗で、
-# 残りの位置引数を1つの文字列としてシェルに流す(pnpm の -c)。
+# 中のコマンドを流す包み(nix run・npx など)。(値を取るオプション, 文字列をシェルに流すオプション,
+# 最初の位置引数の読み方, パッケージを別に渡すオプション)。読み方は cmd(そのままコマンド)、pkg(パッケージの
+# 指定から実行ファイルの名前を取る。パッケージを別に渡したときは cmd)、dir(1つ飛ばして cmd)、dashdash
+# (`--` のあとがコマンド。無ければ中身を確かめられない)。文字列のオプションの値に None を置いたものは、
+# 値を取らない旗で、残りの位置引数を1つの文字列としてシェルに流す(pnpm の -c)。
+# 2語の包み(pnpm exec など)は、間に挟んだオプション(pnpm --filter x exec)も読み飛ばす。
 PKG_VALUES = {"-p", "--package", "--registry", "--cache", "--userconfig", "-w", "--workspace"}
 UV_VALUES = {"--from", "--with", "--with-editable", "--with-requirements", "-w", "-p", "--python", "--project",
              "--directory", "--env-file", "--index", "--index-url", "--extra-index-url", "--default-index",
@@ -171,7 +172,16 @@ LAUNCHERS = {
     ("mise", "exec"): ({"-j", "--jobs", "-C", "--cd"}, {"-c": 1, "--command": 1}, "dashdash", set()),
     ("mise", "x"): ({"-j", "--jobs", "-C", "--cd"}, {"-c": 1, "--command": 1}, "dashdash", set()),
     ("direnv", "exec"): (set(), {}, "dir", set()),
+    (",",): (set(), {}, "cmd", set()),  # nix-index の comma
 }
+# 包みのオプションのうち、中のコマンドを別の場所で流すもの(作業場所を追えないので、git・gh が出てくれば上げる)。
+LAUNCHER_CHDIR = {"-C", "--dir", "--cwd", "--directory", "--prefix", "--cd", "--chdir",
+                  "--filter", "-F", "--filter-prod", "-r", "--recursive", "-w", "--workspace", "--workspaces",
+                  "--workspace-root"}
+# 包みのオプションのうち、環境変数をファイルから読み込むもの(ファイルの変数の名前を、前置きの `VAR=` と同じに見る)。
+LAUNCHER_ENV_FILE = {"--env-file"}
+# 環境変数のファイルを読めなかった印。出し先を変える環境変数を触ったのと同じに見る。
+UNKNOWN_ENV = "__env_file__"
 # nix のオプションのうち値を取るもの(値の数)。
 NIX_VALUES = {"--option": 2, "--arg": 2, "--argstr": 2, "--override-input": 2, "--override-flake": 2,
               "--set-env-var": 2, "-I": 1, "--include": 1, "--inputs-from": 1, "--expr": 1, "-f": 1, "--file": 1,
@@ -230,12 +240,15 @@ def unwrap_nix(words, names):
         rest = rest[1:]
     ref = pos[0] if pos else ""
     flake, sep, attr = ref.partition("#")
-    name = attr.rsplit(".", 1)[-1] if sep and attr and not expr else ""
-    if not name or "$" in ref:
+    parts = [p for p in re.split(r"[.^]", attr) if p] if sep and not expr else []
+    git_parts = [p for p in parts if p in GIT_PACKAGES]  # gitAndTools.gh・gh.out・gh^bin などは gh
+    if not parts or "$" in ref:
         return wrapped(words)  # ref から実行ファイルを決められない
-    if name in GIT_PACKAGES:
-        name = "gh" if name in ("gh", "github-cli") else "git"
-    return [name] + rest
+    if not git_parts:
+        if MENTIONS_GIT_GH.search(ref):
+            return wrapped(words)  # ./tools/gh#default のように、ref が git・gh を指しているかもしれない
+        return [parts[-1]] + rest
+    return ["gh" if git_parts[-1] in ("gh", "github-cli") else "git"] + rest
 
 
 def package_bin(spec):
@@ -246,23 +259,59 @@ def package_bin(spec):
     return spec.split("@", 1)[0].rsplit("/", 1)[-1]
 
 
+def launcher_start(words, key):
+    """words が包み key で始まれば、包みのオプションが始まる位置を返す(違えば None)。2語の包みで、間に
+    作業場所を変えるオプションを挟んでいたら負の数で返す。間のオプションの値は、オプションの直後の語と見る。"""
+    if os.path.basename(words[0]) != key[0]:
+        return None
+    if len(key) == 1:
+        return 1
+    i, chdir = 1, False
+    while i < len(words) and words[i].startswith("-") and words[i] != "--":
+        opt = words[i].split("=", 1)[0]
+        chdir = chdir or opt in LAUNCHER_CHDIR
+        takes = "=" not in words[i] and i + 1 < len(words) and not words[i + 1].startswith("-") \
+            and words[i + 1] != key[1]
+        i += 2 if takes else 1
+    if words[i:i + len(key) - 1] != list(key[1:]):
+        return None
+    return -(i + len(key) - 1) if chdir else i + len(key) - 1
+
+
+def env_file_names(path):
+    """環境変数のファイル(KEY=… の行)の、変数の名前の集合。読めなければ UNKNOWN_ENV だけの集合。値は読まない。"""
+    try:
+        with open(os.path.expanduser(path)) as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return {UNKNOWN_ENV}
+    return {m.group(1) for m in (re.match(r"\s*(?:export\s+)?(\w+)\s*=", line) for line in lines) if m}
+
+
 def unwrap_launcher(words, names):
     """包みの中のコマンドを返す。包みでなければ None。"""
     if os.path.basename(words[0]) in ("nix", "nix-shell"):
         return unwrap_nix(words, names)
     for key, (values, shell, mode, pkgs) in LAUNCHERS.items():
-        if [os.path.basename(words[0])] + words[1:len(key)] != list(key):
+        start = launcher_start(words, key)
+        if start is None:
             continue
-        i, given_pkg, shell_flag = len(key), False, False
+        chdir = start < 0
+        i, given_pkg, shell_flag = abs(start), False, False
         while i < len(words) and words[i].startswith("-") and words[i] != "--":
             w = words[i]
             opt = w.split("=", 1)[0]
+            value = w.split("=", 1)[1] if "=" in w else (words[i + 1] if i + 1 < len(words) else "")
             if opt in shell and shell[opt] is not None:
-                value = w.split("=", 1)[1] if "=" in w else (words[i + 1] if i + 1 < len(words) else "")
                 return ["bash", "-c", value]
+            if opt in LAUNCHER_ENV_FILE:
+                names.update(env_file_names(value))
+            chdir = chdir or (opt in LAUNCHER_CHDIR and not (key[0] in ("uv", "uvx") and opt == "-w"))
             shell_flag = shell_flag or (opt in shell)
             given_pkg = given_pkg or opt in pkgs
             i += 2 if (opt in values and "=" not in w) else 1
+        if chdir:
+            return wrapped(words)  # 中のコマンドが流れる場所を追えない
         rest = words[i:]
         if mode == "dashdash":
             return rest[rest.index("--") + 1:] or wrapped(words) if "--" in rest else wrapped(words)
@@ -273,8 +322,9 @@ def unwrap_launcher(words, names):
         if not rest:
             return wrapped(words)
         if mode == "dir":
-            rest = rest[1:]
-            return rest or wrapped(words)
+            if rest[0] != ".":
+                return wrapped(words)  # 別の場所で流す
+            return rest[1:] or wrapped(words)
         if mode == "pkg" and not given_pkg:
             rest = [package_bin(rest[0])] + rest[1:]
         return rest
@@ -626,33 +676,54 @@ def strip_heredocs(command):
     """heredoc の本文(<<EOF の次の行から EOF の行まで)を外し、(外したコマンド, シェルなどに渡した本文の一覧) を返す。
 
     ふつうの本文はデータなので判定しない。bash <<EOF のように、本文をコマンドとして読むものに渡した本文は判定に回す。
+    区切りの語を引用符で囲まない本文(<<EOF)はシェルが展開するので、その中のコマンド置換も判定に回す。
     """
     lines = command.split("\n")
-    out, waiting, bodies = [], [], []
+    out, waiting, texts = [], [], []
     for line in lines:
         if waiting:
-            dash, word, runs = waiting[0]
+            dash, word, k = waiting[0]
             if (line.lstrip("\t") if dash else line) == word:
                 waiting.pop(0)
-            elif runs:
-                bodies[-1] += line + "\n"
+            else:
+                texts[k][1] += line + "\n"
             continue
         out.append(line)
         for m in HEREDOC.finditer(line):
             if not outside_quotes(line, m.start()):
                 continue
             runs = bool(RUNS_BODY.search(line[:m.start()]))
-            waiting.append((m.group(1) == "-", m.group(3), runs))
-            if runs:
-                bodies.append("")
+            texts.append([runs, "", not m.group(2)])
+            waiting.append((m.group(1) == "-", m.group(3), len(texts) - 1))
+    bodies = []
+    for runs, text, expands in texts:
+        if runs:
+            bodies.append(text)
+        elif expands:
+            subs = substitutions(text, quotes=False)
+            bodies += ["__unreadable__"] if subs is None else subs
     return "\n".join(out), bodies
 
 
-def substitutions(command):
-    """$( … ) と ` … ` と <( … ) >( … ) の中身を取り出す(入れ子は外側だけ)。"""
-    out, i, n = [], 0, len(command)
+def substitutions(command, quotes=True):
+    """$( … ) と ` … ` と <( … ) >( … ) の中身を取り出す(入れ子は外側だけ)。
+
+    quotes のときは、シングルクォートの中(シェルが展開しない)を飛ばす。heredoc の本文では引用符を見ない。
+    """
+    out, i, n, double = [], 0, len(command), False
     while i < n:
-        if command[i] == "`":
+        if quotes and command[i] == "\\":
+            i += 2
+            continue
+        if quotes and command[i] == '"':
+            double = not double
+            i += 1
+        elif quotes and command[i] == "'" and not double:
+            j = command.find("'", i + 1)
+            if j < 0:
+                return None
+            i = j + 1
+        elif command[i] == "`":
             j = command.find("`", i + 1)
             if j < 0:
                 return None
@@ -727,12 +798,20 @@ def env_words(command):
     runs = False
     for words in segs:
         head = os.path.basename(words[0])
-        if head in SETS_VARS:
+        if head == "printf":  # printf は -v の値だけが変数
+            names.update(words[i + 1] for i, a in enumerate(words[:-1]) if a == "-v")
+        elif head in SETS_VARS:
             names.update(m.group(1) for m in (re.match(r"(\w+)(?:\+?=|$)", a) for a in words[1:]) if m)
         if head in ("git", "gh") or (head in SHELLS and (
                 any(os.path.basename(a) in ("git", "gh") for a in words[1:])
                 or GIT_GH_RE.search(" ".join(words[1:])))):
             runs = True
+        if head in SHELLS:  # bash -c '…'・eval などに渡した文字列も、コマンドとして見る
+            for a in words[1:]:
+                inner = env_words(a) if not a.startswith("-") else None
+                if inner:
+                    names |= inner[0]
+                    runs = runs or inner[1]
     for body in bodies + subs:
         inner = env_words(body)
         if inner is None:
@@ -748,7 +827,7 @@ def risky_env(command):
     読めないコマンドは judged が先に断るので、ここでは当てない。
     """
     got = env_words(command)
-    return bool(got) and bool(got[0] & set(RISKY_ENV)) and got[1]
+    return bool(got) and bool(got[0] & (set(RISKY_ENV) | {UNKNOWN_ENV})) and got[1]
 
 
 # コマンド全体を見る判定。区切りごとの判定では見えないもの。(控えで比べるときの印, 当たるか, 理由)

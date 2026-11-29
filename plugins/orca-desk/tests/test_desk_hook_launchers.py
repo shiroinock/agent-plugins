@@ -5,6 +5,7 @@ repo のルートで `python3 -m unittest discover -s plugins/orca-desk/tests -v
 包み(ref から実行ファイルが決まらない、`--` が無いなど)で git・gh が出てくれば上げる。文字列で渡す形
 (nix-shell --run、npx -c など)は、bash -c と同じ扱い(gh・git push があれば上げる)。
 """
+import os
 import unittest
 
 from test_desk_hook_pr_edit import HookCase
@@ -41,6 +42,9 @@ PASS = [
     "pipx run --spec foo gh pr view 3",
     "op run --env-file=app.env.tpl -- gh pr view 3",
     "op run --env-file app.env.tpl -- git push origin feature",
+    "pnpm --silent exec gh pr view 3",
+    "nix run nixpkgs#gh.out -- pr view 3",
+    ", gh pr view 3",
     "mise x gh@2 -- gh pr view 3",
     "direnv exec . gh pr view 3",
     "npx prettier --check .",
@@ -80,6 +84,23 @@ REFUSE = [
     ("cd /tmp && nix run nixpkgs#gh -- issue create", "gh issue"),
     ("echo $(nix run nixpkgs#gh -- issue create)", "gh issue"),
     # 文字列で渡す形は、bash -c と同じく上げる
+    ("nix run nixpkgs#gh.out -- issue create", "gh issue"),
+    ("nix run nixpkgs#gh^bin -- pr merge 3", "マージしない"),
+    (", gh issue create", "gh issue"),
+    # 作業場所を変えるオプション(どのリポジトリで流れるかを追えない)
+    ("uv run --directory ../forked gh pr edit 3 --title x", "包み"),
+    ("uv --directory ../forked run gh pr edit 3 --title x", "包み"),
+    ("pnpm --filter docs exec gh issue create", "包み"),
+    ("pnpm -C ../forked exec gh pr edit 3 --title x", "包み"),
+    ("npm --prefix ../forked exec -- gh pr edit 3 --title x", "包み"),
+    ("direnv exec ../forked gh pr edit 3 --title x", "包み"),
+    ("mise x -C ../forked -- gh pr edit 3 --title x", "包み"),
+    # 環境変数のファイルで出し先を変える・ファイルを読めない
+    ("op run --env-file=risky.env -- gh pr edit 3 --title x", "GH_REPO"),
+    ("op run --env-file=missing.env -- gh pr view 3", "GH_REPO"),
+    ("uv run --env-file risky.env gh pr view 3", "GH_REPO"),
+    # ref が git・gh を指しているかもしれない
+    ("nix run ./tools/gh#default -- pr merge 3", "包み"),
     ("nix-shell -p gh --run 'gh issue create'", "シェル"),
     ("nix-shell -p gh --command 'gh pr view 3'", "シェル"),
     ("nix develop --command bash -c 'gh issue create'", "シェル"),
@@ -103,6 +124,15 @@ REFUSE = [
 
 
 class LauncherTest(HookCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        mine = os.path.join(cls.ws, "mine")
+        with open(os.path.join(mine, "app.env.tpl"), "w") as f:
+            f.write("API_TOKEN=op://AI-Claude/item/token\n# GH_REPO はここでは触らない\n")
+        with open(os.path.join(mine, "risky.env"), "w") as f:
+            f.write("export GH_REPO=other/theirs\n")
+
     def test_pass(self):
         for command in PASS:
             with self.subTest(command=command):

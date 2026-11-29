@@ -53,6 +53,10 @@ REFUSE = [
     "echo `GIT_DIR=/tmp/x.git git log`",
     "export GH_REPO=x; echo $(gh pr view 3)",
     "export GH_REPO=$(echo other/theirs); gh pr view 3",
+    "cat <<EOF\n$(GH_REPO=other/theirs gh pr view 3)\nEOF",  # 引用符の無い heredoc は展開される
+    # シェルに渡した文字列の中
+    "bash -c 'GIT_DIR=/tmp/x.git git status'",
+    "eval 'GH_REPO=other/theirs gh pr view 3'",
     # git・gh を、シェルや xargs などを通して流すもの
     "GH_REPO=other/theirs xargs gh pr view < ids",
     "export GIT_DIR=/tmp/x.git; xargs git log < ids",
@@ -67,6 +71,7 @@ REFUSE_OTHER = [
     "bash <<'EOF'\nGH_REPO=other/theirs gh pr view 3\nEOF",
     "bash -c 'GH_REPO=other/theirs gh pr view 3'",
     "eval 'export GH_REPO=x; gh pr view 3'",
+    "cat <<EOF\n$(gh issue create)\nEOF",
 ]
 
 # 誤検知だったもの(0.3.8 では断っていた)。どれも通す。
@@ -93,6 +98,10 @@ PASS = [
     "export GIT_DIR=/tmp/x.git; make test",
     "GH_REPO=x orca orchestration send --body 'gh pr view'",
     "MY_GH_REPO=x gh pr view 3",
+    # シングルクォートの中のコマンド置換は展開されない
+    "orca orchestration send --body '例: $(GH_REPO=other/theirs gh pr view 3) は止まる'",
+    "printf '%s\\n' GH_REPO; git status",
+    "cat <<'EOF'\n$(GH_REPO=other/theirs gh pr view 3)\nEOF",
     "GH_REPOSITORY=x gh pr view 3",
 ]
 
