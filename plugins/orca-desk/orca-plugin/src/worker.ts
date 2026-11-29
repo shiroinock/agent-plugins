@@ -96,6 +96,22 @@ async function orcaOpen(orca: OrcaWorkerApi, args: string[]): Promise<void> {
 }
 
 /**
+ * ブラウザのタブで開く。同じ URL のタブがそのワークスペースにあれば、新しく作らずに前に出す(押すたびにタブを増やさない)。
+ * 探す・前に出すのに失敗したら、黙って新しく作る(開けないよりよい)。
+ */
+async function openBrowserTab(orca: OrcaWorkerApi, url: string, workspacePath: string): Promise<void> {
+  const where = ['--worktree', `path:${workspacePath}`]
+  try {
+    const cli = await orcaCli(orca)
+    const listed = await run(cli, ['tab', 'list', ...where, '--json'])
+    const tabs: { browserPageId?: unknown; url?: unknown }[] = listed.code === 0 ? (JSON.parse(listed.stdout)?.result?.tabs ?? []) : []
+    const page = tabs.find((x) => x.url === url && typeof x.browserPageId === 'string')?.browserPageId as string | undefined
+    if (page && (await run(cli, ['tab', 'switch', '--page', page, ...where, '--focus', '--json'])).code === 0) return
+  } catch {}
+  await orcaOpen(orca, ['tab', 'create', '--url', url, ...where, '--focus'])
+}
+
+/**
  * 開く先を Orca のタブで開く。開いた場所でユーザーが付けたコメント(ファイルの行コメント、ブラウザの注釈)は、
  * Orca の「Send notes」で、そのワークスペースのエージェントに届く(受け箱は運ばない)。
  */
@@ -107,7 +123,7 @@ async function openTarget(orca: OrcaWorkerApi, g: Target, mode: 'tab' | 'browser
     return w.path
   }
   const where = ['--worktree', `path:${w.path}`, '--focus']
-  if (g.kind === 'image' && mode === 'browser') await orcaOpen(orca, ['tab', 'create', '--url', pathToFileURL(g.path).href, ...where])
+  if (g.kind === 'image' && mode === 'browser') await openBrowserTab(orca, pathToFileURL(g.path).href, w.path)
   else await orcaOpen(orca, ['file', 'open', g.path, ...(g.kind === 'file' && g.startLine ? ['--line', String(g.startLine)] : []), ...where])
   return w.path
 }
@@ -244,7 +260,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('inbox.openImage', async ({ id, file }) => {
     // パスはチケットのフォルダの中だけ(imagePath が形を確かめる)。
     const w = await deliveryWorkspace(orca)
-    await orcaOpen(orca, ['tab', 'create', '--url', pathToFileURL(imagePath(id, file)).href, '--worktree', `path:${w.path}`, '--focus'])
+    await openBrowserTab(orca, pathToFileURL(imagePath(id, file)).href, w.path)
     return { opened: true }
   })
 
@@ -262,6 +278,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     return forPanel(after)
   })
 
-  // deactivate の代わりに、プロセスの終わりで見張りを止める。
-  process.once('beforeExit', () => watcher?.close())
+  // プロセスの終わりでも、deactivate でも見張りを止める。
+  stop = () => {
+    watcher?.close()
+    if (timer) clearTimeout(timer)
+  }
+  process.once('beforeExit', () => stop?.())
+}
+
+let stop: (() => void) | undefined
+
+export function deactivate(): void {
+  stop?.()
+  stop = undefined
 }

@@ -249,6 +249,8 @@ orca-desk の「窓口が束ね役との間に立つ」決まりを守るため�
    | PR | リンク | パネルが `shell.openExternal` で開く |
    | チケットに写した画像(`images`) | 画像を開く | 届けに使うワークスペースのブラウザのタブで開く |
 
+   ブラウザのタブは、同じ URL のタブがそのワークスペースにあれば `orca tab switch --page <id> --focus` で前に出し、無いときだけ作る(押すたびに増やさない)。`orca tab list` や `switch` が失敗したら、黙って作る。
+
    `orca` は `execFile` で流し、シェルを通さない。host の `editor.open` は行を指せないので、ファイルと画像は CLI で開く。CLI は Orca の端末の外(ワーカーの子プロセス)からでも流せた(`orchestration send` と違い、送り手の端末が要らない)。
 3. コメントは Orca にもとからある機能で付ける:ファイルと差分の行コメント(diff-comments)、ブラウザのタブの注釈(annotate。`orca tab annotations` で読める)。どちらも、開いたタブの「Send notes」から、そのワークスペースのエージェントに直接届く。受け箱はコメントを運ばない。
 4. 届け先の決まり:
