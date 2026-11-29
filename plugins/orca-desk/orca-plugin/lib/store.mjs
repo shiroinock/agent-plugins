@@ -172,7 +172,7 @@ export function appendEntry(id, entry, root = inboxDir()) {
   const dir = ticketDir(root, id)
   return withLock(dir, () => {
     const t = readTicketFile(dir)
-    if (t.status === 'done' && !entry.reopen) throw new Error(`チケットは済み: ${id}`)
+    if (t.status === 'done') throw new Error(`チケットは済み: ${id}`)
     if (entry.choice && !t.choices.some((c) => c.id === entry.choice)) throw new Error(`選択肢に無い: ${entry.choice}`)
     // 確かめてから写す(断られたときに、どこからも指されない画像を files/ に残さない)。
     const status = entry.status ?? (entry.by === 'user' ? 'agent' : 'user')
@@ -220,7 +220,8 @@ export function closeTicket(id, by, text, root = inboxDir()) {
 
 /** チケットの画像の絶対パス。チケットのフォルダの files/ の中だけを返す。 */
 export function imagePath(id, file, root = inboxDir()) {
-  if (!/^files\/[A-Za-z0-9._-]+$/.test(file) || file.includes('..')) throw new Error(`画像のパスの形が違う: ${file}`)
+  // 拡張子も確かめる。ticket.json と files/ は同じユーザーのエージェントが直接書けるので、画像でないものを OS に開かせない。
+  if (!/^files\/[A-Za-z0-9._-]+$/.test(file) || file.includes('..') || !IMAGE_TYPES[extname(file).toLowerCase()]) throw new Error(`画像のパスの形が違う: ${file}`)
   return join(ticketDir(root, id), file)
 }
 

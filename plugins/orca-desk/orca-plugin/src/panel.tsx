@@ -24,7 +24,7 @@ import {
   ui,
   type PanelContext
 } from 'orca'
-import type { Entry, Kind, Status, Summary, Ticket, Urgency } from './protocol'
+import { INLINE_IMAGES, type Entry, type Kind, type Status, type Summary, type Ticket, type Urgency } from './protocol'
 
 const KIND: Record<Kind, string> = { decide: '決める', read: '読む', type: '打つ', hand: '渡す' }
 const URGENCY: Record<Urgency, { label: string; tone: 'danger' | 'warning' | 'neutral' }> = {
@@ -46,11 +46,7 @@ const draft = atom<{ id: string; text: string }>('draft', { id: '', text: '' })
 const busy = atom(false)
 const error = atom<string | null>(null)
 
-/**
- * 画像。Orca 1.4.281 では ui.has('Image') が true でも data: URL の Image が「この版では使えない」と出るので、
- * spike ではワーカーに OS のビューアで開いてもらうボタンにする。Image が描ける版では INLINE_IMAGES を true にする。
- */
-const INLINE_IMAGES = false
+/** 画像。パネルに出せない間(INLINE_IMAGES が false)は、ワーカーに開いてもらうボタンにする。 */
 function Picture({ id, img, size }: { id: string; img: { file: string; alt: string; src?: string }; size: 'md' | 'full' }) {
   if (INLINE_IMAGES && img.src && ui.has('Image')) return <Image src={img.src} alt={img.alt} size={size} rounded />
   return (

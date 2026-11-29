@@ -6,12 +6,10 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { appendEntry, imageDataUrl, imagePath, inboxDir, listTickets, markDelivery, MSG_RE, readTicket, TO_RE } from '../lib/store.mjs'
-import type { Entry, Ticket } from './protocol'
+import { INLINE_IMAGES, type Entry, type Ticket } from './protocol'
 
 /** パネルの1回の描画は 512 KiB まで。大きい画像は出さずに名前だけにする。 */
 const INLINE_IMAGE_BYTES = 300 * 1024
-/** panel.tsx の INLINE_IMAGES と同じ値にする。 */
-const INLINE_IMAGES = false
 const NOTIFIED = 'notified'
 const CLI = fileURLToPath(new URL('../bin/inbox.mjs', import.meta.url))
 
@@ -122,7 +120,7 @@ async function deliver(orca: OrcaWorkerApi, t: Ticket, e: Entry): Promise<Ticket
 }
 
 function withImages(t: Ticket): Ticket {
-  // パネルが画像を描かない間(panel.tsx の INLINE_IMAGES が false)は、使わない base64 を送らない。
+  // パネルが画像を描かない間(INLINE_IMAGES が false)は、使わない base64 を送らない。
   if (!INLINE_IMAGES) return t
   const inline = (img: { file: string; alt: string }) => {
     try {

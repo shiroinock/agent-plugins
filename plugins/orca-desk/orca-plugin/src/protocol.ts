@@ -1,6 +1,12 @@
 // パネルとワーカーの取り決め。src/panel.tsx と src/worker.ts の両方が読む。
 export {}
 
+/**
+ * パネルの中に画像を出すか。Orca 1.4.281 の components の Image は data: URL を描かないので、いまは出さない。
+ * パネルとワーカーの両方がこれを読む(ワーカーは false の間、base64 を付けない)。
+ */
+export const INLINE_IMAGES = false
+
 export type Kind = 'decide' | 'read' | 'type' | 'hand'
 export type Urgency = 'now' | 'today' | 'later'
 export type Status = 'user' | 'agent' | 'done'

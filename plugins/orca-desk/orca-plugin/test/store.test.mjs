@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { addTicket, appendEntry, closeTicket, imageDataUrl, listTickets, markDelivery, readTicket } from '../lib/store.mjs'
+import { addTicket, appendEntry, closeTicket, imageDataUrl, imagePath, listTickets, markDelivery, readTicket } from '../lib/store.mjs'
 
 const root = () => mkdtempSync(join(tmpdir(), 'inbox-'))
 
@@ -39,6 +39,7 @@ test('画像はチケットのフォルダに写し、data: URL で読める', (
   assert.equal(t.images[0].file, 'files/a_b.png')
   assert.match(imageDataUrl(t.id, t.images[0].file, r), /^data:image\/png;base64,/)
   assert.throws(() => imageDataUrl(t.id, '../../x.png', r), /形/)
+  assert.throws(() => imagePath(t.id, 'files/x.command', r), /形/)
 })
 
 test('`.` の続く画像の名前は縮めて写し、開ける', () => {
