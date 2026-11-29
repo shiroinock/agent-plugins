@@ -124,7 +124,9 @@ hook は Bash のコマンドを `;`・`&&`・`|`・改行で区切り、各区�
      --json
    ```
 
-   - `merged-cards` は `orca worktree ps --json` を読み、タスクのカード(親が束ね役のフォルダのもの、または `taskRoots` の下のもの)で、PR がマージ済みなのに `workspaceStatus` が `completed` でないものを探す。
+   - `merged-cards` は `orca worktree ps --json` を読み、タスクのカード(`parentWorktreeId` の `::` の後ろのパスが、`roles.json` で `coordinator` にしたパスと同じもの)で、PR がマージ済みなのに `workspaceStatus` が `completed` でないものを探す。
+     - 親だけで決め、`taskRoots` は見ない。Orca の worktree はみな `taskRoots` の下にあるので、ユーザーが自分で始めたワークスペースまで当たってしまうため(`taskRoots` は、hook がタスクの役を決めるのにだけ使う)。
+     - 親の付け忘れのカード(親が無い・束ね役のフォルダでない)は拾わない。束ね役は、タスクを立てたら必ず親を付ける(「ボード」)。付け忘れに気付いたら、`--parent-worktree` を付け直せば次の回から拾う。
      - PR の状態は `linkedPR.state` から読む。Orca は `linkedPR` を null にして `linkedItems` に PR(`{provider: github, type: pr, number}`)だけを置くことがあるので、そのときは番号がいちばん大きい PR を `gh pr view <番号> -R <owner/repo> --json state,url` で確かめる(gh は読むだけ)。owner/repo は `linkedItems` の `url`、無ければ worktree の `git remote get-url origin` から取る。
      - リポジトリが取れない・gh が無い・gh が失敗したカードは、黙って飛ばさず `判定できなかった: …` を標準エラーに出す。ほかに当たりが無ければ 4 で終わる(その回はエージェントを立てない)。判定できなかったカードの知らせ済みの控えは消さない。
      - 引数なし(前の確かめ):まだ知らせていないものを1行1件の JSON で出す。あれば 0、無ければ 1、ボードが読めない・`desk.json` に束ね役が無いときは 2、当たりが無く判定できなかったカードがあれば 4 で終わる。0 以外なら、その回はエージェントを立てない。
