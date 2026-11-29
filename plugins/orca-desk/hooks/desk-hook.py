@@ -175,7 +175,22 @@ LAUNCHERS = {
     ("mise", "x"): ({"-j", "--jobs", "-C", "--cd"}, {"-c": 1, "--command": 1}, "dashdash", set()),
     ("direnv", "exec"): (set(), {}, "dir", set()),
     (",",): (set(), {}, "cmd", set()),  # nix-index の comma
+    ("poetry", "run"): (set(), {}, "cmd", set()),
+    ("pdm", "run"): (set(), {}, "cmd", set()),
+    ("hatch", "run"): (set(), {}, "cmd", set()),
+    ("rye", "run"): (set(), {}, "cmd", set()),
+    ("pixi", "run"): ({"-e", "--environment", "--manifest-path"}, {}, "cmd", set()),
+    ("bundle", "exec"): (set(), {}, "cmd", set()),
+    ("devbox", "run"): ({"-e", "--environment", "--config"}, {}, "cmd", set()),
+    ("dotenvx", "run"): ({"-f", "--env-file", "--env", "-e"}, {}, "dashdash", set()),
 }
+# 包みのオプションのうち、値を取らないとわかっているもの。表に無いオプションの次に位置引数があれば、
+# その値か流すコマンドかを決められないので、git・gh が出てくれば上げる。
+LAUNCHER_FLAGS = {"-y", "--yes", "--no", "-q", "--quiet", "-s", "--silent", "-v", "--verbose", "--bun",
+                  "--isolated", "--no-install", "--offline", "--prefer-offline", "--frozen", "--locked",
+                  "--no-sync", "--no-project", "--no-masking", "--no-color", "--impure", "--refresh"}
+# 環境変数を、hook から見えない場所(1Password の Environment、既定の .env)から読み込む包みとオプション。
+LAUNCHER_HIDDEN_ENV = {("op", "run"): {"--environment"}, ("dotenvx", "run"): None}
 # 包みのオプションのうち、中のコマンドを別の場所で流すもの(作業場所を追えないので、git・gh が出てくれば上げる)。
 LAUNCHER_CHDIR = {"-C", "--dir", "--cwd", "--directory", "--prefix", "--cd", "--chdir",
                   "--filter", "-F", "--filter-prod", "-r", "--recursive", "-w", "--workspace", "--workspaces",
@@ -184,6 +199,8 @@ LAUNCHER_CHDIR = {"-C", "--dir", "--cwd", "--directory", "--prefix", "--cd", "--
 LAUNCHER_ENV_FILE = {"--env-file"}
 # 環境変数のファイルを読めなかった印。出し先を変える環境変数を触ったのと同じに見る。
 UNKNOWN_ENV = "__env_file__"
+# 読み込むファイルの印(名前の集合に、印とパスを足しておき、risky_env が作業場所から開いて名前を見る)。
+ENV_FILE, SOURCED = "__file__:env:", "__file__:src:"
 # nix のオプションのうち値を取るもの(値の数)。
 NIX_VALUES = {"--option": 2, "--arg": 2, "--argstr": 2, "--override-input": 2, "--override-flake": 2,
               "--set-env-var": 2, "-I": 1, "--include": 1, "--inputs-from": 1, "--expr": 1, "-f": 1, "--file": 1,
@@ -194,7 +211,7 @@ NIX_VALUES = {"--option": 2, "--arg": 2, "--argstr": 2, "--override-input": 2, "
 # nix run の ref の末尾(パッケージの名前)のうち、git と同じものとして見るもの。
 GIT_PACKAGES = {"git", "gitFull", "gitMinimal", "gitSVN", "gh", "github-cli"}
 # git・gh を指しているかもしれない語(nix の ref の中の gh・git、gh の flake の cli/cli)。
-MENTIONS_GIT_GH = re.compile(r"(?<![A-Za-z0-9])(?:gh|git)(?![A-Za-z0-9])|cli/cli")
+MENTIONS_GIT_GH = re.compile(r"(?<![A-Za-z0-9])(?:gh|git)(?![A-Za-z0-9])|cli/cli", re.I)
 
 
 def wrapped(words):
@@ -237,9 +254,17 @@ def unwrap_nix(words, names):
             break  # ref のあとは、流すコマンドの引数
     if sub != "run":
         return ["bash"]  # --command が無ければ、標準入力のコマンドを流すシェルと見る
-    rest = words[i:]
-    if rest[:1] == ["--"]:
-        rest = rest[1:]
+    rest = []
+    while i < len(words):  # ref のあとも、`--` までのオプションは nix が読む
+        w = words[i]
+        if w == "--":
+            rest += words[i + 1:]
+            break
+        if w.startswith("-"):
+            i += 1 + (0 if "=" in w else NIX_VALUES.get(w, 0))
+            continue
+        rest.append(w)
+        i += 1
     ref = pos[0] if pos else ""
     flake, sep, attr = ref.partition("#")
     parts = [p for p in re.split(r"[.^]", attr) if p] if sep and not expr else []
@@ -266,28 +291,37 @@ def launcher_start(words, key):
     作業場所を変えるオプションを挟んでいたら負の数で返す。間のオプションの値は、オプションの直後の語と見る。"""
     if os.path.basename(words[0]) != key[0]:
         return None
-    if len(key) == 1:
-        return 1
     i, chdir = 1, False
-    while i < len(words) and words[i].startswith("-") and words[i] != "--":
-        opt = words[i].split("=", 1)[0]
-        chdir = chdir or opt in LAUNCHER_CHDIR
-        takes = "=" not in words[i] and i + 1 < len(words) and not words[i + 1].startswith("-") \
-            and words[i + 1] != key[1]
-        i += 2 if takes else 1
-    if words[i:i + len(key) - 1] != list(key[1:]):
-        return None
-    return -(i + len(key) - 1) if chdir else i + len(key) - 1
+    for k in key[1:]:
+        while i < len(words) and words[i].startswith("-") and words[i] != "--":
+            opt = words[i].split("=", 1)[0]
+            chdir = chdir or opt in LAUNCHER_CHDIR
+            takes = "=" not in words[i] and i + 1 < len(words) and not words[i + 1].startswith("-") \
+                and words[i + 1] != k
+            i += 2 if takes else 1
+        if i >= len(words) or words[i] != k:
+            return None
+        i += 1
+    return -i if chdir else i
 
 
-def env_file_names(path):
-    """環境変数のファイル(KEY=… の行)の、変数の名前の集合。読めなければ UNKNOWN_ENV だけの集合。値は読まない。"""
+def file_names(mark, cwd, moved):
+    """ENV_FILE・SOURCED の印のファイルを開き、出し先を変える環境変数の名前の集合を返す。値は読まない。
+
+    env ファイルは KEY=… の行の名前を、source するファイルはシェルなので名前の語をどこでも拾う。
+    読めない、または相対パスなのに同じコマンドの中で cd している(どこから開くか追えない)なら UNKNOWN_ENV。
+    """
+    kind, path = mark[:len(ENV_FILE)], os.path.expanduser(mark[len(ENV_FILE):])
+    if not os.path.isabs(path) and moved:
+        return {UNKNOWN_ENV}
     try:
-        with open(os.path.expanduser(path)) as f:
-            lines = f.read().splitlines()
+        with open(os.path.join(cwd or os.getcwd(), path)) as f:
+            text = f.read()
     except (OSError, UnicodeDecodeError):
         return {UNKNOWN_ENV}
-    return {m.group(1) for m in (re.match(r"\s*(?:export\s+)?(\w+)\s*=", line) for line in lines) if m}
+    if kind == SOURCED:
+        return {n for n in RISKY_ENV if re.search(r"\b" + n + r"\b", text)}
+    return {m.group(1) for m in (re.match(r"\s*(?:export\s+)?(\w+)\s*=", line) for line in text.splitlines()) if m}
 
 
 def unwrap_launcher(words, names):
@@ -306,16 +340,34 @@ def unwrap_launcher(words, names):
             value = w.split("=", 1)[1] if "=" in w else (words[i + 1] if i + 1 < len(words) else "")
             if opt in shell and shell[opt] is not None:
                 return ["bash", "-c", value]
-            if opt in LAUNCHER_ENV_FILE:
-                names.update(env_file_names(value))
+            if opt in LAUNCHER_ENV_FILE or (key == ("dotenvx", "run") and opt in ("-f", "--env-file")):
+                names.add(ENV_FILE + value)
+            hidden = LAUNCHER_HIDDEN_ENV.get(key, set())
+            if hidden is not None and opt in hidden:
+                names.add(UNKNOWN_ENV)
+            known = opt in values or opt in shell or opt in pkgs or opt in LAUNCHER_CHDIR or opt in LAUNCHER_FLAGS \
+                or opt in LAUNCHER_ENV_FILE
+            if not known and mode != "dashdash" and "=" not in w and i + 1 < len(words) \
+                    and not words[i + 1].startswith("-"):
+                return wrapped(words)  # 表に無いオプションの値か、流すコマンドかを決められない
             chdir = chdir or (opt in LAUNCHER_CHDIR and not (key[0] in ("uv", "uvx") and opt == "-w"))
             shell_flag = shell_flag or (opt in shell)
             given_pkg = given_pkg or opt in pkgs
             i += 2 if (opt in values and "=" not in w) else 1
+        if LAUNCHER_HIDDEN_ENV.get(key, set()) is None:
+            names.add(UNKNOWN_ENV)  # dotenvx は既定で .env を読む
         if chdir:
             return wrapped(words)  # 中のコマンドが流れる場所を追えない
         rest = words[i:]
-        if mode == "dashdash":
+        if mode == "dashdash":  # `--` の前の env ファイル・見えない環境は、オプションの並びにかかわらず拾う
+            before = rest[:rest.index("--")] if "--" in rest else rest
+            for j, w in enumerate(before):
+                opt = w.split("=", 1)[0]
+                value = w.split("=", 1)[1] if "=" in w else (before[j + 1] if j + 1 < len(before) else "")
+                if opt in LAUNCHER_ENV_FILE or (key == ("dotenvx", "run") and opt == "-f"):
+                    names.add(ENV_FILE + value)
+                if opt in (LAUNCHER_HIDDEN_ENV.get(key) or set()):
+                    names.add(UNKNOWN_ENV)
             return rest[rest.index("--") + 1:] or wrapped(words) if "--" in rest else wrapped(words)
         if rest[:1] == ["--"]:
             rest = rest[1:]
@@ -599,6 +651,8 @@ GH_READ = {
 }
 # シェルそのもの。-c もスクリプトの引数も無ければ、標準入力のコマンドを流す。
 SHELL_NAMES = ("bash", "sh", "zsh", "dash", "ksh", "fish")
+# 引数の文字列をコマンドとして読むもの。その文字列も、コマンドとして判定する。
+RUNS_STRINGS = SHELL_NAMES + ("eval", "ssh", "watch")
 # 引数や標準入力をコマンドとして流すもの。
 SHELLS = SHELL_NAMES + ("eval", "xargs", "sudo", "exec", "watch", "parallel", "ssh", "source", ".")
 
@@ -770,6 +824,10 @@ def judged(command, cwd):
             continue
         verdict, why = classify(words, cwd)
         out.append(([head] + words[1:], verdict, why))
+        if head in RUNS_STRINGS:  # bash -c '…' の中の gh pr merge などを、そのまま断る
+            for a in words[1:]:
+                inner = judged(a, cwd) if not a.startswith("-") else []
+                out.extend(inner or [])
     return out
 
 
@@ -779,15 +837,16 @@ def reads_stdin(words):
     return not any(a == "-c" or (a.startswith("-") and "c" in a[1:] and not a.startswith("--")) or not a.startswith("-") for a in args)
 
 
-def stdin_shell(command):
+def stdin_shell(command, cwd=None):
     return any(os.path.basename(w[0]) in SHELL_NAMES and reads_stdin(w)
                for w in segments(strip_heredocs(command)[0]) or []) and bool(GIT_GH_RE.search(command))
 
 
 def env_words(command):
-    """コマンドの語から、(触る環境変数の名前の集合, git・gh を流すか) を返す。読めなければ None。
+    """コマンドの語から、(触る環境変数の名前の集合, git・gh を流すか, cd するか) を返す。読めなければ None。
 
     名前は、区切りの前置き(`VAR=`・env の引数)、for の変数、export などの組み込みの引数から取る。
+    包みの --env-file と source するファイルは、印(ENV_FILE・SOURCED)とパスで返す(開くのは risky_env)。
     git・gh は、区切りの頭の語か、シェルや xargs などに渡した引数の中から探す。コマンド置換の中と、
     シェルに読ませる heredoc の本文も同じように見る。ほかの heredoc の本文と、引用符の中の文字は見ない。
     """
@@ -797,7 +856,7 @@ def env_words(command):
     subs = substitutions(command)
     if segs is None or subs is None:
         return None
-    runs = False
+    runs = moved = False
     for words in segs:
         head = os.path.basename(words[0])
         if head == "printf":  # printf は -v の値だけが変数
@@ -808,28 +867,40 @@ def env_words(command):
                 any(os.path.basename(a) in ("git", "gh") for a in words[1:])
                 or GIT_GH_RE.search(" ".join(words[1:])))):
             runs = True
-        if head in SHELLS:  # bash -c '…'・eval などに渡した文字列も、コマンドとして見る
+        if head in ("source", ".") and len(words) > 1:
+            names.add(SOURCED + words[1])
+        if head in ("cd", "pushd"):
+            moved = True
+        if head in RUNS_STRINGS:  # bash -c '…'・eval などに渡した文字列も、コマンドとして見る
             for a in words[1:]:
                 inner = env_words(a) if not a.startswith("-") else None
                 if inner:
                     names |= inner[0]
                     runs = runs or inner[1]
+                    moved = moved or inner[2]
     for body in bodies + subs:
         inner = env_words(body)
         if inner is None:
             return None
         names |= inner[0]
         runs = runs or inner[1]
-    return names, runs
+        moved = moved or inner[2]
+    return names, runs, moved
 
 
-def risky_env(command):
+def risky_env(command, cwd=None):
     """出し先を変える環境変数の名前をコマンドの語で触り、git・gh も流す(export・set -a などで効かせていても見分けない)。
 
-    読めないコマンドは judged が先に断るので、ここでは当てない。
+    包みの --env-file と source するファイルは、作業場所から開いて名前を見る。読めないコマンドは judged が先に
+    断るので、ここでは当てない。
     """
     got = env_words(command)
-    return bool(got) and bool(got[0] & (set(RISKY_ENV) | {UNKNOWN_ENV})) and got[1]
+    if not got or not got[1]:
+        return False
+    names = set()
+    for n in got[0]:
+        names |= file_names(n, cwd, got[2]) if n.startswith((ENV_FILE, SOURCED)) else {n}
+    return bool(names & (set(RISKY_ENV) | {UNKNOWN_ENV}))
 
 
 # コマンド全体を見る判定。区切りごとの判定では見えないもの。(控えで比べるときの印, 当たるか, 理由)
@@ -847,7 +918,7 @@ def task_bash(command, cwd):
         if verdict == "never":
             return verdict, why
     for _, hit, why in WHOLE_CHECKS:
-        if hit(command):
+        if hit(command, cwd):
             return "ask-up", why
     for _, verdict, why in parts:
         if verdict != "ok":
@@ -862,7 +933,7 @@ def outward_parts(command, cwd):
         return [["__raw__", command.strip()]]  # 読めないコマンドは、控えと字面で比べる
     out = [w for w, verdict, _ in parts if verdict != "ok"]
     for tag, hit, _ in WHOLE_CHECKS:
-        if hit(command):
+        if hit(command, cwd):
             out.append([tag, strip_redirects(command)])  # 中身を確かめられないので字面で比べる
     return out
 

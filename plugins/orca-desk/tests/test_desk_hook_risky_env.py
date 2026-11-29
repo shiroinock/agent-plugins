@@ -4,6 +4,7 @@ repo のルートで `python3 -m unittest discover -s plugins/orca-desk/tests -v
 判定は語の単位で見る。前置きの `VAR=`・env の引数・export などの組み込みで名前を触り、かつ git・gh を流す
 ときだけ上げる。引用符の中・heredoc の本文・コマンドの引数に名前や git・gh の語が出てきても断らない。
 """
+import os
 import unittest
 
 from test_desk_hook_pr_edit import HookCase
@@ -57,6 +58,11 @@ REFUSE = [
     # シェルに渡した文字列の中
     "bash -c 'GIT_DIR=/tmp/x.git git status'",
     "eval 'GH_REPO=other/theirs gh pr view 3'",
+    # 書いてから source するファイル・読めないファイル
+    "cat > .e <<'EOF'\nexport GH_REPO=other/theirs\nEOF\nsource .e; gh pr view 3",
+    "echo 'export GH_REPO=other/theirs' > /tmp/e; . /tmp/e; gh pr edit 3 -t x",
+    "source risky.sh && gh pr view 3",
+    "cd sub && source plain.sh && gh pr view 3",  # cd したあとの相対パスは、どこを開くか追えない
     # git・gh を、シェルや xargs などを通して流すもの
     "GH_REPO=other/theirs xargs gh pr view < ids",
     "export GIT_DIR=/tmp/x.git; xargs git log < ids",
@@ -103,10 +109,20 @@ PASS = [
     "printf '%s\\n' GH_REPO; git status",
     "cat <<'EOF'\n$(GH_REPO=other/theirs gh pr view 3)\nEOF",
     "GH_REPOSITORY=x gh pr view 3",
+    "source plain.sh && gh pr view 3",  # 出し先を変える環境変数を触らないファイル
 ]
 
 
 class RiskyEnvTest(HookCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        mine = os.path.join(cls.ws, "mine")
+        with open(os.path.join(mine, "risky.sh"), "w") as f:
+            f.write("export GH_REPO=other/theirs\n")
+        with open(os.path.join(mine, "plain.sh"), "w") as f:
+            f.write("export PATH=$PATH:/opt/bin\n")
+
     def test_refuse(self):
         for command in REFUSE:
             with self.subTest(command=command):

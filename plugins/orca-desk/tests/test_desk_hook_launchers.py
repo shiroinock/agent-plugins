@@ -45,6 +45,12 @@ PASS = [
     "pnpm --silent exec gh pr view 3",
     "nix run nixpkgs#gh.out -- pr view 3",
     ", gh pr view 3",
+    "uv tool --quiet run gh pr view 3",
+    "npx --yes gh pr view 3",
+    "op run --account my --env-file=app.env.tpl -- gh pr view 3",
+    "poetry run gh pr view 3",
+    "bundle exec git push origin feature",
+    "nix run nixpkgs#gh --impure -- pr view 3",
     "mise x gh@2 -- gh pr view 3",
     "direnv exec . gh pr view 3",
     "npx prettier --check .",
@@ -101,6 +107,27 @@ REFUSE = [
     ("uv run --env-file risky.env gh pr view 3", "GH_REPO"),
     # ref が git・gh を指しているかもしれない
     ("nix run ./tools/gh#default -- pr merge 3", "包み"),
+    # 表に無いオプション(値か流すコマンドかを決められない)・3語の包みの間のオプション
+    ("npx --node-options x gh pr merge 3", "包み"),
+    ("npx --loglevel silent gh pr merge 3", "包み"),
+    ("uv tool --quiet run gh pr merge 3", "マージしない"),
+    # nix run の ref のあとの nix のオプション
+    ("nix run nixpkgs#gh --override-input a b -- pr merge 3", "マージしない"),
+    ("nix run github:CLI/cli -- pr merge 3", "包み"),
+    # シェルに渡した文字列の中のマージは、上げずに断る
+    ("bash -c '$(gh pr merge 3)'", "マージしない"),
+    ("nix develop -c bash -c 'gh pr merge 3'", "マージしない"),
+    # 見えない場所から環境変数を読む
+    ("op run --environment abc -- gh pr view 3", "GH_REPO"),
+    ("op run --account my --env-file=risky.env -- gh pr view 3", "GH_REPO"),
+    ("op run --account my --environment abc -- gh pr view 3", "GH_REPO"),
+    ("dotenvx run -- gh pr view 3", "GH_REPO"),
+    ("cd sub && op run --env-file=app.env.tpl -- gh pr view 3", "GH_REPO"),
+    # 足した包み
+    ("poetry run gh issue create", "gh issue"),
+    ("pdm run gh pr merge 3", "マージしない"),
+    ("bundle exec git push origin main", "既定ブランチ"),
+    ("devbox run gh issue create", "gh issue"),
     ("nix-shell -p gh --run 'gh issue create'", "シェル"),
     ("nix-shell -p gh --command 'gh pr view 3'", "シェル"),
     ("nix develop --command bash -c 'gh issue create'", "シェル"),
