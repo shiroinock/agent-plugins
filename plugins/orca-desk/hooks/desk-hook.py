@@ -1088,6 +1088,8 @@ def classify(words, cwd):
             return "never", MERGE_NEVER
         if sub in GH_FENCED:
             return "ask-up", GH_FENCED[sub]
+        if sub[:1] == ("copilot",):
+            return "ask-up", "gh copilot はコマンドを流せるエージェントを起こすので、流すコマンドを確かめられない"
         if sub in GH_FENCED_OPTS:
             opts, why = GH_FENCED_OPTS[sub]
             if any(w.split("=", 1)[0] in opts for w in words) or any(
@@ -1481,6 +1483,13 @@ def raw_segments(command):
 
 
 # 値として安全なオプション(本文・題・jq など)。その値は、変数やコマンド置換から始まってもよい(引用符の中なら)。
+# 値を取る gh のオプション(pr・issue などでよく使うもの)。次の語はこのオプションの値で、安全なオプションの
+# 名前(`--add-label --body "$L"` の `--body`)でもオプションとして読まない。
+GH_VALUE_OPTS = {"-R", "--repo", "--add-label", "--remove-label", "-l", "--label", "-B", "--base", "-H", "--head",
+                 "-m", "--milestone", "-r", "--reviewer", "--add-reviewer", "--remove-reviewer", "-a", "--assignee",
+                 "--add-assignee", "--remove-assignee", "-p", "--project", "--add-project", "--remove-project",
+                 "-T", "--template", "--json", "-L", "--limit", "-s", "--state", "-S", "--search", "-A", "--author",
+                 "-F", "--body-file", "--recover", "--app"}
 SAFE_VALUE_OPTS = {"--body", "-b", "--title", "-t", "--jq", "-q", "--template", "--comment", "-c", "--notes",
                    "--body-file", "--message"}
 # 読むだけのサブコマンド。位置引数が引用符の中の変数でもよい(1語の値のまま、旗になっても害が無い)。
@@ -1540,7 +1549,10 @@ def expands_risky(command, cwd=None):
         if head == "git":
             if "push" in [w[0] for w in rest] and any(w[1] or w[2] for w in rest):
                 return True
-            first = next((w for w in rest if not w[0].startswith("-") or w[1] or w[2]), None)
+            k2 = 0
+            while k2 < len(rest) and rest[k2][0].startswith("-") and not (rest[k2][1] or rest[k2][2]):
+                k2 += 2 if rest[k2][0] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+            first = rest[k2] if k2 < len(rest) else None
             if first and (first[1] or first[2]):
                 return True  # サブコマンドの位置の展開(`P=push; git "$P" --force origin main`)
             continue
@@ -1568,6 +1580,12 @@ def expands_risky(command, cwd=None):
         j = last + 1
         while j < len(rest):
             w = rest[j]
+            if w[0] in GH_VALUE_OPTS - SAFE_VALUE_OPTS and not w[2]:
+                j += 1  # 次の語はこのオプションの値。値そのものは下の判定にかける(安全なオプションの名前でも)
+                if j < len(rest) and rest[j][2] and (rest[j][3] or rest[j][0].startswith("-")):
+                    return True
+                j += 1
+                continue
             if w[0] in SAFE_VALUE_OPTS and not w[2]:
                 j += 2
                 continue

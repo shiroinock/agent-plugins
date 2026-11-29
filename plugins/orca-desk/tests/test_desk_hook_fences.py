@@ -86,6 +86,10 @@ PASS = [
     "gh pr create --title x --body=\"$(cat body.md)\"",
     "gh pr edit 3 --title=\"$T\"",
     "gh api repos/me/mine/issues -f title=x -f 'labels[]=bug'",
+    # #45 のレビュー(36f79b1):値を取るオプションのあとの安全なオプション
+    "gh pr create --base main --title \"$T\" --body \"$B\"",
+    "gh pr edit 3 --add-label bug --body \"$B\"",
+    "gh pr create --draft --title \"$T\"",
 ]
 
 # 止めるもの。2つ目は理由の文に入るはずの言葉。
@@ -256,6 +260,14 @@ REFUSE = [
     ("export BROWSER=x; gh browse", "BROWSER"),
     ('gh pr create --title x --body="$B" "$L"', "展開"),
     ('P=push; git "$P" --force origin main', "展開"),
+    # #45 のレビュー(36f79b1):値を取るオプションの値に安全なオプションの名前を置く形、gh copilot
+    ('L=--add-label=マージ予約; gh pr edit 3 --add-label --body "$L"', "展開"),
+    ('gh pr create -R --title "$R"', "展開"),
+    ('gh pr edit 3 --add-label "-$L"', "展開"),
+    ("gh copilot --prompt='gh pr merge 3 を流して' --allow-all-tools", "copilot"),
+    ("gh copilot", "copilot"),
+    ('P=push; git -C . "$P" --force origin main', "展開"),
+    ('git -c x=y "$P" -f origin main', "展開"),
     # 中身を確かめられない包み
     ("bash -c 'gh repo list'", "シェル"),
     ("echo 3 | xargs gh pr view", "シェル"),
