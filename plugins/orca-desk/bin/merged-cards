@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""orca-desk:PR がマージされたのに completed になっていないタスクのカードを探す。
+
+時間で流す Orca の自動処理の前の確かめ(--precheck)と、その自動処理が立てるエージェントの両方が使う。
+
+  merged-cards                まだ知らせていない当たりを1行1件の JSON で出す。あれば 0、無ければ 1、
+                              ボードが読めない・desk.json に束ね役が無いなど失敗したら 2 で終わる
+  merged-cards --mark KEY…    KEY(出力の "key")を知らせ済みとして控える
+  --ps-file <path>            `orca worktree ps --json` の代わりに、このファイルを読む(試し用)
+
+タスクのカードは、親(parentWorktreeId)が束ね役のフォルダ(roles.json で coordinator のパス)のもの、
+または config.json の taskRoots の下のもの。知らせ済みの控えは <状態ディレクトリ>/notified-merges.json に置き、
+カードが completed になるかボードから消えたら控えからも外す。
+orca は ORCA_CLI_COMMAND・ORCA_CLI_BIN_DIR・PATH の順で探す(hook と同じ)。
+状態ディレクトリは $ORCA_DESK_STATE、無ければ $XDG_STATE_HOME/orca-desk(既定は ~/.local/state/orca-desk)。
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+STATE = os.environ.get("ORCA_DESK_STATE") or os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "orca-desk")
+NOTIFIED = os.path.join(STATE, "notified-merges.json")
+
+
+def load_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, value):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(value, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def real(path):
+    return os.path.realpath(os.path.expanduser(path))
+
+
+def orca_bin():
+    cmd = os.environ.get("ORCA_CLI_COMMAND", "")
+    if cmd and os.path.isfile(cmd) and os.access(cmd, os.X_OK):
+        return cmd
+    bindir = os.environ.get("ORCA_CLI_BIN_DIR", "")
+    if bindir and os.access(os.path.join(bindir, "orca"), os.X_OK):
+        return os.path.join(bindir, "orca")
+    return shutil.which("orca")
+
+
+def read_board(ps_file):
+    if ps_file:
+        with open(ps_file) as f:
+            data = json.load(f)
+    else:
+        orca = orca_bin()
+        if not orca:
+            raise RuntimeError("orca が見つからない")
+        out = subprocess.run([orca, "worktree", "ps", "--json"], capture_output=True,
+                             text=True, timeout=30, check=True).stdout
+        data = json.loads(out)
+    result = data.get("result", data) if isinstance(data, dict) else data
+    worktrees = result.get("worktrees") if isinstance(result, dict) else result
+    if not isinstance(worktrees, list):
+        raise RuntimeError("worktree ps の出力に worktrees が無い")
+    return worktrees
+
+
+def is_task_card(w, coordinator_dirs, task_roots):
+    path = real(w.get("path") or "/")
+    if path in coordinator_dirs:
+        return False
+    parent = w.get("parentWorktreeId") or ""
+    # parentWorktreeId は "<repoId>::<フォルダのパス>" の形
+    if parent and real(parent.split("::", 1)[-1]) in coordinator_dirs:
+        return True
+    return any(path.startswith(r + os.sep) for r in task_roots)
+
+
+def key_of(w):
+    return f"{real(w.get('path') or '/')}#{(w.get('linkedPR') or {}).get('number')}"
+
+
+def merged_cards(worktrees):
+    config = load_json(os.path.join(STATE, "config.json"), {})
+    roles = load_json(os.path.join(STATE, "roles.json"), {})
+    coordinator_dirs = {real(p) for p, r in roles.items() if r == "coordinator"}
+    task_roots = [real(r) for r in config.get("taskRoots", [])]
+    hits = {}
+    for w in worktrees:
+        pr = w.get("linkedPR") or {}
+        if (pr.get("state") == "merged" and w.get("workspaceStatus") != "completed"
+                and is_task_card(w, coordinator_dirs, task_roots)):
+            hits[key_of(w)] = w
+    return hits
+
+
+def main():
+    ap = argparse.ArgumentParser(description="PR がマージされたのに completed でないタスクのカードを探す")
+    ap.add_argument("--ps-file", default=os.environ.get("ORCA_DESK_PS_FILE"))
+    ap.add_argument("--mark", nargs="+", metavar="KEY")
+    args = ap.parse_args()
+
+    notified = load_json(NOTIFIED, {})
+    if args.mark:
+        for k in args.mark:
+            notified[k] = True
+        save_json(NOTIFIED, notified)
+        return 0
+
+    try:
+        hits = merged_cards(read_board(args.ps_file))
+    except Exception as e:
+        print(f"merged-cards: {type(e).__name__}: {e}", file=sys.stderr)
+        return 2
+
+    # 片付いた(completed になった・消えた)ものは控えから外す
+    kept = {k: v for k, v in notified.items() if k in hits}
+    if kept != notified:
+        save_json(NOTIFIED, kept)
+
+    coordinator = load_json(os.path.join(STATE, "desk.json"), {}).get("coordinator")
+    if not coordinator:
+        print("merged-cards: desk.json に束ね役が無い", file=sys.stderr)
+        return 2
+    pending = [w for k, w in hits.items() if k not in kept]
+    for w in pending:
+        pr = w["linkedPR"]
+        name = w.get("displayName") or os.path.basename(w.get("path") or "")
+        print(json.dumps({
+            "key": key_of(w),
+            "to": f"dispatch:{coordinator}",
+            "message": f"PR #{pr.get('number')} がマージされた({name})",
+            "url": pr.get("url") or "",
+            "worktree": w.get("path") or "",
+        }, ensure_ascii=False))
+    return 0 if pending else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
