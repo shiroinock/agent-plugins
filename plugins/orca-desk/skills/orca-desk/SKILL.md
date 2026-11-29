@@ -1,0 +1,97 @@
+---
+name: orca-desk
+description: Orca の上で、ユーザーと話すセッションを1つ(窓口)に保ったまま、タスクごとの worktree とセッションで並行作業を進める決まりと手順。窓口・束ね役・タスクの3つの役があり、役は作業場所から hook が決める。窓口が束ね役を立てる、束ね役がタスクを立てて報告をまとめる、外向きの操作の承認を上げ下げする、タスクを片付ける、ときに使う。ユーザーが「タスクにして」「並行で進めて」「束ね役に渡して」「orca-desk」と頼んだとき、または役のプロンプトに orca-desk と書かれているときに使う。
+---
+
+# orca-desk
+
+ユーザーと話すのは窓口だけにして、作業の文脈と状態はタスクごとに分ける。タスクの細かいやり取りは束ね役で止め、窓口にはまとめた報告と、ユーザーの判断が要るものだけを上げる。
+
+コマンドの `orca` は、手引き(`orca skills get orchestration`)が決めた実行ファイルに読み替える。オーケストレーションの細かい使い方は、その手引きに従う。
+
+## 役
+
+| 役 | 数 | 作業場所 | やること |
+|---|---|---|---|
+| 窓口 | 1 | `roles.json` で窓口にしたフォルダ(例:`~`) | ユーザーと話す。依頼をタスクに切って束ね役に渡す。リポジトリを編集しない |
+| 束ね役 | 1 | `roles.json` で束ね役にしたフォルダ(例:`~/orca-desk`) | 窓口のワーカー。自分の Run でタスクを立て、質問に答え、報告をまとめる。リポジトリを編集しない |
+| タスク | タスクごとに1 | `taskRoots` の下の worktree | 1つのタスクの実務を最後まで持つ。必要なら下にワーカーを立てる |
+
+役は hook が作業場所から決め、起動時と圧縮のあとに役のプロンプトを入れる。束ね役には、起こされるたびに「何を上げるか」の注意も入る。
+
+## 何を上げるか
+
+| 種類 | タスク | 束ね役 | 窓口 |
+|---|---|---|---|
+| spec と規則から答えが決まる質問 | 束ね役に `ask` | 自分で `reply` | 何も届かない |
+| 自力で直せた失敗、下のワーカーとのやり取り | 自分の中で閉じる | 何も届かない | 何も届かない |
+| ユーザーの判断が要るもの(前もって OK の範囲の外の外向きの操作、仕様の選択、方針の衝突、止まって進めないタスク) | 束ね役に `ask` | すぐ窓口に `ask` | すぐユーザーに聞いて `reply` |
+| 完了・進捗 | `worker_done` | タスクが終わるたびに、それまでの分をまとめて一通 | 要約してユーザーに伝える |
+
+ユーザーに「状況は?」と聞かれたら、窓口は `orca orchestration task-list --run <束ね役の Run>` や `run-show` を読んで答える。読むだけなので、束ね役やタスクの邪魔をしない。
+
+## 外向きの操作
+
+| 操作 | タスクの hook |
+|---|---|
+| 自分のリポジトリ(`config.json` の `owner` のもので、フォークでない)の作業ブランチへの push、そのリポジトリへの PR の作成 | 通す(前もって OK) |
+| 既定ブランチへの push、force push、ブランチの削除 | 断る。上げる |
+| フォークから upstream への PR、他人のリポジトリへの push・PR | 断る。上げる |
+| `gh` の読むだけのコマンド(`pr view`・`pr checks`・`issue list` など)と、`gh api` の GET | 通す |
+| それ以外の `gh`(issue・コメント・レビュー・リリースの投稿、`pr close`、`repo delete`、`gh api` の書き込みなど) | 断る。上げる |
+| `bash -c`・`xargs` などに包んだもの、パイプや heredoc でシェルに流したもの、`GH_REPO=` などで出し先を変えた `git`・`gh` | 断る。上げる(中身を確かめられないため) |
+| マージ | いつも断る。マージ予約からの自動マージに任せる |
+
+hook は Bash のコマンドを `;`・`&&`・`|`・改行で区切り、各区切りの先頭の語で見る。引用符の中の文字列には反応しない。前の区切りの `cd` は追う。`timeout`・`nice`・`env`(`-S` の中身も)などの前置き、`if`・`then`・`{` などの予約語、`2>&1` などのリダイレクトは外して見る。控えとの照合も、この判定で止まる区切りの範囲で比べる。コマンド置換(`` ` ``・`$(…)`)の中も同じように見る。役はセッションの始まりに決めて控えるので、途中で `cd` しても、圧縮や再開のあとも外れない。hook が落ちたときは、外向きの操作を通さない側に倒す。ただし時間切れ(60 秒)のときは Claude Code がそのまま通すので、抜け道を全部ふさぐものではなく、事故を防ぐ柵として使う。
+
+### 承認の控え
+
+上げた操作にユーザーの OK が下りたら、束ね役が控えを書いてから、タスクに `reply` で返す。
+
+- 置き場所:`<状態ディレクトリ>/approvals/<id>.json`
+- 中身:`{"id": "<id>", "worktree": "<タスクの worktree の絶対パス>", "dispatch": "<タスクの dispatch id>", "command": "<タスクが添えたコマンド>", "approvedBy": "user", "at": "<日時>"}`
+- タスクの hook は、そのタスクの worktree あての控えで、外向きの操作の部分が同じコマンドだけを1回通し、使った控えを消す。`2>&1` の付け足しや `cd … &&` の前置きは比べない。本文や出し先が違えば別のコマンドと見る。
+- 控えで通すときも、hook は許可(allow)を返さない。コマンドのほかの部分は、ふだんの許可の仕組みにそのまま任せる。
+
+状態ディレクトリは `$ORCA_DESK_STATE`、無ければ `$XDG_STATE_HOME/orca-desk`(既定は `~/.local/state/orca-desk`)。
+
+## はじめの用意(1回だけ)
+
+1. 束ね役のフォルダを作り、Orca にフォルダのプロジェクトとして足す:`mkdir -p ~/orca-desk` と `orca repo add --path ~/orca-desk --kind folder`
+2. 状態ディレクトリに2つのファイルを置く:
+   - `config.json`:`{"owner": "<GitHub のオーナー>", "taskRoots": ["~/orca/workspaces"]}`。`taskRoots` は Orca が worktree を切る場所(Orca の設定の workspaces のディレクトリ)
+   - `roles.json`:`{"~": "concierge", "~/orca-desk": "coordinator"}`。パスはぴったり同じときだけ当たる(下のフォルダには広がらない)
+3. Codex をタスクの下のワーカーにするなら、このプラグインの `codex/orca.rules` を `~/.codex/rules/orca.rules` に置く。置かないと、Codex のワーカーが報告を送る `orca orchestration` のコマンドで、sandbox の許可待ちになって止まる。設定を緩める操作なので、ユーザーが自分で置く。
+
+## 窓口:束ね役を立てる
+
+束ね役がまだいなければ立てる。いれば、新しいタスクは `orca orchestration send --to dispatch:<束ね役の dispatch>` で渡す。
+
+```text
+orca orchestration run-create --environment local --objective "orca-desk"
+orca orchestration worker-start --environment local --worktree path:<束ね役のフォルダの絶対パス> --agent claude --keep-open --task-title "束ね役" --spec-file <spec>
+```
+
+spec には、最初のタスクたち(リポジトリ、やること、完了の条件)と、「`orca-desk` スキルを読んでから始める」を書く。立てたら、窓口はターンを終える。
+
+## 束ね役:タスクを立てる
+
+1. 最初に自分の Run を作る:`orca orchestration run-create --environment local --objective "<まとめの目的>"`
+2. タスクごとに、新しい worktree にワーカーを立てる:
+
+   ```text
+   orca orchestration worker-start --environment local --worktree new-top-level --repo id:<repoId> --name <repo>-<話題> --agent claude --keep-open --spec-file <spec>
+   ```
+
+   `<repoId>` は `orca repo list --json` で引く。リポジトリが Orca に無ければ、足してよいか窓口に上げる。
+3. spec は1つで完結させる:対象、やること、編集してよい範囲、完了の証拠、成果物(PR の URL など)。PR にするなら「smart-pr の手順で」と書く。
+4. 同じファイルを触るタスクを同時に走らせない。
+
+## タスク:下にワーカーを立てる
+
+Codex のレビュー(codex-review)などを下に立てるときは、先に自分の Run を作る。作らないと、下のワーカーが束ね役の Run に入ってしまう。下のワーカーの spec には「外向きの操作はしない。結果はタスクに返す」と書く。下のワーカーには orca-desk の hook が掛からないことがある(Codex など)。
+
+## 片付け
+
+- タスクの PR がマージされたら、束ね役は、そのタスクのワーカーと worktree を片付けてよいか、次のまとめの報告で窓口に聞く。OK が出たら片付ける。
+- 片付けの前に、worktree に未コミットや未 push の変更が無いことを確かめる。あれば片付けずに上げる。

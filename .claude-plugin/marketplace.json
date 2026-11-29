@@ -19,6 +19,11 @@
       "name": "codex-image",
       "source": "./plugins/codex-image",
       "description": "Claude にできないラスター画像の生成を Codex(Orca の worker)に任せ、Claude が画像を見て要件どおりか確かめる。直しは2回まで。Claude Code 専用"
+    },
+    {
+      "name": "orca-desk",
+      "source": "./plugins/orca-desk",
+      "description": "Orca の上で、窓口・束ね役・タスクの3つの役に分けて並行作業を進める。役は作業場所から hook が決め、外向きの操作は承認の範囲で hook が止める。Claude Code 専用"
     }
   ]
 }

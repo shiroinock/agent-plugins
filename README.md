@@ -7,6 +7,7 @@ Claude Code と Codex で使えるプラグインのマーケットプレイス�
 | [smart-pr](plugins/smart-pr) | PR を出す前の下ごしらえ(規約の確認、重複チェック、セルフレビュー、チェック、before/after、テンプレどおりの本文)を一続きでやるスキル |
 | [codex-review](plugins/codex-review) | PR を出す前に Codex に1回だけレビューさせ、指摘を Claude が採用・却下・保留で判定するスキル(Claude Code 専用) |
 | [codex-image](plugins/codex-image) | Claude にできないラスター画像の生成を Codex に任せ、Claude が要件どおりか確かめるスキル(Claude Code 専用) |
+| [orca-desk](plugins/orca-desk) | Orca の上で、ユーザーと話すセッションを1つ(窓口)に保ったまま、タスクごとの worktree とセッションで並行作業を進める。役のプロンプト・hook・手順のスキル(Claude Code 専用)。はじめの用意は[スキル](plugins/orca-desk/skills/orca-desk/SKILL.md)の「はじめの用意」 |
 
 codex-review と codex-image は、Claude Code から [Orca](https://github.com/stablyai/orca) の worker として Codex を動かす。Codex 側から使うものではないので、Codex のマーケットプレイスには載せていない。使うには Orca と Codex CLI が要る。
 
@@ -19,6 +20,7 @@ claude plugin marketplace add shiroinock/agent-plugins
 claude plugin install smart-pr@shiroinock
 claude plugin install codex-review@shiroinock
 claude plugin install codex-image@shiroinock
+claude plugin install orca-desk@shiroinock
 ```
 
 Claude Code のセッションの中からなら:
@@ -28,6 +30,7 @@ Claude Code のセッションの中からなら:
 /plugin install smart-pr@shiroinock
 /plugin install codex-review@shiroinock
 /plugin install codex-image@shiroinock
+/plugin install orca-desk@shiroinock
 ```
 
 Codex(Codex に対応したプラグインだけ。今は smart-pr):
@@ -45,6 +48,7 @@ claude plugin marketplace update shiroinock
 claude plugin update smart-pr@shiroinock
 claude plugin update codex-review@shiroinock
 claude plugin update codex-image@shiroinock
+claude plugin update orca-desk@shiroinock
 
 # Codex
 codex plugin marketplace upgrade shiroinock
