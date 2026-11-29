@@ -1142,7 +1142,7 @@ def risky_env(command, cwd=None):
 
 
 def shell_expands(command):
-    """単引用符の外に、シェルが展開する `$名前`・`${`・`$(`・`` ` `` があるか(heredoc の本文も、引用符をおおまかに見る)。"""
+    """単引用符の外に、シェルが展開する `$名前`・`${`・`$(`・`` ` ``・`$'…'`(ANSI-C の引用)・`$"…"` があるか(heredoc の本文も、引用符をおおまかに見る)。"""
     quote = ""
     for i, ch in enumerate(command):
         if quote == "'":
@@ -1155,7 +1155,7 @@ def shell_expands(command):
             quote = "'"
         elif ch == '"':
             quote = "" if quote == '"' else '"'
-        elif ch == "`" or (ch == "$" and re.match(r"[A-Za-z_{(@*0-9#?!-]", command[i + 1:i + 2])):
+        elif ch == "`" or (ch == "$" and re.match(r"[A-Za-z_{(@*0-9#?!'\"-]", command[i + 1:i + 2])):
             return True
     return False
 

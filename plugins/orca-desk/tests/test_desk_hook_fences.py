@@ -127,6 +127,8 @@ REFUSE = [
     ("gh api -X POST https://ghe.example.com/api/graphql -f query=x", "書き込み先"),
     ('gh api graphql -f query="mutation { $Q"', "シェルが展開"),
     ('gh api graphql -f query="mutation { $(cat q) }"', "graphql"),
+    ("gh api graphql -f query=$'mutation { \\x6dergePullRequest(input: {}) { clientMutationId } }'", "シェルが展開"),
+    ('gh api graphql -f query=$"mutation { x }"', "シェルが展開"),
     ("gh api graphql -f query='mutation { updatePullRequest(input: {labelIds: [\"x\"]}) { clientMutationId } }'",
      "graphql"),
     ('gh api -X PUT "repos/$R/pulls/3/merge"', "書き込み先"),
