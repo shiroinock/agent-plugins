@@ -1,0 +1,120 @@
+"""desk-hook.py の、包み(nix run・nix shell・nix develop・nix-shell・npx など)越しの git・gh の判定の試験。
+
+repo のルートで `python3 -m unittest discover -s plugins/orca-desk/tests -v`。
+包みは前置きとして外し、中で流れるコマンドを、じかに流したときと同じ判定にかける。中身を確かめられない
+包み(ref から実行ファイルが決まらない、`--` が無いなど)で git・gh が出てくれば上げる。文字列で渡す形
+(nix-shell --run、npx -c など)は、bash -c と同じ扱い(gh・git push があれば上げる)。
+"""
+import unittest
+
+from test_desk_hook_pr_edit import HookCase
+
+# 通すもの:読むだけの gh、前もって OK の push・pr create・pr edit、git・gh でないもの。
+PASS = [
+    "nix run nixpkgs#gh -- pr view 3",
+    "nix run github:NixOS/nixpkgs/nixpkgs-unstable#gh -- issue list",
+    "nix run nixpkgs#gitAndTools.gh pr checks 3",
+    "nix --extra-experimental-features 'nix-command flakes' run nixpkgs#gh -- pr view 3",
+    "nix run nixpkgs#gh -- pr create --title x --body y",
+    "nix run nixpkgs#gh -- pr edit 3 --title x",
+    "nix run nixpkgs#git -- push origin feature",
+    "nix run nixpkgs#gitFull -- log --oneline",
+    "nix run nixpkgs#hello",
+    "nix run . -- build",
+    "nix build nixpkgs#gh",
+    "nix shell nixpkgs#gh -c gh pr view 3",
+    "nix shell nixpkgs#gh nixpkgs#jq --command gh pr list",
+    "nix shell nixpkgs#git -c git push origin feature",
+    "nix develop -c gh pr create --title x --body y",
+    "nix develop .#ci --command make test",
+    "nix-shell -p gh --run 'make test'",
+    "npx gh pr view 3",
+    "npx -p @scope/pkg gh pr view 3",
+    "npm exec -- gh pr list",
+    "pnpm dlx gh pr view 3",
+    "pnpm exec git push origin feature",
+    "yarn dlx gh pr view 3",
+    "bunx gh pr view 3",
+    "bun x gh pr view 3",
+    "uvx gh@1.0 pr view 3",
+    "uv run --with requests gh pr view 3",
+    "pipx run --spec foo gh pr view 3",
+    "op run --env-file=app.env.tpl -- gh pr view 3",
+    "op run --env-file app.env.tpl -- git push origin feature",
+    "mise x gh@2 -- gh pr view 3",
+    "direnv exec . gh pr view 3",
+    "npx prettier --check .",
+]
+
+# 断って上げるもの、または断るもの(マージ)。2つ目は理由の文に入るはずの言葉。
+REFUSE = [
+    # 外向きの gh・git を、包み越しに流す
+    ("nix run github:NixOS/nixpkgs/nixpkgs-unstable#gh -- issue create --title x --body y", "gh issue"),
+    ("nix run nixpkgs#gh -- pr comment 3 --body x", "gh pr"),
+    ("nix run nixpkgs#gh -- pr edit 3 --add-label マージ予約", "--add-label"),
+    ("nix run nixpkgs#gh -- pr create -R other/theirs --title x --body y", "自分のリポジトリ"),
+    ("nix run nixpkgs#gh -- pr merge 3", "マージしない"),
+    ("nix run nixpkgs#gh -- api -X POST repos/me/mine/issues", "gh api"),
+    ("nix run nixpkgs#git -- push --force origin feature", "force"),
+    ("nix run nixpkgs#git -- push origin main", "既定ブランチ"),
+    ("nix run nixpkgs#gitMinimal -- push origin main", "既定ブランチ"),
+    ("nix --extra-experimental-features 'nix-command flakes' run nixpkgs#gh -- issue create", "gh issue"),
+    ("nix shell nixpkgs#gh -c gh issue create --title x", "gh issue"),
+    ("nix shell nixpkgs#git --command git push --force origin main", "force"),
+    ("nix develop -c gh pr merge 3", "マージしない"),
+    ("nix develop .#ci --command gh release create v1", "gh release"),
+    ("npx gh issue create", "gh issue"),
+    ("npm exec -- gh issue create", "gh issue"),
+    ("pnpm dlx gh issue create", "gh issue"),
+    ("pnpm exec git push --force", "force"),
+    ("yarn dlx gh issue create", "gh issue"),
+    ("bunx gh issue create", "gh issue"),
+    ("bun x gh issue create", "gh issue"),
+    ("uvx --from foo gh issue create", "gh issue"),
+    ("uv run gh issue create", "gh issue"),
+    ("pipx run --spec foo gh issue create", "gh issue"),
+    ("op run --env-file=app.env.tpl -- gh issue create", "gh issue"),
+    ("mise x gh@2 -- gh issue create", "gh issue"),
+    ("direnv exec . gh issue create", "gh issue"),
+    ("timeout 60 nix run nixpkgs#gh -- issue create", "gh issue"),
+    ("cd /tmp && nix run nixpkgs#gh -- issue create", "gh issue"),
+    ("echo $(nix run nixpkgs#gh -- issue create)", "gh issue"),
+    # 文字列で渡す形は、bash -c と同じく上げる
+    ("nix-shell -p gh --run 'gh issue create'", "シェル"),
+    ("nix-shell -p gh --command 'gh pr view 3'", "シェル"),
+    ("nix develop --command bash -c 'gh issue create'", "シェル"),
+    ("nix run nixpkgs#bash -- -c 'gh issue create'", "シェル"),
+    ("npx -c 'gh issue create'", "シェル"),
+    ("pnpm dlx -c 'gh issue create'", "シェル"),
+    ("mise x -c 'gh issue create'", "シェル"),
+    # 中身を確かめられない包みで、git・gh が出てくる
+    ("nix run github:cli/cli -- issue create", "包み"),
+    ("nix run --expr 'import <nixpkgs> {}' gh -- issue create", "包み"),
+    ("nix run nixpkgs#$PKG -- issue create --repo x/gh", "包み"),
+    ("mise x gh@2 gh issue create", "包み"),
+    # 標準入力のコマンドを流す(--command の無い nix shell・nix develop・nix-shell)
+    ("echo 'gh issue create' | nix shell nixpkgs#gh", "標準入力"),
+    ("echo 'git push origin main' | nix develop", "標準入力"),
+    # 包みと出し先を変える環境変数
+    ("GH_REPO=other/theirs nix run nixpkgs#gh -- pr view 3", "GH_REPO"),
+    ("nix develop -u GH_REPO -c gh pr view 3", "GH_REPO"),
+    ("export GH_REPO=x; npx gh pr view 3", "GH_REPO"),
+]
+
+
+class LauncherTest(HookCase):
+    def test_pass(self):
+        for command in PASS:
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(command, "mine"))
+
+    def test_refuse(self):
+        for command, word in REFUSE:
+            with self.subTest(command=command):
+                why = self.hook(command, "mine")
+                self.assertIsNotNone(why)
+                self.assertIn(word, why)
+
+
+if __name__ == "__main__":
+    unittest.main()

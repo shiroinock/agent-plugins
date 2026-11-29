@@ -97,10 +97,11 @@ def run(args, cwd, timeout=10):
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def segments(command):
+def segments(command, names=None):
     """コマンドを ; && | 改行 などで区切り、各区切りの語の列を返す。読めなければ None。
 
     # はコメントとして扱わない(コメントの中に隠した操作も見るため、断る側に倒す)。
+    names に集合を渡すと、区切りの前置き(`VAR=`・env の引数)で触る環境変数の名前を足す。
     """
     command = command.replace("\\\n", " ")  # 行末の \ で継いだ行は1行として見る
     try:
@@ -124,7 +125,7 @@ def segments(command):
             skip = True
             continue
         if tok and set(tok) <= set(";&|()\n"):
-            words = strip_wrappers(seg)
+            words = strip_wrappers(seg, names)
             if words:
                 out.append(words)
             seg = []
@@ -143,29 +144,179 @@ WRAPPERS = {
     "caffeinate": ({"-t", "-w"}, 0),
     "command": (set(), 0), "builtin": (set(), 0), "time": (set(), 0), "nohup": (set(), 0),
 }
+# 中のコマンドを流す包み(nix run・npx など)。(頭の語, 値を取るオプション, 文字列をシェルに流すオプション,
+# 最初の位置引数の読み方)。読み方は cmd(そのままコマンド)、pkg(パッケージの指定から実行ファイルの名前を取る。
+# pkgs のオプションで別にパッケージを渡したときは cmd)、dir(1つ飛ばして cmd)、dashdash(`--` のあとが
+# コマンド。無ければ中身を確かめられない)。文字列のオプションの値に None を置いたものは、値を取らない旗で、
+# 残りの位置引数を1つの文字列としてシェルに流す(pnpm の -c)。
+PKG_VALUES = {"-p", "--package", "--registry", "--cache", "--userconfig", "-w", "--workspace"}
+UV_VALUES = {"--from", "--with", "--with-editable", "--with-requirements", "-w", "-p", "--python", "--project",
+             "--directory", "--env-file", "--index", "--index-url", "--extra-index-url", "--default-index",
+             "--package", "--group", "--extra", "--config-file", "--cache-dir"}
+LAUNCHERS = {
+    ("npx",): (PKG_VALUES, {"-c": 1, "--call": 1}, "pkg", {"-p", "--package"}),
+    ("npm", "exec"): (PKG_VALUES, {"-c": 1, "--call": 1}, "pkg", {"-p", "--package"}),
+    ("npm", "x"): (PKG_VALUES, {"-c": 1, "--call": 1}, "pkg", {"-p", "--package"}),
+    ("pnpm", "dlx"): ({"--package", "--reporter"}, {"-c": None, "--shell-mode": None}, "pkg", {"--package"}),
+    ("pnpm", "exec"): ({"--reporter", "--filter", "-F"}, {"-c": None, "--shell-mode": None}, "cmd", set()),
+    ("yarn", "dlx"): ({"-p", "--package"}, {}, "pkg", {"-p", "--package"}),
+    ("yarn", "exec"): (set(), {}, "cmd", set()),
+    ("bunx",): ({"-p", "--package"}, {}, "pkg", {"-p", "--package"}),
+    ("bun", "x"): ({"-p", "--package"}, {}, "pkg", {"-p", "--package"}),
+    ("uvx",): (UV_VALUES, {}, "pkg", {"--from"}),
+    ("uv", "tool", "run"): (UV_VALUES, {}, "pkg", {"--from"}),
+    ("uv", "run"): (UV_VALUES, {}, "cmd", set()),
+    ("pipx", "run"): ({"--spec", "--python", "--pip-args", "--index-url"}, {}, "pkg", {"--spec"}),
+    ("op", "run"): ({"--env-file", "--environment"}, {}, "dashdash", set()),
+    ("mise", "exec"): ({"-j", "--jobs", "-C", "--cd"}, {"-c": 1, "--command": 1}, "dashdash", set()),
+    ("mise", "x"): ({"-j", "--jobs", "-C", "--cd"}, {"-c": 1, "--command": 1}, "dashdash", set()),
+    ("direnv", "exec"): (set(), {}, "dir", set()),
+}
+# nix のオプションのうち値を取るもの(値の数)。
+NIX_VALUES = {"--option": 2, "--arg": 2, "--argstr": 2, "--override-input": 2, "--override-flake": 2,
+              "--set-env-var": 2, "-I": 1, "--include": 1, "--inputs-from": 1, "--expr": 1, "-f": 1, "--file": 1,
+              "--profile": 1, "--reference-lock-file": 1, "--output-lock-file": 1, "--log-format": 1,
+              "-j": 1, "--max-jobs": 1, "--cores": 1, "--store": 1, "--eval-store": 1, "-k": 1, "--keep": 1,
+              "-u": 1, "--unset": 1, "--extra-experimental-features": 1, "--experimental-features": 1,
+              "--chdir": 1, "--phase": 1, "--build-dir": 1, "--redirect": 2, "-A": 1, "--attr": 1}
+# nix run の ref の末尾(パッケージの名前)のうち、git と同じものとして見るもの。
+GIT_PACKAGES = {"git", "gitFull", "gitMinimal", "gitSVN", "gh", "github-cli"}
+# git・gh を指しているかもしれない語(nix の ref の中の gh・git、gh の flake の cli/cli)。
+MENTIONS_GIT_GH = re.compile(r"(?<![A-Za-z0-9])(?:gh|git)(?![A-Za-z0-9])|cli/cli")
+
+
+def wrapped(words):
+    """中身を確かめられない包み。git・gh が出てくれば上げる印(__wrapped__)を、出てこなければ包みのまま返す。"""
+    if any(MENTIONS_GIT_GH.search(w) for w in words[1:]):
+        return ["__wrapped__"] + words
+    return words
+
+
+def unwrap_nix(words, names):
+    """nix run・nix shell・nix develop・nix-shell の中のコマンドを返す。nix のほかのサブコマンドなら None。"""
+    head = os.path.basename(words[0])
+    i, sub = 1, None
+    if head == "nix":
+        while i < len(words) and words[i].startswith("-"):
+            i += 1 + NIX_VALUES.get(words[i], 0)
+        if i >= len(words) or words[i] not in ("run", "shell", "develop"):
+            return None
+        sub, i = words[i], i + 1
+    pos, expr = [], False
+    while i < len(words):
+        w = words[i]
+        if (sub in ("shell", "develop") and w in ("-c", "--command")) or (sub is None and w in ("--run", "--command")):
+            rest = words[i + 1:]
+            if sub is None:  # nix-shell --run '…' は文字列をシェルに流す
+                return ["bash", "-c", rest[0] if rest else ""]
+            return rest or ["bash"]
+        if w.startswith("-"):
+            n = 0 if "=" in w else NIX_VALUES.get(w, 0)
+            if w in ("-u", "--unset", "-k", "--keep") and i + 1 < len(words):
+                names.add(words[i + 1])
+            if w == "--set-env-var" and i + 1 < len(words):
+                names.add(words[i + 1])
+            expr = expr or w in ("--expr", "-f", "--file")
+            i += 1 + n
+            continue
+        pos.append(w)
+        i += 1
+        if sub == "run":
+            break  # ref のあとは、流すコマンドの引数
+    if sub != "run":
+        return ["bash"]  # --command が無ければ、標準入力のコマンドを流すシェルと見る
+    rest = words[i:]
+    if rest[:1] == ["--"]:
+        rest = rest[1:]
+    ref = pos[0] if pos else ""
+    flake, sep, attr = ref.partition("#")
+    name = attr.rsplit(".", 1)[-1] if sep and attr and not expr else ""
+    if not name or "$" in ref:
+        return wrapped(words)  # ref から実行ファイルを決められない
+    if name in GIT_PACKAGES:
+        name = "gh" if name in ("gh", "github-cli") else "git"
+    return [name] + rest
+
+
+def package_bin(spec):
+    """npx などのパッケージの指定(@scope/name@1.2、name==1.0 など)から、実行ファイルの名前を取る。"""
+    spec = re.split(r"[=<>~!]=?|\[", spec, maxsplit=1)[0]
+    if spec.startswith("@"):
+        spec = spec.split("/", 1)[-1]
+    return spec.split("@", 1)[0].rsplit("/", 1)[-1]
+
+
+def unwrap_launcher(words, names):
+    """包みの中のコマンドを返す。包みでなければ None。"""
+    if os.path.basename(words[0]) in ("nix", "nix-shell"):
+        return unwrap_nix(words, names)
+    for key, (values, shell, mode, pkgs) in LAUNCHERS.items():
+        if [os.path.basename(words[0])] + words[1:len(key)] != list(key):
+            continue
+        i, given_pkg, shell_flag = len(key), False, False
+        while i < len(words) and words[i].startswith("-") and words[i] != "--":
+            w = words[i]
+            opt = w.split("=", 1)[0]
+            if opt in shell and shell[opt] is not None:
+                value = w.split("=", 1)[1] if "=" in w else (words[i + 1] if i + 1 < len(words) else "")
+                return ["bash", "-c", value]
+            shell_flag = shell_flag or (opt in shell)
+            given_pkg = given_pkg or opt in pkgs
+            i += 2 if (opt in values and "=" not in w) else 1
+        rest = words[i:]
+        if mode == "dashdash":
+            return rest[rest.index("--") + 1:] or wrapped(words) if "--" in rest else wrapped(words)
+        if rest[:1] == ["--"]:
+            rest = rest[1:]
+        if shell_flag:
+            return ["bash", "-c", " ".join(rest)]
+        if not rest:
+            return wrapped(words)
+        if mode == "dir":
+            rest = rest[1:]
+            return rest or wrapped(words)
+        if mode == "pkg" and not given_pkg:
+            rest = [package_bin(rest[0])] + rest[1:]
+        return rest
+    return None
+
+
 # 区切りの頭に来るシェルの予約語。外して、そのあとのコマンドを見る。
 RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case", "esac",
             "{", "}", "!", "select", "function"}
-# 出し先や作業場所を変える環境変数。コマンドに名前があれば(前置き・export・set -a のどれでも)、その git・gh は上げる。
+# 出し先や作業場所を変える環境変数。コマンドの語で名前を触り(前置きの `VAR=`・env の引数・export などの組み込み・
+# for の変数)、かつ git・gh を流すなら上げる。引用符の中・heredoc の本文・ほかのコマンドの引数に名前が出るだけなら見ない。
 RISKY_ENV = ("GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_WORK_TREE")
-RISKY_ENV_RE = re.compile(r"\b(" + "|".join(RISKY_ENV) + r")\b")
+# 引数の名前の変数を触る組み込み(export -n・unset・read・printf -v なども、効き方は見分けずに上げる)。
+SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "unset", "read", "printf", "mapfile", "readarray",
+             "getopts", "let"}
 # コマンドの語としての git・gh(x.git や github のような語の一部には当てない)。
 GIT_GH_RE = re.compile(r"(?:^|[\s;&|(`/'\"])(?:gh|git)(?=$|[\s;&|)`'\"])")
 
 
-def strip_wrappers(words):
+def strip_wrappers(words, names=None):
+    """前置き・予約語・env などを外す。names に集合を渡すと、外した `VAR=` と env -u の名前、for の変数を足す。"""
+    names = set() if names is None else names
     words = list(words)
     changed = True
     while words and changed:
         changed = False
-        m = re.fullmatch(r"(\w+)=.*", words[0])
+        m = re.fullmatch(r"(\w+)\+?=.*", words[0], re.S)
         if m:
+            names.add(m.group(1))
             words = words[1:]
             changed = True
             continue
         if words[0] in RESERVED:
+            if words[0] in ("for", "select") and len(words) > 1:
+                names.add(words[1])
             words = words[1:]
             changed = True
+            continue
+        inner = unwrap_launcher(words, names)
+        if inner is not None and inner != words:
+            words = inner
+            changed = words[0] != "__wrapped__"
             continue
         head = os.path.basename(words[0])
         if head in WRAPPERS:
@@ -180,6 +331,8 @@ def strip_wrappers(words):
                     except ValueError:
                         return ["__unreadable__"]
                     continue
+                if head == "env" and (opt in ("-u", "--unset") or opt.startswith(("-u", "--unset="))):
+                    names.add(opt.split("=", 1)[1] if "=" in opt else (opt[2:] if len(opt) > 2 else (words[0] if words else "")))
                 if opt in takes and words:
                     words.pop(0)
             for _ in range(npos):
@@ -422,6 +575,8 @@ def classify(words, cwd):
     head = os.path.basename(words[0])
     if head == "__unreadable__":
         return "ask-up", "コマンドを読めなかった"
+    if head == "__wrapped__":
+        return "ask-up", "nix・npx などの包み越しの git・gh は、流すコマンドを確かめられない"
     if head in SHELLS and re.search(r"\bgit\b[^\n]*\bpush\b|\bgh\b", " ".join(words[1:])):
         return "ask-up", "シェルや xargs などに包まれた git push・gh は中身を確かめられない"
     if head == "git":
@@ -556,9 +711,44 @@ def stdin_shell(command):
                for w in segments(strip_heredocs(command)[0]) or []) and bool(GIT_GH_RE.search(command))
 
 
+def env_words(command):
+    """コマンドの語から、(触る環境変数の名前の集合, git・gh を流すか) を返す。読めなければ None。
+
+    名前は、区切りの前置き(`VAR=`・env の引数)、for の変数、export などの組み込みの引数から取る。
+    git・gh は、区切りの頭の語か、シェルや xargs などに渡した引数の中から探す。コマンド置換の中と、
+    シェルに読ませる heredoc の本文も同じように見る。ほかの heredoc の本文と、引用符の中の文字は見ない。
+    """
+    command, bodies = strip_heredocs(command)
+    names = set()
+    segs = segments(command, names)
+    subs = substitutions(command)
+    if segs is None or subs is None:
+        return None
+    runs = False
+    for words in segs:
+        head = os.path.basename(words[0])
+        if head in SETS_VARS:
+            names.update(m.group(1) for m in (re.match(r"(\w+)(?:\+?=|$)", a) for a in words[1:]) if m)
+        if head in ("git", "gh") or (head in SHELLS and (
+                any(os.path.basename(a) in ("git", "gh") for a in words[1:])
+                or GIT_GH_RE.search(" ".join(words[1:])))):
+            runs = True
+    for body in bodies + subs:
+        inner = env_words(body)
+        if inner is None:
+            return None
+        names |= inner[0]
+        runs = runs or inner[1]
+    return names, runs
+
+
 def risky_env(command):
-    """出し先を変える環境変数の名前が、git・gh と一緒にある(export・set -a などで効かせていても見分けない)。"""
-    return bool(RISKY_ENV_RE.search(command)) and bool(GIT_GH_RE.search(command))
+    """出し先を変える環境変数の名前をコマンドの語で触り、git・gh も流す(export・set -a などで効かせていても見分けない)。
+
+    読めないコマンドは judged が先に断るので、ここでは当てない。
+    """
+    got = env_words(command)
+    return bool(got) and bool(got[0] & set(RISKY_ENV)) and got[1]
 
 
 # コマンド全体を見る判定。区切りごとの判定では見えないもの。(控えで比べるときの印, 当たるか, 理由)
