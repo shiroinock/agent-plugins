@@ -291,6 +291,55 @@ def check_pr_create(words, cwd):
     return True, ""
 
 
+# gh pr edit で前もって OK にする引数(タイトルと本文の書き換え)。どれも値を1つ取る。
+PR_EDIT_OK = {"-t": "--title", "-b": "--body", "-F": "--body-file"}
+
+
+def check_pr_edit(words, cwd):
+    """gh pr edit が前もって OK の範囲(自分のリポジトリの PR のタイトルと本文だけ)か。(True/False, 理由)"""
+    repos, picks = [], []
+    args = list(words[1:])
+    for sub in ("pr", "edit"):  # サブコマンドの2語を外す(-R などの大域オプションは前にあってもよい)
+        i = next(i for i, a in enumerate(args) if a == sub and not (i and args[i - 1] in ("-R", "--repo")))
+        del args[i]
+    i, flags = 0, True
+    while i < len(args):
+        a = args[i]
+        if flags and a == "--":
+            flags = False
+        elif flags and a in ("-R", "--repo"):
+            if i + 1 < len(args):
+                repos.append(tuple(args[i + 1].split("/")[-2:]))
+            i += 1
+        elif flags and a.startswith("--repo="):
+            repos.append(tuple(a.split("=", 1)[1].split("/")[-2:]))
+        elif flags and a.startswith("-R") and not a.startswith("--"):
+            repos.append(tuple(a[2:].lstrip("=").split("/")[-2:]))
+        elif flags and (a in PR_EDIT_OK or a in PR_EDIT_OK.values()):
+            i += 1  # 値を読み飛ばす
+        elif flags and (a.split("=", 1)[0] in PR_EDIT_OK.values() and "=" in a
+                        or a[:2] in PR_EDIT_OK and len(a) > 2):
+            pass  # --title=… や -t… の形
+        elif flags and a.startswith("-") and a != "-":
+            return False, f"gh pr edit の {a.split('=', 1)[0]} は前もって OK の範囲の外(タイトルと本文の書き換えだけが範囲)"
+        else:
+            picks.append(a)
+        i += 1
+    if len(picks) > 1:
+        return False, "gh pr edit の PR の指定が2つ以上あり、どの PR か確かめられない"
+    for pick in picks:
+        if "://" in pick:  # URL で指定した PR は、その URL のリポジトリで確かめる(ブランチ名には : が入らない)
+            m = re.fullmatch(r"https?://github\.com/([^/]+)/([^/]+)/pull/\d+/?(?:[#?].*)?", pick)
+            if not m:
+                return False, f"gh pr edit の PR の指定 {pick} からリポジトリを確かめられない"
+            repos.append((m.group(1), m.group(2)))
+    if not repos:
+        repos.append(repo_of_url(run(["git", "remote", "get-url", "origin"], cwd)))
+    if not all(own_repo(r) for r in repos):
+        return False, "書き換える PR が自分のリポジトリ(フォーク以外)のものではない(または確かめられなかった)"
+    return True, ""
+
+
 def writes_via_api(words):
     """gh api が GET 以外で叩くか(-X/--method、または -f/-F/--field/--raw-field/--input があると POST になる)。"""
     for i, w in enumerate(words):
@@ -302,7 +351,8 @@ def writes_via_api(words):
                w.startswith(("--field=", "--raw-field=", "--input=")) for w in words)
 
 
-# 読むだけの gh のサブコマンド。これと pr create(出し先を確かめる)と api の GET のほかは、すべて上げる。
+# 読むだけの gh のサブコマンド。これと pr create(出し先を確かめる)、pr edit(タイトルと本文だけ。PR のリポジトリを確かめる)、
+# api の GET のほかは、すべて上げる。
 GH_READ = {
     ("pr", "view"), ("pr", "list"), ("pr", "checks"), ("pr", "diff"), ("pr", "status"),
     ("issue", "view"), ("issue", "list"), ("issue", "status"),
@@ -357,6 +407,10 @@ def classify(words, cwd):
             return "never", "エージェントはマージしない。マージ予約からの自動マージに任せる"
         if sub == ("pr", "create"):
             ok, why = check_pr_create(words, cwd)
+            if not ok:
+                return "ask-up", why
+        elif sub == ("pr", "edit"):
+            ok, why = check_pr_edit(words, cwd)
             if not ok:
                 return "ask-up", why
         elif sub[:1] == ("api",):
