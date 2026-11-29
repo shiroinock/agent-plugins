@@ -41,7 +41,8 @@ const STATUS: Record<Status, { label: string; tone: 'accent' | 'neutral' | 'succ
 const tickets = atom<Summary[] | null>(null)
 const selected = atom('selected', '', { persist: 'plugin' })
 const current = atom<Ticket | null>(null)
-const draft = atom('draft', '')
+/** 書きかけは、どのチケットのものかと組で持つ。開いているチケットのものだけを読む。 */
+const draft = atom<{ id: string; text: string }>('draft', { id: '', text: '' })
 const busy = atom(false)
 const error = atom<string | null>(null)
 
@@ -65,23 +66,33 @@ async function loadList(): Promise<void> {
 }
 
 async function open(id: string): Promise<void> {
-  // 書きかけは開いているチケットのもの。ほかのチケットに替えたら捨てる(別の届け先へ送らないため)。
-  if (id !== read(selected)) set(draft, '')
   set(selected, id)
   set(error, null)
-  set(current, id ? await plugin.request('inbox.get', { id }) : null)
+  const t = id ? await plugin.request('inbox.get', { id }) : null
+  showIfSelected(t, id)
+}
+
+/** 返ってきたチケットは、いま選んでいるものと同じときだけ出す(前後して返っても、出すものと選んだものがずれない)。 */
+function showIfSelected(t: Ticket | null, id: string): void {
+  if (read(selected) === id) set(current, t)
+}
+
+function draftFor(id: string): string {
+  const d = read(draft)
+  return d.id === id ? d.text : ''
 }
 
 async function answer(choice?: string): Promise<void> {
   const t = read(current)
   if (!t) return
-  const text = read(draft).trim()
+  const text = draftFor(t.id).trim()
   if (!choice && !text) return
   set(busy, true)
   set(error, null)
   try {
-    set(current, await plugin.request('inbox.answer', { id: t.id, choice, text: text || undefined }, { timeoutMs: 60000 }))
-    set(draft, '')
+    const after = await plugin.request('inbox.answer', { id: t.id, choice, text: text || undefined }, { timeoutMs: 60000 })
+    if (read(draft).id === t.id) set(draft, { id: '', text: '' })
+    showIfSelected(after, t.id)
     await loadList()
   } catch (e) {
     set(error, String((e as Error).message ?? e))
@@ -180,9 +191,9 @@ function Detail({ t }: { t: Ticket }) {
       ) : null}
       {active ? (
         <Stack gap="xs">
-          <Textarea label="コメント・追加の頼みごと" value={read(draft)} rows={3} disabled={read(busy)} onChange={(v) => set(draft, v)} />
+          <Textarea label="コメント・追加の頼みごと" value={draftFor(t.id)} rows={3} disabled={read(busy)} onChange={(v) => set(draft, { id: t.id, text: v })} />
           <Row justify="end">
-            <Button variant="outline" icon="next" disabled={read(busy) || !read(draft).trim()} onPress={() => answer()}>
+            <Button variant="outline" icon="next" disabled={read(busy) || !draftFor(t.id).trim()} onPress={() => answer()}>
               送る
             </Button>
           </Row>

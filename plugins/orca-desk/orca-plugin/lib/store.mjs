@@ -13,6 +13,9 @@ export const STATUSES = ['user', 'agent', 'done'] // あなた待ち・エージ
 const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const ID_RE = /^t-[0-9]{8}-[0-9a-f]{6}$/
+/** 届け先の形。作るとき(addTicket)と届けるとき(ワーカー)の両方で確かめる。 */
+export const TO_RE = /^(dispatch:ctx_[A-Za-z0-9_]+|orca_session_id:[0-9a-f-]+)$/
+export const MSG_RE = /^[A-Za-z0-9_-]+$/
 
 /** orca-desk の状態ディレクトリ。hook と同じ決め方。 */
 export function stateDir(env = process.env) {
@@ -96,6 +99,12 @@ function copyImage(dir, src) {
   return `files/${name}`
 }
 
+/** 届け先の形を確かめる。deliverTo はあとから変えられないので、作るときに断る。 */
+export function checkDeliverTo(d) {
+  const ok = d?.kind === 'reply' ? MSG_RE.test(d.id ?? '') : d?.kind === 'send' && TO_RE.test(d.to ?? '')
+  if (!ok) throw new Error(`届け先の形が違う(dispatch:ctx_…・orca_session_id:…・message id): ${JSON.stringify(d)}`)
+}
+
 function checkOne(value, allowed, what) {
   if (!allowed.includes(value)) throw new Error(`${what} は ${allowed.join('・')} のどれか: ${value}`)
 }
@@ -108,7 +117,7 @@ export function addTicket(input, root = inboxDir()) {
   checkOne(input.kind, KINDS, '種類')
   checkOne(input.urgency ?? 'today', URGENCIES, '急ぎ')
   if (!input.title) throw new Error('title が要る')
-  if (!input.deliverTo) throw new Error('deliverTo(答えの届け先)が要る')
+  checkDeliverTo(input.deliverTo)
   for (const l of input.links ?? []) if (!/^(https?:|mailto:)/.test(l.url)) throw new Error(`リンクは http(s): か mailto: だけ: ${l.url}`)
   // 確かめてから作る(画像で断られて ticket.json の無いフォルダが残らないように)。
   for (const p of input.images ?? []) checkImage(p)
@@ -165,6 +174,10 @@ export function appendEntry(id, entry, root = inboxDir()) {
     const t = readTicketFile(dir)
     if (t.status === 'done' && !entry.reopen) throw new Error(`チケットは済み: ${id}`)
     if (entry.choice && !t.choices.some((c) => c.id === entry.choice)) throw new Error(`選択肢に無い: ${entry.choice}`)
+    // 確かめてから写す(断られたときに、どこからも指されない画像を files/ に残さない)。
+    const status = entry.status ?? (entry.by === 'user' ? 'agent' : 'user')
+    checkOne(status, STATUSES, '状態')
+    for (const p of entry.images ?? []) checkImage(p)
     const at = now()
     const e = {
       seq: t.thread.length + 1,
@@ -176,15 +189,17 @@ export function appendEntry(id, entry, root = inboxDir()) {
       ...(entry.by === 'user' ? { delivery: { state: 'pending' } } : {})
     }
     t.thread.push(e)
-    t.status = entry.status ?? (entry.by === 'user' ? 'agent' : 'user')
-    checkOne(t.status, STATUSES, '状態')
+    t.status = status
     t.updatedAt = at
     writeJsonAtomic(join(dir, 'ticket.json'), t)
     return { ticket: t, entry: e }
   })
 }
 
-/** ユーザーの書き込みを、届け先に渡せたか(渡せなかったか)を控える。 */
+/**
+ * ユーザーの書き込みを、届け先に渡せたか(渡せなかったか)を控える。
+ * 届かなかったら、エージェント待ちを「あなた待ち」に戻す(受け取った人がいないので、返事は来ない)。
+ */
 export function markDelivery(id, seq, delivery, root = inboxDir()) {
   const dir = ticketDir(root, id)
   return withLock(dir, () => {
@@ -192,6 +207,7 @@ export function markDelivery(id, seq, delivery, root = inboxDir()) {
     const e = t.thread.find((x) => x.seq === seq)
     if (!e) throw new Error(`やり取りの ${seq} が無い: ${id}`)
     e.delivery = { ...delivery, at: now() }
+    if (delivery.state === 'failed' && t.status === 'agent') t.status = 'user'
     t.updatedAt = e.delivery.at
     writeJsonAtomic(join(dir, 'ticket.json'), t)
     return t

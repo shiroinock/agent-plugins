@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -56,4 +56,31 @@ test('画像で断られたら、チケットのフォルダを残さない', ()
   writeFileSync(txt, 'x')
   assert.throws(() => addTicket({ kind: 'read', title: 'Q', images: [txt], deliverTo: { kind: 'reply', id: 'm' } }, r), /画像/)
   assert.deepEqual(readdirSync(r).filter((x) => x.startsWith('t-')), [])
+})
+
+test('届かなかったら、あなた待ちに戻す', () => {
+  const r = root()
+  const t = addTicket({ kind: 'read', title: 'Q', deliverTo: { kind: 'reply', id: 'm' } }, r)
+  const { entry } = appendEntry(t.id, { by: 'user', text: 'x' }, r)
+  assert.equal(readTicket(t.id, r).status, 'agent')
+  assert.equal(markDelivery(t.id, entry.seq, { state: 'failed', error: 'e' }, r).status, 'user')
+})
+
+test('形の違う届け先は、作るときに断る', () => {
+  const r = root()
+  assert.throws(() => addTicket({ kind: 'read', title: 'Q', deliverTo: { kind: 'send', to: '3f2a-1' } }, r), /届け先/)
+  assert.throws(() => addTicket({ kind: 'read', title: 'Q', deliverTo: { kind: 'reply', id: 'a b' } }, r), /届け先/)
+  addTicket({ kind: 'read', title: 'Q', deliverTo: { kind: 'send', to: 'orca_session_id:3f2a-1' } }, r)
+})
+
+test('書き足しで断られたら、画像を写さない', () => {
+  const r = root()
+  const t = addTicket({ kind: 'read', title: 'Q', deliverTo: { kind: 'reply', id: 'm' } }, r)
+  const png = join(r, 'a.png')
+  writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  const txt = join(r, 'b.txt')
+  writeFileSync(txt, 'x')
+  assert.throws(() => appendEntry(t.id, { by: '窓口', images: [png, txt] }, r), /画像/)
+  assert.throws(() => appendEntry(t.id, { by: '窓口', images: [png], status: 'bogus' }, r), /状態/)
+  assert.equal(existsSync(join(r, t.id, 'files')), false)
 })

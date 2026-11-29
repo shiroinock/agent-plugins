@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, watch, writeFileSync, ty
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { appendEntry, imageDataUrl, imagePath, inboxDir, listTickets, markDelivery, readTicket } from '../lib/store.mjs'
+import { appendEntry, imageDataUrl, imagePath, inboxDir, listTickets, markDelivery, MSG_RE, readTicket, TO_RE } from '../lib/store.mjs'
 import type { Entry, Ticket } from './protocol'
 
 /** パネルの1回の描画は 512 KiB まで。大きい画像は出さずに名前だけにする。 */
@@ -45,8 +45,6 @@ function deliveryBody(t: Ticket, e: Entry): string {
     .join('\n')
 }
 
-const TO_RE = /^(dispatch:ctx_[A-Za-z0-9_]+|orca_session_id:[0-9a-f-]+)$/
-const MSG_RE = /^[A-Za-z0-9_-]+$/
 
 /** シェルの単一引用符で包む。 */
 function shq(s: string): string {
@@ -173,7 +171,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   }
 
   mkdirSync(dir, { recursive: true })
-  if (existsSync(dir)) watcher = watch(dir, { recursive: true }, schedule)
+  watcher = watch(dir, { recursive: true }, schedule)
   schedule()
 
   orca.panels.handle('inbox.list', async () => ({

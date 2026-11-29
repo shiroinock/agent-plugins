@@ -9,3 +9,5 @@ export function closeTicket(id: string, by: string, text?: string, root?: string
 export function imageDataUrl(id: string, file: string, root?: string): string
 export function addTicket(input: Record<string, unknown>, root?: string): unknown
 export function imagePath(id: string, file: string, root?: string): string
+export const TO_RE: RegExp
+export const MSG_RE: RegExp

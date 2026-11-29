@@ -70,7 +70,7 @@
 
 ユーザーの書き込みには `delivery` が付く。`pending`(届け中)・`sent`(届けた。`messageId` 付き)・`failed`(届かなかった。`error` 付き)。
 
-状態は書き込みで動く。ユーザーが書けば `agent`、ほかの誰かが書けば `user`、閉じれば `done`。CLI の `--status` で上書きもできる。
+状態は書き込みで動く。ユーザーが書けば `agent`、ほかの誰かが書けば `user`、閉じれば `done`。CLI の `--status` で上書きもできる。ユーザーの書き込みが届かなかった(`failed`)ときは、受け取った人がいないので `user` に戻す(あなた待ちの数と知らせに戻る)。
 
 済んだ(`done`)チケットは消さない。パネルでは畳んで一覧の下に置き、開けば糸をそのまま読める。
 
@@ -129,7 +129,7 @@ or run the command inside a live Orca terminal with ORCA_TERMINAL_HANDLE set.
    - シェルに入るのは、正規表現で形を確かめた届け先・チケットの id・パスだけ。どれも単一引用符で包む。
    - チケットのタイトルや本文、ユーザーのコメントは、ファイルで渡す。
    - `reply` のときは `orca orchestration reply --id <msg> --body-file …`。
-4. `.code` を 30 秒まで待ち、`.out` の JSON から `messageId` を取って `delivery: sent` にする。0 でなければ `failed` と出力を控える。
+4. `.code` を 30 秒まで待ち、`.out` の JSON から `messageId` を取って `delivery: sent` にする。0 でなければ `failed` と出力を控え、状態を `user` に戻す。
 5. 開いた端末は閉じる(`terminal.close`。プラグインが開いた端末なので閉じられる)。
 
 端末は、専用のフォルダ `~/orca-desk-inbox` に開く。役の付かないフォルダにするのは `merged-cards` と同じ理由で、`~/orca-desk` で開くと束ね役の役が付き、ホームのフォルダは信頼の確認で止まる。場所は `<状態ディレクトリ>/inbox/config.json` の `deliveryWorkspace`(パス)で変えられる。spike は、`config.json` が無ければ、いま開いているワークスペースに開く。
@@ -155,7 +155,7 @@ orca-desk の「窓口が束ね役との間に立つ」決まりを守るため�
 ### 送り先を間違えない
 
 - `deliverTo` は、チケットを作るときに、出どころの id(`desk.json` の窓口、問いの message id)から決める。パネルからは変えられない。
-- ワーカーは、届け先の形を正規表現で確かめる(`dispatch:ctx_…`・`orca_session_id:<16進とハイフン>`・message id)。形が違えば送らずに `failed` にする。
+- 届け先の形は、チケットを作るとき(`addTicket`)と届けるとき(ワーカー)の両方で、正規表現で確かめる(`dispatch:ctx_…`・`orca_session_id:<16進とハイフン>`・message id)。作るときに形が違えば断る。届けるときに違えば送らずに `failed` にする。
 - パネルには、出どころと届け先を出す。
 - 届けた本文の件名と頭に、チケットの id を入れる。受け取った側は、どのチケットへの答えかを取り違えない。
 - 届けた `messageId` を、チケットのやり取りに控える。
@@ -213,7 +213,7 @@ orca-desk の「窓口が束ね役との間に立つ」決まりを守るため�
 | パネル:一覧(急ぎの順)、詳細、糸、選択肢のボタン、コメントの欄、リンク | パネルの中の画像(`Image` が使える版で)、済みのものを畳む・探す |
 | ワーカー:`terminal.create` で `orchestration send`・`reply` を流し、届いたかを控える | 届かなかったものを送り直すボタン、窓口のセッションを `desk.json` から引く |
 | 下の帯の数、デスクトップの通知 | 承認のチケット |
-| 試験:store の3件(`orca plugin test`)、パネルの描画2場面(`orca plugin check`) | ワーカーの試験(`mountWorker`)、CLI の試験 |
+| 試験:store(`orca plugin test`)、パネルの描画(`orca plugin check`) | ワーカーの試験(`mountWorker`)、CLI の試験 |
 
 ### 試しの結果
 
