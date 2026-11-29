@@ -5,7 +5,7 @@
 //               [--link URL[ ラベル]]... [--choice id=ラベル]...
 //               [--open-file /abs/path[#L10[-L20]]]... [--open-image /abs/a.png]... [--open-workspace /abs/dir]...
 //               [--pr owner/repo#12]...
-//               --deliver-to dispatch:<id>|reply:<msg_id>|session:<orca_session_id:…> --by <名前>(例:窓口)
+//               --deliver-to dispatch:ctx_<id>|reply:<msg_id>|session:<orca_session_id:…> --by <名前>(例:窓口)
 //               [--run <run>] [--dispatch <id>] [--task <id>] [--message <id>]
 //   inbox say   <id> --by <名前> --text "…" [--image a.png]... [--status user|agent|done]
 //   inbox close <id> --by <名前> [--text "…"]
@@ -32,7 +32,7 @@ function writer(by) {
 
 function deliverTo(s) {
   const m = /^(dispatch|reply|session):(.+)$/.exec(s ?? '')
-  if (!m) throw new Error('--deliver-to は dispatch:<id>・reply:<message id>・session:<orca_session_id:…> のどれか')
+  if (!m) throw new Error('--deliver-to は dispatch:ctx_<id>・reply:<message id>・session:<orca_session_id:…> のどれか')
   if (m[1] === 'reply') return { kind: 'reply', id: m[2] }
   return { kind: 'send', to: m[1] === 'dispatch' ? `dispatch:${m[2]}` : m[2] }
 }

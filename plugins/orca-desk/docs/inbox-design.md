@@ -83,7 +83,7 @@
 
 ```sh
 inbox add   --kind decide --urgency now --title "…" [--body-file f.md] [--image a.png]... \
-            [--link "URL ラベル"]... [--choice id=ラベル]... --deliver-to dispatch:<id>|reply:<msg>|session:<orca_session_id:…> \
+            [--link "URL ラベル"]... [--choice id=ラベル]... --deliver-to dispatch:ctx_<id>|reply:<msg>|session:<orca_session_id:…> \
             [--open-file /abs/path[#L10[-L20]]]... [--open-image /abs/a.png]... [--open-workspace /abs/dir]... [--pr owner/repo#12]... \
             [--run <run>] [--dispatch <id>] [--task <id>] [--message <id>] --by 窓口
 inbox say   <id> --by <名前> --text "…" [--image a.png]... [--status user|agent|done]
