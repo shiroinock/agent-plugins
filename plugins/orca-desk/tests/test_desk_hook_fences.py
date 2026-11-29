@@ -78,6 +78,10 @@ PASS = [
     "gh pr create --title x --body \"$(cat <<'EOF'\nThis doesn't break\nEOF\n)\"",
     "gh pr edit 3 --title \"$T\"",
     "nix run nixpkgs#gh -- pr view \"$N\"",
+    # #45 のレビュー(b1bd2a5):ふだんの形は通す
+    "gh pr edit 3 --title \"-$T\"",
+    "gh pr create --title x \\\n  --body \"$B\"",
+    "gh api --hostname github.com -X POST repos/me/mine/pulls -f head=x -f base=main",
 ]
 
 # 止めるもの。2つ目は理由の文に入るはずの言葉。
@@ -229,6 +233,18 @@ REFUSE = [
     ('L=--add-label=マージ予約; gh pr edit 3 --title=x "$L"', "展開"),
     ('D=--delete-branch; gh pr close 3 --comment=x "$D"', "展開"),
     ('R=--repo=other/theirs; gh pr create --title=x "$R"', "展開"),
+    # #45 のレビュー(b1bd2a5):安全なオプションを値にした形、`-` で始まる展開、行の継ぎ、--hostname
+    ('L=--add-label=マージ予約; gh pr edit 3 --body --title "$L"', "展開"),
+    ('D=--delete-branch; gh pr close 3 --comment --body "$D"', "展開"),
+    ('R=--repo=other/theirs; gh pr create --title --body "$R"', "展開"),
+    ('X=d; gh pr close 3 "-$X"', "展開"),
+    ('gh pr close 3 "--$X"', "展開"),
+    ('gh pr edit 3 "--add-$L"', "展開"),
+    ('gh pr create -t x -b y "-$R"', "展開"),
+    ('gh pr close 3 \\\n"$D"', "展開"),
+    ('gh pr edit 3 --title x \\\n"$L"', "展開"),
+    ("gh api --hostname ghe.example.com -X POST repos/me/mine/pulls -f head=x -f base=main", "hostname"),
+    ("gh api --hostname=ghe.example.com -X PATCH repos/me/mine/issues/3 -f body=x", "hostname"),
     # 中身を確かめられない包み
     ("bash -c 'gh repo list'", "シェル"),
     ("echo 3 | xargs gh pr view", "シェル"),

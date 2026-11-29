@@ -933,6 +933,9 @@ def check_api(words, cwd):
         return "ok", ""
     if method == "GET":
         return "ok", ""
+    hosts = [v for n, v in api_options(words) if n == "--hostname"]
+    if any((v or "").lower() != "github.com" for v in hosts):
+        return "ask-up", "gh api の --hostname がほかのホストを指すので、書き込み先のリポジトリを確かめられない"
     if "$" in endpoint or "`" in endpoint or other_host or re.search(r"%|\.\.|\\|\s|[*?\[]", endpoint):
         return "ask-up", "gh api の書き込み先を確かめられない(変数・ほかのホスト・エンコードや .. を含む先)"
     # repositories/<id>/… は repos/<o>/<r>/… と同じ先(owner/repo は ID からは確かめられない)。パスの語は大文字・小文字をそろえる
@@ -1402,6 +1405,9 @@ def raw_segments(command):
             i += 1
             continue
         if c == "\\":
+            if command[i + 1:i + 2] == "\n":  # 行の継ぎ(bash と segments は消す)。引用符の外でも二重引用符の中でも
+                i += 2
+                continue
             cur.append(command[i + 1:i + 2])
             started = True
             i += 2
@@ -1547,13 +1553,20 @@ def expands_risky(command, cwd=None):
             return True
         sub = tuple(rest[p][0] for p in pos)
         last = pos[-1] if pos else -1
-        for j, w in enumerate(rest):
-            if j <= last or not w[2] or not w[3]:
+        if sub in GH_READ_SUBS:
+            continue
+        # オプションと値を前から組にして読む。安全なオプション(`=` の無い `--title` など)の次の語は、`-` で
+        # 始まっても pflag が値として読むので飛ばす(`--body --title "$L"` の "$L" は新しい語)。`--title=x "$L"`
+        # の "$L" も新しい語。展開を持つ語は、展開から始まるか `-` で始まる(`"-$X"`・`"--add-$L"`)なら当てる
+        j = last + 1
+        while j < len(rest):
+            w = rest[j]
+            if w[0] in SAFE_VALUE_OPTS and not w[2]:
+                j += 2
                 continue
-            prev = rest[j - 1][0] if j else ""
-            if prev in SAFE_VALUE_OPTS or sub in GH_READ_SUBS:  # `--title=x "$L"` の "$L" は値でなく新しい語
-                continue
-            return True
+            if w[2] and (w[3] or w[0].startswith("-")):
+                return True
+            j += 1
     return False
 
 
