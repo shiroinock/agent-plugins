@@ -12,13 +12,15 @@ permissions: {}
 
 jobs:
   review:
-    uses: shiroinock/workflows/.github/workflows/claude-review.yml@main # zizmor: ignore[unpinned-uses] the owner's own shared jobs, followed at main on purpose
+    uses: shiroinock/workflows/.github/workflows/claude-review.yml@trial/rs-review-before # zizmor: ignore[unpinned-uses] the owner's own shared jobs, followed at main on purpose
     permissions:
       contents: write
       pull-requests: write
       issues: write # the verdict job collects minor findings in an issue
       actions: write
       id-token: write
+    with:
+      collect_nits: false
     # with:
     #   review_focus: |
     #     - このリポジトリで特に見てほしい観点
