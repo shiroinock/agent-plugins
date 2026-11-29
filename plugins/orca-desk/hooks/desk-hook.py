@@ -7,6 +7,8 @@
   3. 状態ディレクトリの roles.json({"<パス>": "<役>"})で、cwd とぴったり同じパス(束ね役の作業場所。
      前方一致にしないのは、その下のリポジトリまで同じ役にしないため。窓口はここでは決めない)
   4. config.json の taskRoots のどれかの下なら task
+タスクのセッションで gh pr create が通ったら、出力の PR の URL から番号を取り、その worktree のカードを
+in-review にして PR を付ける(orca は ORCA_CLI_COMMAND・ORCA_CLI_BIN_DIR・PATH の順で探す。失敗しても黙って終える)。
 状態ディレクトリは $ORCA_DESK_STATE、無ければ $XDG_STATE_HOME/orca-desk(既定は ~/.local/state/orca-desk)。
 """
 import fcntl
@@ -15,6 +17,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -653,6 +656,53 @@ def remember_session(sid, value):
         pass
 
 
+def orca_bin():
+    """orca の実行ファイル。Orca が渡す環境変数を先に見て、無ければ PATH から探す。見つからなければ None。"""
+    cmd = os.environ.get("ORCA_CLI_COMMAND", "")
+    if cmd and os.path.isfile(cmd) and os.access(cmd, os.X_OK):
+        return cmd
+    bindir = os.environ.get("ORCA_CLI_BIN_DIR", "")
+    if bindir and os.access(os.path.join(bindir, "orca"), os.X_OK):
+        return os.path.join(bindir, "orca")
+    return shutil.which("orca")
+
+
+PR_URL = re.compile(r"https://github\.com/[^/\s]+/[^/\s]+/pull/(\d+)")
+
+
+def created_pr(command, response):
+    """コマンドに gh pr create があり、その出力に PR の URL があれば、PR の番号を返す。"""
+    if not any(os.path.basename(w[0]) == "gh" and gh_sub(w) == ("pr", "create")
+               for w in segments(strip_heredocs(command)[0]) or []):
+        return None
+    if isinstance(response, dict):
+        out = "\n".join(str(response.get(k) or "") for k in ("stdout", "output"))
+    else:
+        out = str(response or "")
+    nums = PR_URL.findall(out)
+    return nums[-1] if nums else None
+
+
+def mark_in_review(ev):
+    """タスクのセッションで gh pr create が通ったら、その worktree のカードを in-review にして PR を付ける。
+
+    ボードの更新は添えもの。失敗しても黙って終え、コマンドの結果や判定には影響させない。
+    """
+    try:
+        inp = ev.get("tool_input") or {}
+        pr = created_pr(inp.get("command", ""), ev.get("tool_response"))
+        orca = pr and orca_bin()
+        if not orca:
+            return
+        where = session_cwd(ev) or ev.get("cwd") or os.getcwd()
+        worktree = run(["git", "rev-parse", "--show-toplevel"], where) or where
+        ok = run([orca, "worktree", "set", "--worktree", f"path:{worktree}",
+                  "--workspace-status", "in-review", "--pr", pr, "--json"], worktree) is not None
+        log("task", f"board in-review pr={pr} ok={ok}")
+    except Exception:
+        pass
+
+
 def handle(ev):
     name = ev.get("hook_event_name")
     cwd = ev.get("cwd") or os.getcwd()
@@ -674,6 +724,10 @@ def handle(ev):
                                              "additionalContext": "このセッションを窓口にした。\n\n" + f.read()}})
     role = session_role(ev)
     if not role:
+        return
+
+    if name == "PostToolUse" and role == "task" and ev.get("tool_name") == "Bash":
+        mark_in_review(ev)
         return
 
     if name == "SessionStart":
