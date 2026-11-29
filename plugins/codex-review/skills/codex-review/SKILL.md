@@ -34,6 +34,7 @@ Codex は細かい指摘を出し続けがちで、Claude はそれを全部受�
     --task-title "Codex レビュー: <ブランチ名>" --spec-file <埋めた依頼文のパス>
   ```
 - 起動したら**ターンを終える**。結果は Orca が `worker_done` で知らせてくる。
+- Codex のサンドボックスは、既定では Orca への接続を止める。完了報告(`orca orchestration send`)は、`~/.codex/rules/` の `prefix_rule` でサンドボックスの外で確認なしに流せるように許しておく必要があり、この規則は Codex がコマンドをシェルで包む(`/bin/zsh -lc "..."`)と当たらない。依頼文の最後の段落(シェルで包まずに直接実行する)は消さない。それでも Orca のチャットに Allow が出たら、ユーザーに押してもらうよう伝える。
 
 ### 4. 指摘を判定して直す
 Codex の結果が届いたら、まず `git status --porcelain --untracked-files=all` が空のままか、`git rev-parse HEAD` が手順 1 で控えたものと同じかを確かめる。違っていたら(Codex がファイルを変えた、または commit した)、そこで止めてユーザーに伝え、どうするか聞く。その変更を自分の修正と一緒に commit しない。

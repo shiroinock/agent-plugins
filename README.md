@@ -8,7 +8,7 @@ Claude Code と Codex で使えるプラグインのマーケットプレイス�
 |---|---|
 | [smart-pr](plugins/smart-pr) | PR を出す前の下ごしらえ(規約の確認、重複チェック、セルフレビュー、チェック、before/after、テンプレどおりの本文)を一続きでやるスキル |
 | [codex-review](plugins/codex-review) | PR を出す前に Codex に1回だけレビューさせ、指摘を Claude が採用・却下・保留で判定するスキル(Claude Code 専用) |
-| [codex-image](plugins/codex-image) | Claude にできないラスター画像の生成を Codex に任せ、Claude が要件どおりか確かめるスキル(Claude Code 専用) |
+| [codex-image](plugins/codex-image) | Claude にできないラスター画像の生成を Codex に任せるスキル。コンセプト12案のシートから選び、選んだ案だけを本生成する(Claude Code 専用) |
 | [orca-desk](plugins/orca-desk) | Orca の上で、ユーザーと話すセッションを1つ(窓口)に保ったまま、タスクごとの worktree とセッションで並行作業を進める。役のプロンプト・hook・手順のスキル(Claude Code 専用)。はじめの用意は[スキル](plugins/orca-desk/skills/orca-desk/SKILL.md)の「はじめの用意」 |
 
 codex-review と codex-image は、Claude Code から [Orca](https://github.com/stablyai/orca) の worker として Codex を動かす。Codex 側から使うものではないので、Codex のマーケットプレイスには載せていない。使うには Orca と Codex CLI が要る。

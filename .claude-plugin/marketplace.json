@@ -18,7 +18,7 @@
     {
       "name": "codex-image",
       "source": "./plugins/codex-image",
-      "description": "Claude にできないラスター画像の生成を Codex(Orca の worker)に任せ、Claude が画像を見て要件どおりか確かめる。直しは2回まで。Claude Code 専用"
+      "description": "Claude にできないラスター画像の生成を Codex(Orca の worker)に任せる。まずコンセプト12案を1枚のシートで作ってユーザーに選んでもらい、選んだ案だけを本生成する。Claude が画像を見て要件どおりか確かめ、Orca のチャットなら並べて見せる。Claude Code 専用"
     },
     {
       "name": "orca-desk",
