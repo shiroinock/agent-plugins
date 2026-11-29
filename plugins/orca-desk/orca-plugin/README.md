@@ -14,6 +14,9 @@ orca plugin validate .
 orca plugin test .
 orca plugin check .
 orca plugin dev load .     # 承認を求められる。中身(trusted-worker、terminal:send、workspace:write など)を見てから --approve
+orca plugin install .      # 正式に入れる。キーは local.desk-inbox
 ```
+
+id は `desk-inbox`。`orca-` で始まる id は Orca の公式のカタログからしか入れられない(`plugin_blocked`)ため、使わない。
 
 チケットは `$ORCA_DESK_STATE`(無ければ `$XDG_STATE_HOME/orca-desk`、既定は `~/.local/state/orca-desk`)の下の `inbox/` に置く。
