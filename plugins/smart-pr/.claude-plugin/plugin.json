@@ -1,6 +1,6 @@
 {
   "name": "smart-pr",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "PR を出す前の下ごしらえを一続きでやる",
   "author": {
     "name": "shiroinock"
