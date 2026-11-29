@@ -1,6 +1,6 @@
 ---
 name: orca-desk
-description: Orca の上で、ユーザーと話すセッションを1つ(窓口)に保ったまま、タスクごとの worktree とセッションで並行作業を進める決まりと手順。窓口・束ね役・タスクの3つの役があり、役は作業場所から hook が決める。窓口が束ね役を立てる、束ね役がタスクを立てて報告をまとめる、外向きの操作の承認を上げ下げする、タスクを片付ける、ときに使う。ユーザーが「タスクにして」「並行で進めて」「束ね役に渡して」「orca-desk」と頼んだとき、または役のプロンプトに orca-desk と書かれているときに使う。
+description: Orca の上で、ユーザーと話すセッションを1つ(窓口)に保ったまま、タスクごとの worktree とセッションで並行作業を進める決まりと手順。窓口・束ね役・タスクの3つの役があり、窓口は指名で、束ね役とタスクは作業場所で hook が決める。窓口が束ね役を立てる、窓口を別のセッションに引き継ぐ、束ね役がタスクを立てて報告をまとめる、外向きの操作の承認を上げ下げする、タスクを片付ける、ときに使う。ユーザーが「タスクにして」「並行で進めて」「束ね役に渡して」「窓口を引き継いで」「orca-desk」と頼んだとき、または役のプロンプトに orca-desk と書かれているときに使う。
 ---
 
 # orca-desk
@@ -13,11 +13,13 @@ description: Orca の上で、ユーザーと話すセッションを1つ(窓口
 
 | 役 | 数 | 作業場所 | やること |
 |---|---|---|---|
-| 窓口 | 1 | `roles.json` で窓口にしたフォルダ(例:`~`) | ユーザーと話す。依頼をタスクに切って束ね役に渡す。リポジトリを編集しない |
+| 窓口 | 1 | どこでもよい(指名したセッション1つ) | ユーザーと話す。依頼をタスクに切って束ね役に渡す。リポジトリを編集しない |
 | 束ね役 | 1 | `roles.json` で束ね役にしたフォルダ(例:`~/orca-desk`) | 窓口のワーカー。自分の Run でタスクを立て、質問に答え、報告をまとめる。リポジトリを編集しない |
 | タスク | タスクごとに1 | `taskRoots` の下の worktree | 1つのタスクの実務を最後まで持つ。必要なら下にワーカーを立てる |
 
-役は hook が作業場所から決め、起動時と圧縮のあとに役のプロンプトを入れる。束ね役には、起こされるたびに「何を上げるか」の注意も入る。
+窓口は、束ね役を立てたセッション(または引き継いだセッション)1つだけ。状態ディレクトリの `desk.json` に、窓口のセッションと、束ね役の dispatch・Run を控える。窓口でないセッションは、同じ場所で開いても役の無いふつうのセッションになる。指名できるのは役の無いセッションだけで、束ね役やタスクのセッションが指名しても断られる。窓口のセッションで `/clear` して session_id が替わっても、窓口のまま(hook が新しい id に付け替える)。そのほかの理由で外れたら、引き継ぎの手順で指名し直す。
+
+束ね役とタスクは、hook が作業場所から決める。hook は起動時と圧縮のあとに役のプロンプトを入れる。窓口と束ね役には、起こされるたびに短い注意も入る。
 
 ## 何を上げるか
 
@@ -28,7 +30,7 @@ description: Orca の上で、ユーザーと話すセッションを1つ(窓口
 | ユーザーの判断が要るもの(前もって OK の範囲の外の外向きの操作、仕様の選択、方針の衝突、止まって進めないタスク) | 束ね役に `ask` | すぐ窓口に `ask` | すぐユーザーに聞いて `reply` |
 | 完了・進捗 | `worker_done` | タスクが終わるたびに、それまでの分をまとめて一通 | 要約してユーザーに伝える |
 
-ユーザーに「状況は?」と聞かれたら、窓口は `orca orchestration task-list --run <束ね役の Run>` や `run-show` を読んで答える。読むだけなので、束ね役やタスクの邪魔をしない。
+ユーザーに「状況は?」と聞かれたら、窓口は `desk.json` の束ね役の dispatch を `orca orchestration worker-show --dispatch <dispatch>` で見るか、束ね役の Run を `task-list --run <Run>` で読んで答える。読むだけなので、束ね役やタスクの邪魔をしない。
 
 ## 外向きの操作
 
@@ -60,19 +62,36 @@ hook は Bash のコマンドを `;`・`&&`・`|`・改行で区切り、各区�
 1. 束ね役のフォルダを作り、Orca にフォルダのプロジェクトとして足す:`mkdir -p ~/orca-desk` と `orca repo add --path ~/orca-desk --kind folder`
 2. 状態ディレクトリに2つのファイルを置く:
    - `config.json`:`{"owner": "<GitHub のオーナー>", "taskRoots": ["~/orca/workspaces"]}`。`taskRoots` は Orca が worktree を切る場所(Orca の設定の workspaces のディレクトリ)
-   - `roles.json`:`{"~": "concierge", "~/orca-desk": "coordinator"}`。パスはぴったり同じときだけ当たる(下のフォルダには広がらない)
+   - `roles.json`:`{"~/orca-desk": "coordinator"}`。パスはぴったり同じときだけ当たる(下のフォルダには広がらない)。窓口はここに書かない(指名で決める)
 3. Codex をタスクの下のワーカーにするなら、このプラグインの `codex/orca.rules` を `~/.codex/rules/orca.rules` に置く。置かないと、Codex のワーカーが報告を送る `orca orchestration` のコマンドで、sandbox の許可待ちになって止まる。設定を緩める操作なので、ユーザーが自分で置く。
 
-## 窓口:束ね役を立てる
+## 窓口:始める
 
-束ね役がまだいなければ立てる。いれば、新しいタスクは `orca orchestration send --to dispatch:<束ね役の dispatch>` で渡す。
+ユーザーに orca-desk を始めるよう頼まれたら、まず `desk.json` を読む。
+
+- **`desk.json` があり、束ね役が生きている**(`orca orchestration worker-show --dispatch <coordinator>` が終わっていない):別のセッションが窓口。勝手に引き継がず、「窓口は別のセッションにある。引き継ぐか」をユーザーに聞く。
+- **無い、または束ね役が終わっている**:新しく始める。
 
 ```text
 orca orchestration run-create --environment local --objective "orca-desk"
 orca orchestration worker-start --environment local --worktree path:<束ね役のフォルダの絶対パス> --agent claude --keep-open --task-title "束ね役" --spec-file <spec>
+: orca-desk claim-concierge --run <run_id> --coordinator <dispatch_id>
 ```
 
-spec には、最初のタスクたち(リポジトリ、やること、完了の条件)と、「`orca-desk` スキルを読んでから始める」を書く。立てたら、窓口はターンを終える。
+最後の行は何もしないコマンド(`:`)で、ほかのコマンドと混ぜずにそれだけで流す。hook がこれを見て、このセッションを窓口として `desk.json` に控える。spec には、最初のタスクたち(リポジトリ、やること、完了の条件)と、「`orca-desk` スキルを読んでから始める」を書く。立てたら、窓口はターンを終える。
+
+束ね役がいれば、新しいタスクは `orca orchestration send --to dispatch:<束ね役の dispatch>` で渡す。
+
+## 窓口:引き継ぐ
+
+窓口のセッションを閉じる・作り直すときは、新しいセッションで引き継ぐ。ユーザーに「窓口を引き継いで」と頼まれたら:
+
+```text
+orca orchestration run-use --id <desk.json の run>
+: orca-desk claim-concierge --run <desk.json の run>
+```
+
+`run-use` で、束ね役の質問と報告の行き先が新しいセッションに移り、前のセッションはその Run から外れる。`claim-concierge` で `desk.json` の窓口が新しいセッションに替わり、前のセッションは次の hook から窓口でなくなる。
 
 ## 束ね役:タスクを立てる
 

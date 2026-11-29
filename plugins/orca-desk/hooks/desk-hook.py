@@ -3,12 +3,14 @@
 
 役の決め方(先に当たったもの):
   1. 環境変数 ORCA_DESK_ROLE
-  2. 状態ディレクトリの roles.json({"<パス>": "<役>"})で、cwd とぴったり同じパス
-     (窓口と束ね役の作業場所。前方一致にしないのは、その下のリポジトリまで同じ役にしないため)
-  3. config.json の taskRoots のどれかの下なら task
+  2. desk.json で窓口に指名されたセッション(`: orca-desk claim-concierge …` を流したセッション)なら concierge
+  3. 状態ディレクトリの roles.json({"<パス>": "<役>"})で、cwd とぴったり同じパス(束ね役の作業場所。
+     前方一致にしないのは、その下のリポジトリまで同じ役にしないため。窓口はここでは決めない)
+  4. config.json の taskRoots のどれかの下なら task
 状態ディレクトリは $ORCA_DESK_STATE、無ければ $XDG_STATE_HOME/orca-desk(既定は ~/.local/state/orca-desk)。
 """
 import fcntl
+import time
 import json
 import os
 import re
@@ -26,6 +28,11 @@ ROUTING = (
     "[orca-desk 束ね役の注意] タスクと規則から答えが決まる質問は自分で reply する。"
     "ユーザーの判断が要るもの(前もって OK の範囲の外の外向きの操作、仕様の選択、方針の衝突、止まったタスク)だけ窓口へ ask で上げる。"
     "完了と進捗はタスクが終わるたびにまとめて一通。細かいやり取りは上げない。"
+)
+
+CONCIERGE_NOTE = (
+    "[orca-desk 窓口の注意] あなたは窓口。リポジトリを編集せず、作業は束ね役に渡す。"
+    "束ね役から上がった判断はユーザーに聞いて返す。束ね役の dispatch と Run は desk.json にある。"
 )
 
 
@@ -47,7 +54,8 @@ def resolve_role(cwd):
         return env
     cwd = os.path.realpath(cwd or os.getcwd())
     for path, role in load_json("roles.json", {}).items():
-        if role in ROLES and cwd == os.path.realpath(os.path.expanduser(path)):
+        # 窓口は作業場所では決めない(指名で決める。claim_concierge を見る)
+        if role in ("coordinator", "task") and cwd == os.path.realpath(os.path.expanduser(path)):
             return role
     for root in CONFIG.get("taskRoots", []):
         r = os.path.realpath(os.path.expanduser(root))
@@ -526,7 +534,41 @@ def in_git_repo(path):
 
 def session_role(ev):
     """役はセッションの始まりに決めて控え、あとは session_id で引く(cd しても役が外れないように)。"""
+    env = os.environ.get("ORCA_DESK_ROLE", "")
+    if env in ROLES:
+        return env  # 起動のときに決めた役は、そのプロセスのあいだずっと保つ
     sid = ev.get("session_id") or ""
+    desk = load_json("desk.json", {})
+    if sid and desk.get("concierge") == sid:
+        return "concierge"  # 窓口は指名されたセッションだけ。毎回 desk.json を見る(引き継ぎで外れるように)
+    role = own_role(ev, sid)
+    pending = desk.get("clearing") or {}
+    if (not role and sid and ev.get("hook_event_name") == "SessionStart" and ev.get("source") == "clear"
+            and pending.get("from") == desk.get("concierge")
+            and pending.get("orcaSession") == os.environ.get("ORCA_AGENT_SESSION_ID", "")
+            and time.time() - pending.get("ts", 0) < CLEAR_WINDOW):
+        # 窓口のセッションが /clear したときだけ(SessionEnd で印を残している)、窓口を新しい id に付け替える
+        update_desk({"concierge": sid, "clearing": None})
+        log("concierge", f"/clear moved the concierge: {pending.get('from')} -> {sid}")
+        return "concierge"
+    return role
+
+
+CLEAR_WINDOW = 120  # SessionEnd(clear)の印を、続く SessionStart(clear)が引き取れる秒数
+
+
+def mark_clearing(ev):
+    """窓口のセッションが /clear で終わるとき、続く新しい session_id が引き取れるよう印を残す。"""
+    sid = ev.get("session_id") or ""
+    if ev.get("reason") != "clear" or not sid or load_json("desk.json", {}).get("concierge") != sid:
+        return
+    update_desk({"clearing": {"from": sid, "orcaSession": os.environ.get("ORCA_AGENT_SESSION_ID", ""),
+                              "ts": time.time()}})
+    log("concierge", f"/clear from {sid}")
+
+
+def own_role(ev, sid):
+    """窓口の指名を除いた、このセッションの役(作業場所から決めて控えたもの)。"""
     rec = load_json("sessions.json", {}).get(sid)
     fresh = ev.get("hook_event_name") == "SessionStart" and ev.get("source") in (None, "startup")
     if fresh or not isinstance(rec, dict):
@@ -534,7 +576,56 @@ def session_role(ev):
         if sid:  # 役の無いセッションも控える(あとで cd しても役が付かないように)
             remember_session(sid, {"role": role, "cwd": ev.get("cwd") or os.getcwd()})
         return role
-    return rec.get("role", "")
+    role = rec.get("role", "")
+    return "" if role == "concierge" else role
+
+
+CLAIM = ("orca-desk", "claim-concierge")
+
+
+def claim_args(command):
+    """コマンド全体が `: orca-desk claim-concierge --run <id> [--coordinator <dispatch>]` だけなら、その引数を返す。
+
+    ほかのコマンドと混ぜたもの、heredoc の本文やコマンド置換の中に書いたものは指名と見なさない。
+    """
+    if "\n" in command.strip() or re.search(r"`|\$\(|<<", command):
+        return None
+    segs = segments(command) or []
+    if len(segs) != 1:
+        return None
+    for words in segs:
+        if words[:1] == [":"] and tuple(words[1:3]) == CLAIM:
+            args, rest = {}, words[3:]
+            for i, w in enumerate(rest):
+                if w in ("--run", "--coordinator") and i + 1 < len(rest):
+                    args[w[2:]] = rest[i + 1]
+            return args
+    return None
+
+
+def update_desk(values):
+    """desk.json に values を書き足す(ロックを取って読み直してから入れ替える)。前の値を返す。"""
+    os.makedirs(STATE, exist_ok=True)
+    with open(os.path.join(STATE, "desk.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        desk = load_json("desk.json", {})
+        before = dict(desk)
+        desk.update(values)
+        desk["at"] = datetime.now().isoformat(timespec="seconds")
+        tmp = os.path.join(STATE, f"desk.json.{os.getpid()}")
+        with open(tmp, "w") as f:
+            json.dump(desk, f, indent=2)
+        os.replace(tmp, os.path.join(STATE, "desk.json"))
+    return before
+
+
+def claim_concierge(ev, args):
+    """このセッションを窓口にする。前の窓口は、次の hook から窓口でなくなる。"""
+    values = {k: v for k, v in args.items() if v}
+    values["concierge"] = ev.get("session_id")
+    values["clearing"] = None
+    before = update_desk(values)
+    log("concierge", f"claim (before={before.get('concierge')}) {args}")
 
 
 def session_cwd(ev):
@@ -563,11 +654,27 @@ def remember_session(sid, value):
 
 
 def handle(ev):
+    name = ev.get("hook_event_name")
+    cwd = ev.get("cwd") or os.getcwd()
+    if name == "SessionEnd":
+        mark_clearing(ev)
+        return
+    if name == "PostToolUse" and ev.get("tool_name") == "Bash":  # 指名は、コマンドが実際に流れたあとで控える
+        args = claim_args((ev.get("tool_input") or {}).get("command", ""))
+        if args is not None:
+            current = session_role(ev)
+            if current in ("coordinator", "task"):
+                log(current, "claim refused")
+                emit({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
+                      f"orca-desk: {current} のセッションは窓口になれない。窓口は、役の無いセッションで指名する"}})
+                return
+            claim_concierge(ev, args)
+            with open(os.path.join(HERE, "..", "roles", "concierge.md")) as f:
+                emit({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                             "additionalContext": "このセッションを窓口にした。\n\n" + f.read()}})
     role = session_role(ev)
     if not role:
         return
-    name = ev.get("hook_event_name")
-    cwd = ev.get("cwd") or os.getcwd()
 
     if name == "SessionStart":
         log(role, f"SessionStart source={ev.get('source')} cwd={cwd}")
@@ -575,10 +682,10 @@ def handle(ev):
             emit({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                          "additionalContext": f.read()}})
 
-    if name == "UserPromptSubmit" and role == "coordinator":
+    if name == "UserPromptSubmit" and role in ("coordinator", "concierge"):
         log(role, "UserPromptSubmit reminder")
         emit({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
-                                     "additionalContext": ROUTING}})
+                                     "additionalContext": ROUTING if role == "coordinator" else CONCIERGE_NOTE}})
 
     if name == "PreToolUse":
         tool = ev.get("tool_name")
