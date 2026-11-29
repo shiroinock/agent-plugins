@@ -1,6 +1,6 @@
 {
   "name": "codex-review",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "PR を出す前に Codex に1回だけレビューさせ、指摘を Claude が採用・却下・保留で判定する",
   "author": {
     "name": "shiroinock"
