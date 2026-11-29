@@ -75,6 +75,11 @@ REFUSE = [
     ("ghtkn -config get exec -- gh pr merge 1", "包み"),
     ("ghtkn -cx.yaml exec -- gh pr merge 1", "包み"),
     ("ghtkn exec -env -- -- gh pr merge 1", "包み"),
+    # #39 のレビュー:GIT_CONFIG で始まる名前で git の設定を足し、push 先をずらす
+    ("ghtkn exec -- env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.pushurl "
+     "GIT_CONFIG_VALUE_0=https://github.com/other/theirs git push origin feature", "GIT_CONFIG"),
+    ("GIT_CONFIG_GLOBAL=/tmp/cfg git push origin feature", "GIT_CONFIG"),
+    ("ghtkn exec -e GIT_CONFIG_PARAMETERS -- git push origin feature", "GIT_CONFIG"),
     # ghtkn get の値を流す形でも、外の gh はふだんどおり
     ("GH_TOKEN=$(ghtkn get) gh pr merge 3", "マージしない"),
     ("GH_TOKEN=$(ghtkn get) gh issue create", "gh issue"),

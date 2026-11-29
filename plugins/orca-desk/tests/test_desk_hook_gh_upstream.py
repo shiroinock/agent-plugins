@@ -76,6 +76,8 @@ class ApprovalTokenTest(HookCase):
              "ghtkn exec -e GH_TOKEN:a/write -- gh issue create --title x"),
             ("ghtkn exec -- gh issue create --title x", "gh issue create --title x"),
             ("gh issue create --title x", "GH_TOKEN=$(ghtkn get a/write) gh issue create --title x"),
+            ("gh issue create --title x", "GH_CONFIG_DIR=/tmp/oauth gh issue create --title x"),
+            ("gh issue create --title x", "env GH_CONFIG_DIR=/tmp/oauth gh issue create --title x"),
         ]
         for approved, command in cases:
             with self.subTest(approved=approved, command=command):
@@ -86,6 +88,7 @@ class ApprovalTokenTest(HookCase):
 
     def test_same(self):
         for command in ("gh-upstream issue create --title x",
+                        "GH_CONFIG_DIR=/tmp/oauth gh issue create --title x",
                         "ghtkn exec -e GH_TOKEN:a/write -- gh issue create --title x"):
             with self.subTest(command=command):
                 self.approve(command)

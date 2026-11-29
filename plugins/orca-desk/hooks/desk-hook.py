@@ -347,7 +347,8 @@ def file_names(mark, cwd, moved):
     except (OSError, UnicodeDecodeError):
         return {UNKNOWN_ENV}
     if kind == SOURCED:
-        return {n for n in RISKY_ENV if re.search(r"\b" + n + r"\b", text)}
+        return {n for n in RISKY_ENV if re.search(r"\b" + n + r"\b", text)} | \
+            set(re.findall(r"\b" + RISKY_ENV_PREFIX + r"\w*", text))
     return {m.group(1) for m in (re.match(r"\s*(?:export\s+)?(\w+)\s*=", line) for line in text.splitlines()) if m}
 
 
@@ -489,7 +490,10 @@ RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", 
             "{", "}", "!", "select", "function"}
 # 出し先や作業場所を変える環境変数。コマンドの語で名前を触り(前置きの `VAR=`・env の引数・export などの組み込み・
 # for の変数)、かつ git・gh を流すなら上げる。引用符の中・heredoc の本文・ほかのコマンドの引数に名前が出るだけなら見ない。
-RISKY_ENV = ("GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_WORK_TREE")
+RISKY_ENV = ("GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE")
+# この形で始まる名前も同じに見る(GIT_CONFIG_PARAMETERS・GIT_CONFIG_COUNT/KEY_<n>/VALUE_<n>・GIT_CONFIG_GLOBAL など、
+# git の設定を足して push 先をずらせるもの)。
+RISKY_ENV_PREFIX = "GIT_CONFIG"
 # 引数の名前の変数を触る組み込み(export -n・unset・read・printf -v なども、効き方は見分けずに上げる)。
 SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "unset", "read", "printf", "mapfile", "readarray",
              "getopts", "let"}
@@ -503,10 +507,6 @@ class Words(list):
     """区切りの語の列。via に、外した前置きのうち使うトークンを変えるもの(ghtkn exec とそのオプション、
     gh-upstream)を控える。控えとの照合で、承認したトークンと違うもので流すのを別と見るため。"""
     via = ()
-
-
-# gh・git が使うトークンを変える環境変数(控えとの照合で、コマンドの語で触るかどうかも比べる)。
-TOKEN_ENV = {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
 
 
 def strip_wrappers(words, names=None):
@@ -1022,13 +1022,13 @@ def risky_env(command, cwd=None):
     names = set()
     for n in got[0]:
         names |= file_names(n, cwd, got[2]) if n.startswith((ENV_FILE, SOURCED)) else {n}
-    return bool(names & (set(RISKY_ENV) | {UNKNOWN_ENV}))
+    return any(n in RISKY_ENV or n == UNKNOWN_ENV or n.startswith(RISKY_ENV_PREFIX) for n in names)
 
 
 # コマンド全体を見る判定。区切りごとの判定では見えないもの。(控えで比べるときの印, 当たるか, 理由)
 WHOLE_CHECKS = (
     ("__stdin_shell__", stdin_shell, "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"),
-    ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh は出し先を確かめられない"),
+    ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)}・{RISKY_ENV_PREFIX}… を触るコマンドの git・gh は出し先を確かめられない"),
 )
 
 
@@ -1055,9 +1055,10 @@ def outward_parts(command, cwd):
         return [["__raw__", command.strip()]]  # 読めないコマンドは、控えと字面で比べる
     out = [w for w, verdict, _ in parts if verdict != "ok"]
     got = env_words(command)
-    tokens = sorted(set(got[0]) & TOKEN_ENV) if got else []
-    if out and tokens:
-        out.append(["__token_env__"] + tokens)  # GH_TOKEN=$(ghtkn get …) などで、承認と違うトークンを使う
+    touched = sorted(n for n in got[0] if not n.startswith((ENV_FILE, SOURCED))) if got else []
+    if out and touched:
+        # GH_TOKEN=$(ghtkn get …)・GH_CONFIG_DIR=… などで、承認と違うトークンやログインを使うのを別と見る
+        out.append(["__env__"] + touched)
     for tag, hit, _ in WHOLE_CHECKS:
         if hit(command, cwd):
             out.append([tag, strip_redirects(command)])  # 中身を確かめられないので字面で比べる
