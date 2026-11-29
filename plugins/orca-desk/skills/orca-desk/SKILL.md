@@ -72,6 +72,8 @@ hook は、タスクのセッションで `gh pr create` が通ると、出力�
 | 操作 | タスクの hook |
 |---|---|
 | 自分のリポジトリ(`config.json` の `owner` のもので、フォークでない)の作業ブランチへの push、そのリポジトリへの PR の作成 | 通す(前もって OK) |
+| 自分のリポジトリの PR のタイトルと本文の書き換え(`gh pr edit` の `--title`・`--body`・`--body-file`、`-t`・`-b`・`-F` だけ。`-R`/`--repo` か PR の URL があればそのリポジトリ、無ければ `origin` で確かめる) | 通す(前もって OK) |
+| `gh pr edit` のそれ以外の引数(`--add-label`・`--remove-label`・`--base`・`--add-reviewer`・`--add-assignee`・`--milestone` など。`マージ予約` のラベルも含む)が1つでも混ざったもの、他人のリポジトリやフォークの PR の書き換え | 断る。上げる |
 | 既定ブランチへの push、force push、ブランチの削除 | 断る。上げる |
 | フォークから upstream への PR、他人のリポジトリへの push・PR | 断る。上げる |
 | `gh` の読むだけのコマンド(`pr view`・`pr checks`・`issue list` など)と、`gh api` の GET | 通す |
