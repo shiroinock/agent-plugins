@@ -50,7 +50,7 @@ const error = atom<string | null>(null)
 function Picture({ id, img, size }: { id: string; img: { file: string; alt: string; src?: string }; size: 'md' | 'full' }) {
   if (INLINE_IMAGES && img.src && ui.has('Image')) return <Image src={img.src} alt={img.alt} size={size} rounded />
   return (
-    <Button variant="outline" size="sm" icon="file" onPress={() => void plugin.request('inbox.openImage', { id, file: img.file })}>
+    <Button variant="outline" size="sm" icon="file" onPress={() => tryOpen(() => plugin.request('inbox.openImage', { id, file: img.file }))}>
       画像を開く: {img.alt}
     </Button>
   )
@@ -113,13 +113,18 @@ export function setup(ctx: PanelContext): void {
   })
 }
 
-async function openAt(id: string, index: number, mode?: 'tab' | 'browser'): Promise<void> {
+/** 開くボタンの失敗も、答えの失敗と同じ欄に出す(黙って何もしないボタンにしない)。 */
+async function tryOpen(fn: () => Promise<unknown>): Promise<void> {
   set(error, null)
   try {
-    await plugin.request('inbox.openTarget', { id, index, mode })
+    await fn()
   } catch (e) {
     set(error, String((e as Error).message ?? e))
   }
+}
+
+function openAt(id: string, index: number, mode?: 'tab' | 'browser'): Promise<void> {
+  return tryOpen(() => plugin.request('inbox.openTarget', { id, index, mode }))
 }
 
 function baseName(path: string): string {
@@ -136,7 +141,7 @@ function targetLabel(g: Target): string {
 /** 開く先のボタン。中身はパネルに出さず、Orca のタブで開いて、そこでコメントしてもらう。 */
 function Targets({ t }: { t: Ticket }) {
   const targets = t.targets ?? []
-  if (!targets.length) return null
+  if (!targets.length && !t.dropped) return null
   return (
     <Stack gap="xs">
       <Text weight="semibold" size="sm">
@@ -158,6 +163,11 @@ function Targets({ t }: { t: Ticket }) {
           </Row>
         )
       )}
+      {t.dropped ? (
+        <Text size="xs" tone="danger">
+          形の違う開く先・リンクを {t.dropped} 件、出さずに落とした
+        </Text>
+      ) : null}
       <Text muted size="xs">
         ファイルの行コメントやブラウザの注釈は、開いた先で付けて「Send notes」で送る。そのワークスペースのエージェントに直接届く。選択肢の答えとコメントの欄は窓口に届く。
       </Text>
@@ -249,7 +259,7 @@ function Detail({ t }: { t: Ticket }) {
           </Row>
         </Stack>
       ) : null}
-      {read(error) ? <Callout tone="danger" title="送れなかった">{read(error)}</Callout> : null}
+      {read(error) ? <Callout tone="danger" title="できなかった">{read(error)}</Callout> : null}
     </Stack>
   )
 }

@@ -99,6 +99,29 @@ function copyImage(dir, src) {
   return `files/${name}`
 }
 
+/** リンクは http(s): と mailto: だけ(shell.openExternal が開くもの)。 */
+export function isSafeLink(l) {
+  return typeof l?.url === 'string' && /^(https?:|mailto:)/.test(l.url)
+}
+
+/**
+ * 読んだチケットの、開く・押すものを確かめ直す。ticket.json は同じユーザーのエージェントが直接書けるので、
+ * 作るとき(addTicket)の確かめだけに頼らない。通らない開く先とリンクは落とす(落とした数は dropped に)。
+ */
+export function sanitizeTicket(t) {
+  let dropped = 0
+  const targets = []
+  for (const g of Array.isArray(t.targets) ? t.targets : []) {
+    try {
+      targets.push(checkTarget(g))
+    } catch {
+      dropped++
+    }
+  }
+  const links = (Array.isArray(t.links) ? t.links : []).filter((l) => isSafeLink(l) || (dropped++, false))
+  return { ...t, targets, links, ...(dropped ? { dropped } : {}) }
+}
+
 export const TARGET_KINDS = ['file', 'image', 'workspace', 'pr']
 const PR_RE = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#([1-9][0-9]*)$/
 
@@ -161,7 +184,7 @@ export function addTicket(input, root = inboxDir()) {
   checkOne(input.urgency ?? 'today', URGENCIES, '急ぎ')
   if (!input.title) throw new Error('title が要る')
   checkDeliverTo(input.deliverTo)
-  for (const l of input.links ?? []) if (!/^(https?:|mailto:)/.test(l.url)) throw new Error(`リンクは http(s): か mailto: だけ: ${l.url}`)
+  for (const l of input.links ?? []) if (!isSafeLink(l)) throw new Error(`リンクは http(s): か mailto: だけ: ${l?.url}`)
   const targets = (input.targets ?? []).map(checkTarget)
   // 確かめてから作る(画像で断られて ticket.json の無いフォルダが残らないように)。
   for (const p of input.images ?? []) checkImage(p)

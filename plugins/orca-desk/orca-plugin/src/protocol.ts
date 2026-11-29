@@ -42,6 +42,8 @@ export type Ticket = {
   links: { url: string; label: string }[]
   /** 0.0.1 のチケットには無い。 */
   targets?: Target[]
+  /** ワーカーが読み直しで落とした、形の違う開く先とリンクの数。 */
+  dropped?: number
   choices: { id: string; label: string }[]
   status: Status
   createdAt: string

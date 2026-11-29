@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { appendEntry, imageDataUrl, imagePath, inboxDir, listTickets, markDelivery, MSG_RE, readTicket, TO_RE } from '../lib/store.mjs'
+import { appendEntry, imageDataUrl, imagePath, inboxDir, listTickets, markDelivery, MSG_RE, readTicket, sanitizeTicket, TO_RE } from '../lib/store.mjs'
 import { INLINE_IMAGES, type Entry, type Target, type Ticket } from './protocol'
 
 /** パネルの1回の描画は 512 KiB まで。大きい画像は出さずに名前だけにする。 */
@@ -165,6 +165,11 @@ async function deliver(orca: OrcaWorkerApi, t: Ticket, e: Entry): Promise<Ticket
   }
 }
 
+/** パネルに渡すチケット。開く先とリンクは確かめ直したものだけにする。 */
+function forPanel(t: Ticket): Ticket {
+  return withImages(sanitizeTicket(t))
+}
+
 function withImages(t: Ticket): Ticket {
   // パネルが画像を描かない間(INLINE_IMAGES が false)は、使わない base64 を送らない。
   if (!INLINE_IMAGES) return t
@@ -223,7 +228,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     tickets: (listTickets() as Ticket[]).map(({ id, kind, urgency, title, status, updatedAt }) => ({ id, kind, urgency, title, status, updatedAt }))
   }))
 
-  orca.panels.handle('inbox.get', async ({ id }) => withImages(readTicket(id) as Ticket))
+  orca.panels.handle('inbox.get', async ({ id }) => forPanel(readTicket(id) as Ticket))
 
   orca.panels.handle('inbox.openImage', async ({ id, file }) => {
     // パスはチケットのフォルダの中だけ(imagePath が形を確かめる)。
@@ -234,7 +239,8 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.panels.handle('inbox.openTarget', async ({ id, index, mode }) => {
     // 開く先はチケットのファイルから読む。パネルから来るのは番号だけ。
-    const g = (readTicket(id) as Ticket).targets?.[index]
+    // 確かめ直した開く先だけを使う(パネルに見せた並びと同じ)。
+    const g = Number.isInteger(index) ? sanitizeTicket(readTicket(id) as Ticket).targets?.[index] : undefined
     if (!g) throw new Error(`開く先の ${index} が無い: ${id}`)
     return { opened: true as const, workspace: await openTarget(orca, g, mode) }
   })
@@ -242,7 +248,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('inbox.answer', async ({ id, choice, text }) => {
     const { ticket, entry } = appendEntry(id, { by: 'user', choice, text }) as { ticket: Ticket; entry: Entry }
     const after = await deliver(orca, ticket, entry)
-    return withImages(after)
+    return forPanel(after)
   })
 
   // deactivate の代わりに、プロセスの終わりで見張りを止める。

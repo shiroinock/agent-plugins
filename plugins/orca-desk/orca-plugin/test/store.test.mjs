@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { addTicket, appendEntry, checkTarget, closeTicket, imageDataUrl, imagePath, listTickets, markDelivery, parseTarget, readTicket } from '../lib/store.mjs'
+import { addTicket, appendEntry, checkTarget, closeTicket, imageDataUrl, imagePath, listTickets, markDelivery, parseTarget, readTicket, sanitizeTicket } from '../lib/store.mjs'
 
 const root = () => mkdtempSync(join(tmpdir(), 'inbox-'))
 
@@ -114,4 +114,25 @@ test('開く先は形をそろえて控え、形の違うものは断る', () =>
   assert.throws(() => checkTarget({ kind: 'file', path: '/w/../etc/passwd' }), /絶対パス/)
   assert.throws(() => checkTarget({ kind: 'url', path: '/w' }), /種類/)
   assert.throws(() => addTicket({ kind: 'read', title: 'Q', targets: [{ kind: 'pr', repo: 'o/r;x', number: 1 }], deliverTo: { kind: 'reply', id: 'm' } }, r), /PR/)
+})
+
+test('読み直しで、形の違う開く先とリンクを落とし、PR の URL を組み直す', () => {
+  const t = sanitizeTicket({
+    id: 't-20261130-000000',
+    links: [{ url: 'https://example.com', label: 'ok' }, { url: 'file:///x.command', label: 'bad' }],
+    targets: [
+      { kind: 'pr', repo: 'o/r', number: 1, url: 'file:///Users/me/run.command' },
+      { kind: 'image', path: '/w/repo/evil.html' },
+      { kind: 'file', path: '/w/repo/../../home/x.html' },
+      { kind: 'nope', path: '/w' },
+      { kind: 'file', path: '/w/repo/a.ts', startLine: 2 }
+    ]
+  })
+  assert.deepEqual(t.targets, [
+    { kind: 'pr', repo: 'o/r', number: 1, url: 'https://github.com/o/r/pull/1' },
+    { kind: 'file', path: '/w/repo/a.ts', startLine: 2 }
+  ])
+  assert.deepEqual(t.links, [{ url: 'https://example.com', label: 'ok' }])
+  assert.equal(t.dropped, 4)
+  assert.equal(sanitizeTicket({ links: [], targets: undefined }).dropped, undefined)
 })
