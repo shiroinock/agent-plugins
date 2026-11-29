@@ -8,6 +8,7 @@
   3. config.json の taskRoots のどれかの下なら task
 状態ディレクトリは $ORCA_DESK_STATE、無ければ $XDG_STATE_HOME/orca-desk(既定は ~/.local/state/orca-desk)。
 """
+import fcntl
 import json
 import os
 import re
@@ -327,15 +328,25 @@ def session_role(ev):
     if ev.get("hook_event_name") == "SessionStart" or sid not in roles:
         role = resolve_role(ev.get("cwd"))
         if sid and role:
-            roles[sid] = role
-            try:
-                os.makedirs(STATE, exist_ok=True)
-                with open(os.path.join(STATE, "sessions.json"), "w") as f:
-                    json.dump(roles, f)
-            except OSError:
-                pass
+            remember_session(sid, role)
         return role
     return roles[sid]
+
+
+def remember_session(sid, role):
+    """sessions.json に足す。並行するセッションの書き込みで控えが消えないよう、ロックを取って読み直してから入れ替える。"""
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        with open(os.path.join(STATE, "sessions.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            roles = load_json("sessions.json", {})
+            roles[sid] = role
+            tmp = os.path.join(STATE, f"sessions.json.{os.getpid()}")
+            with open(tmp, "w") as f:
+                json.dump(roles, f)
+            os.replace(tmp, os.path.join(STATE, "sessions.json"))
+    except OSError:
+        pass
 
 
 def handle(ev):
