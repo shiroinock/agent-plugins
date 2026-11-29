@@ -11,6 +11,8 @@
 in-review にして PR を付ける(orca は ORCA_CLI_COMMAND・ORCA_CLI_BIN_DIR・PATH の順で探す。失敗しても黙って終える)。
 SessionStart では、bin/merged-cards を <状態ディレクトリ>/bin/ に写す(マージの知らせの自動処理が、プラグインの
 版で変わらないパスから呼べるように。config.json が無い・中身が同じなら何もしない)。
+窓口と束ね役の UserPromptSubmit では、インストール済みの orca-desk(installed_plugins.json)がこの hook の版より
+新しければ、役ごとの動き方を添えた一文を、同じセッション・同じ版の組につき1回だけ足す(読めなければ黙る)。
 状態ディレクトリは $ORCA_DESK_STATE、無ければ $XDG_STATE_HOME/orca-desk(既定は ~/.local/state/orca-desk)。
 """
 import fcntl
@@ -681,10 +683,21 @@ def own_role(ev, sid):
 
 
 CLAIM = ("orca-desk", "claim-concierge")
+CLAIM_FLAGS = {"--run": "run", "--coordinator": "coordinator", "--coordinator-session": "coordinatorSession"}
+SESSION_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def session_address(value):
+    """`orca_session_id:<uuid>` か `<uuid>` を `orca_session_id:<uuid>` にする。形が違えば None。"""
+    v = str(value or "").strip()
+    if v.startswith("orca_session_id:"):
+        v = v[len("orca_session_id:"):]
+    return f"orca_session_id:{v}" if SESSION_ID.fullmatch(v) else None
 
 
 def claim_args(command):
-    """コマンド全体が `: orca-desk claim-concierge --run <id> [--coordinator <dispatch>]` だけなら、その引数を返す。
+    """コマンド全体が `: orca-desk claim-concierge --run <id> [--coordinator <dispatch>]
+    [--coordinator-session <orca_session_id:…>]` だけなら、その引数を返す(キーは run・coordinator・coordinatorSession)。
 
     ほかのコマンドと混ぜたもの、heredoc の本文やコマンド置換の中に書いたものは指名と見なさない。
     """
@@ -697,8 +710,8 @@ def claim_args(command):
         if words[:1] == [":"] and tuple(words[1:3]) == CLAIM:
             args, rest = {}, words[3:]
             for i, w in enumerate(rest):
-                if w in ("--run", "--coordinator") and i + 1 < len(rest):
-                    args[w[2:]] = rest[i + 1]
+                if w in CLAIM_FLAGS and i + 1 < len(rest):
+                    args[CLAIM_FLAGS[w]] = rest[i + 1]
             return args
     return None
 
@@ -721,7 +734,14 @@ def update_desk(values):
 
 def claim_concierge(ev, args):
     """このセッションを窓口にする。前の窓口は、次の hook から窓口でなくなる。"""
-    values = {k: v for k, v in args.items() if v}
+    values = {k: v for k, v in args.items() if v and k != "coordinatorSession"}
+    session = session_address(args.get("coordinatorSession"))
+    if session:
+        values["coordinatorSession"] = session
+    elif values.get("coordinator"):
+        # 束ね役を立て直したのにセッションが無ければ、前の束ね役のセッションを残さない
+        # (merged-cards が coordinator の dispatch から引き直す)
+        values["coordinatorSession"] = None
     values["concierge"] = ev.get("session_id")
     values["clearing"] = None
     before = update_desk(values)
@@ -825,6 +845,96 @@ def install_bin():
         pass
 
 
+UPDATE_STEPS = {
+    "coordinator": "抱えているタスクが無い手の空いたときに、窓口に ask で「束ね役を立て直してほしい」と上げる"
+                   "(タスクは何もしなくてよい。新しく立てたタスクは新しい版で始まる)。",
+    "concierge": "区切りのよいところで、ユーザーに /reload-plugins を頼む。束ね役から立て直しを頼まれたら立て直す。"
+                 "PR の段階で急ぎ(安全にかかわる hook の直し)と決めた版なら、区切りを待たずにすぐ立て直す"
+                 "(スキルの「版が上がったとき」)。",
+}
+
+
+def version_key(v):
+    """"0.3.7" を (0, 3, 7) にする。数字と点だけの形でなければ None。"""
+    if not isinstance(v, str) or not re.fullmatch(r"\d+(\.\d+)*", v):
+        return None
+    return tuple(int(x) for x in v.split("."))
+
+
+def own_version():
+    """この hook が入っているプラグインの版(.claude-plugin/plugin.json の version)。"""
+    with open(os.path.join(HERE, "..", ".claude-plugin", "plugin.json")) as f:
+        return json.load(f)["version"]
+
+
+def installed_version(cwd):
+    """installed_plugins.json の orca-desk の版。決まらなければ None。
+
+    キーは "orca-desk@<マーケットプレイス>"。いくつかあるときは、この hook のキャッシュの場所
+    (…/cache/<マーケットプレイス>/orca-desk/<版>)と同じマーケットプレイスのものを使い、当たらなければ黙る。
+    1つのキーに入り(スコープ)がいくつかあるときは、user のものと、cwd が projectPath の下にあるものを見て、
+    版が1つに揃うときだけ使う。
+    """
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    with open(os.path.join(base, "plugins", "installed_plugins.json")) as f:
+        plugins = json.load(f)["plugins"]
+    keys = [k for k in plugins if isinstance(k, str) and k.startswith("orca-desk@")]
+    if len(keys) > 1:
+        root = os.path.realpath(os.path.join(HERE, ".."))
+        market = os.path.basename(os.path.dirname(os.path.dirname(root)))
+        keys = [k for k in keys if k == "orca-desk@" + market]
+    if len(keys) != 1:
+        return None
+    entries = plugins[keys[0]]
+    entries = entries if isinstance(entries, list) else [entries]
+    cwd = os.path.realpath(cwd or os.getcwd())
+    versions = set()
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        project = e.get("projectPath")
+        if e.get("scope") == "user" or (isinstance(project, str) and (
+                cwd == os.path.realpath(project) or cwd.startswith(os.path.realpath(project) + os.sep))):
+            versions.add(e.get("version"))
+    return versions.pop() if len(versions) == 1 else None
+
+
+def version_notice(ev, role):
+    """インストール済みの版が自分の版より新しければ、役ごとの動き方を添えた一文を返す。
+
+    同じセッション・同じ版の組では1回だけ(控えは version-notices.json)。読めない・形が違う・
+    比べられないときは黙って None を返す(ほかの働きに影響させない)。
+    """
+    try:
+        sid = ev.get("session_id") or ""
+        own, new = own_version(), installed_version(session_cwd(ev) or ev.get("cwd"))
+        if not sid or role not in UPDATE_STEPS or version_key(own) is None or version_key(new) is None:
+            return None
+        if version_key(new) <= version_key(own):
+            return None
+        pair = f"{own}->{new}"
+        os.makedirs(STATE, exist_ok=True)
+        with open(os.path.join(STATE, "version-notices.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            seen = load_json("version-notices.json", {})
+            if not isinstance(seen, dict):
+                seen = {}
+            if seen.get(sid) == pair:
+                return None
+            seen.pop(sid, None)
+            seen[sid] = pair
+            while len(seen) > 1000:  # 古いものから捨てる
+                seen.pop(next(iter(seen)))
+            tmp = os.path.join(STATE, f"version-notices.json.{os.getpid()}")
+            with open(tmp, "w") as f:
+                json.dump(seen, f)
+            os.replace(tmp, os.path.join(STATE, "version-notices.json"))
+        log(role, f"version notice {pair}")
+        return f"[orca-desk の更新] orca-desk の新しい版 {new} がある。いまは {own}。" + UPDATE_STEPS[role]
+    except Exception:
+        return None
+
+
 def handle(ev):
     name = ev.get("hook_event_name")
     cwd = ev.get("cwd") or os.getcwd()
@@ -862,8 +972,10 @@ def handle(ev):
 
     if name == "UserPromptSubmit" and role in ("coordinator", "concierge"):
         log(role, "UserPromptSubmit reminder")
+        note = ROUTING if role == "coordinator" else CONCIERGE_NOTE
+        notice = version_notice(ev, role)
         emit({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
-                                     "additionalContext": ROUTING if role == "coordinator" else CONCIERGE_NOTE}})
+                                     "additionalContext": note + ("\n" + notice if notice else "")}})
 
     if name == "PreToolUse":
         tool = ev.get("tool_name")
