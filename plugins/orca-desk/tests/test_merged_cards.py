@@ -32,6 +32,23 @@ FAKE_ORCA = textwrap.dedent(f"""\
     print("messageId=msg_fake")
     """)
 
+# 受けた引数を記録し、FAKE_GH_STATES({"owner/repo#番号": "MERGED" など})で答える偽の gh。
+# 表に無いものと FAKE_GH_FAIL のときは失敗する
+FAKE_GH = textwrap.dedent(f"""\
+    #!{sys.executable}
+    import json, os, sys
+    with open(os.environ["FAKE_GH_LOG"], "a") as f:
+        f.write(json.dumps(sys.argv[1:]) + "\\n")
+    a = sys.argv[1:]
+    states = json.loads(os.environ.get("FAKE_GH_STATES", "{{}}"))
+    key = f"{{a[a.index('-R') + 1]}}#{{a[2]}}" if "-R" in a else None
+    if os.environ.get("FAKE_GH_FAIL") or a[:2] != ["pr", "view"] or key not in states:
+        print("gh: 失敗(試し)", file=sys.stderr)
+        sys.exit(1)
+    repo, num = key.split("#")
+    print(json.dumps({{"state": states[key], "url": f"https://github.com/{{repo}}/pull/{{num}}"}}))
+    """)
+
 NASTY = "a'b\"c $(touch PWNED1) `touch PWNED2` d\ne; touch PWNED3"
 
 
@@ -46,7 +63,7 @@ def card(name, number, status="in-review", state="merged", parent=True, path=Non
     }
 
 
-class MergedCardsTest(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         t = self.tmp.name
@@ -65,6 +82,13 @@ class MergedCardsTest(unittest.TestCase):
         self.ps = os.path.join(t, "ps.json")
         self.cwd = os.path.join(t, "cwd")
         os.makedirs(self.cwd)
+        self.gh = os.path.join(t, "fake-gh")
+        with open(self.gh, "w") as f:
+            f.write(FAKE_GH)
+        os.chmod(self.gh, 0o755)
+        self.gh_log = os.path.join(t, "gh.log")
+        self.gh_states = {}
+        self.gh_env = {}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -74,12 +98,23 @@ class MergedCardsTest(unittest.TestCase):
             json.dump({"ok": True, "result": {"worktrees": list(cards)}}, f)
 
     def run_mc(self, *args, fail=None):
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("ORCA_", "FAKE_ORCA"))}
-        env.update(ORCA_DESK_STATE=self.state, ORCA_CLI_COMMAND=self.orca, FAKE_ORCA_LOG=self.log)
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("ORCA_", "FAKE_", "GH_CLI_"))}
+        env.update(ORCA_DESK_STATE=self.state, ORCA_CLI_COMMAND=self.orca, FAKE_ORCA_LOG=self.log,
+                   GH_CLI_COMMAND=self.gh, FAKE_GH_LOG=self.gh_log,
+                   FAKE_GH_STATES=json.dumps(self.gh_states))
+        env.update(self.gh_env)
         if fail:
             env["FAKE_ORCA_FAIL"] = fail
         return subprocess.run([sys.executable, "-I", SCRIPT, "--ps-file", self.ps, *args],
                               capture_output=True, text=True, env=env, cwd=self.cwd)
+
+    def gh_calls(self):
+        try:
+            with open(self.gh_log) as f:
+                return [json.loads(line) for line in f]
+        except OSError:
+            return []
 
     def sends(self):
         try:
@@ -99,6 +134,8 @@ class MergedCardsTest(unittest.TestCase):
     def opt(argv, name):
         return argv[argv.index(name) + 1]
 
+
+class MergedCardsTest(Base):
     def test_hit_sends_and_marks(self):
         self.board(card("x: A", 15), card("x: done", 3, status="completed"),
                    card("x: open", 4, state="open"),
@@ -193,6 +230,131 @@ class MergedCardsTest(unittest.TestCase):
                            capture_output=True, text=True, env=env, cwd=self.cwd)
         self.assertEqual(r.returncode, 2)
         self.assertEqual(self.notified(), {})
+
+
+def items_card(name, *numbers, url=True, path=None, status="in-review"):
+    """linkedPR が null で、linkedItems に PR だけがあるカード(Orca がそうすることがある)。"""
+    c = card(name, 0, status=status, path=path)
+    c["linkedPR"] = None
+    c["linkedItems"] = [dict({"provider": "github", "type": "pr", "number": n},
+                             **({"url": f"https://github.com/o/x/pull/{n}"} if url else {}))
+                        for n in numbers]
+    return c
+
+
+class LinkedItemsTest(Base):
+    """linkedPR が null で linkedItems に PR があるカードを、gh pr view で判定する。"""
+
+    def git_repo(self, remote):
+        path = os.path.join(self.tmp.name, "wt")
+        os.makedirs(path)
+        subprocess.run(["git", "init", "-q", path], check=True)
+        if remote:
+            subprocess.run(["git", "-C", path, "remote", "add", "origin", remote], check=True)
+        return path
+
+    def test_merged_via_gh_hits(self):
+        self.gh_states = {"o/x#17": "MERGED"}
+        self.board(items_card("x: C", 17))
+        r = self.run_mc()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = [json.loads(line) for line in r.stdout.splitlines()]
+        self.assertEqual([o["message"] for o in out], ["PR #17 がマージされた(x: C)"])
+        self.assertEqual(out[0]["url"], "https://github.com/o/x/pull/17")
+        self.assertTrue(out[0]["key"].endswith("#17"))
+        self.assertEqual(self.gh_calls(), [["pr", "view", "17", "-R", "o/x", "--json", "state,url"]])
+        r = self.run_mc("--notify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.opt(self.sends()[0], "--subject"), "PR #17 がマージされた(x: C)")
+        self.assertEqual(self.run_mc().returncode, 1)  # 知らせ済み
+
+    def test_open_via_gh_does_not_hit(self):
+        self.gh_states = {"o/x#17": "OPEN"}
+        self.board(items_card("x: C", 17))
+        r = self.run_mc()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertEqual(r.stdout, "")
+
+    def test_highest_numbered_pr_is_used(self):
+        self.gh_states = {"o/x#18": "MERGED", "o/x#19": "OPEN"}
+        self.board(items_card("x: D", 18, 19))
+        self.assertEqual(self.run_mc().returncode, 1)
+        self.assertEqual([c[2] for c in self.gh_calls()], ["19"])
+
+    def test_repo_from_git_remote(self):
+        path = self.git_repo("git@github.com:o2/y.git")
+        self.gh_states = {"o2/y#5": "MERGED"}
+        self.board(items_card("y: E", 5, url=False, path=path))
+        r = self.run_mc()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.gh_calls()[0][3:5], ["-R", "o2/y"])
+
+    def test_repo_unknown_is_reported(self):
+        path = self.git_repo(None)
+        self.board(items_card("y: F", 5, url=False, path=path))
+        r = self.run_mc()
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("判定できなかった", r.stderr)
+        self.assertIn("リポジトリが分からない", r.stderr)
+        self.assertEqual(self.gh_calls(), [])
+
+    def test_gh_missing_is_reported(self):
+        self.gh_env = {"GH_CLI_COMMAND": "", "PATH": "/nonexistent"}  # repo は linkedItems の url から
+        self.board(items_card("x: C", 17))
+        r = self.run_mc()
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("gh が見つからない", r.stderr)
+
+    def test_gh_failure_is_reported(self):
+        self.gh_states = {"o/x#17": "MERGED"}
+        self.gh_env = {"FAKE_GH_FAIL": "1"}
+        self.board(items_card("x: C", 17))
+        r = self.run_mc()
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("gh が失敗した", r.stderr)
+        r = self.run_mc("--notify")
+        self.assertEqual(r.returncode, 4)
+        self.assertEqual(self.sends(), [])
+
+    def test_undetermined_does_not_hide_other_hits(self):
+        self.gh_env = {"FAKE_GH_FAIL": "1"}
+        self.board(items_card("x: C", 17), card("x: A", 15))
+        r = self.run_mc()
+        self.assertEqual(r.returncode, 0)  # 当たりがあるのでエージェントを立てる
+        self.assertEqual(len(r.stdout.splitlines()), 1)
+        self.assertIn("判定できなかった: x: C", r.stderr)
+
+    def test_undetermined_keeps_notified_record(self):
+        self.gh_states = {"o/x#17": "MERGED"}
+        self.board(items_card("x: C", 17))
+        self.run_mc("--notify")
+        self.gh_env = {"FAKE_GH_FAIL": "1"}
+        self.assertEqual(self.run_mc().returncode, 4)
+        self.assertEqual(len(self.notified()), 1)  # gh が落ちても控えは消えない
+        self.gh_env = {}
+        self.assertEqual(self.run_mc().returncode, 1)  # 直れば知らせ済みのまま
+        self.assertEqual(len(self.sends()), 1)
+
+    def test_linked_pr_wins_over_linked_items(self):
+        c = card("x: A", 15)
+        c["linkedItems"] = [{"provider": "github", "type": "pr", "number": 15,
+                             "url": "https://github.com/o/x/pull/15"}]
+        self.board(c)
+        self.assertEqual(self.run_mc().returncode, 0)
+        self.assertEqual(self.gh_calls(), [])  # linkedPR があれば gh を呼ばない
+
+    def test_completed_card_is_not_queried(self):
+        self.board(items_card("x: C", 17, status="completed"))
+        self.assertEqual(self.run_mc().returncode, 1)
+        self.assertEqual(self.gh_calls(), [])
+
+    def test_non_github_items_are_ignored(self):
+        c = items_card("x: G", 17)
+        c["linkedItems"] = [{"provider": "linear", "type": "issue", "number": 3},
+                            {"provider": "github", "type": "issue", "number": 4}]
+        self.board(c)
+        self.assertEqual(self.run_mc().returncode, 1)
+        self.assertEqual(self.gh_calls(), [])
 
 
 if __name__ == "__main__":

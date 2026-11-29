@@ -4,10 +4,12 @@
 時間で流す Orca の自動処理の前の確かめ(--precheck)と、その自動処理が立てるエージェントの両方が使う。
 
   merged-cards                まだ知らせていない当たりを1行1件の JSON で出す。あれば 0、無ければ 1、
-                              ボードが読めない・desk.json に束ね役が無いなど失敗したら 2 で終わる
+                              ボードが読めない・desk.json に束ね役が無いなど失敗したら 2、
+                              当たりが無く判定できなかったカードがあれば 4 で終わる
   merged-cards --notify       まだ知らせていない当たりを、1件ずつ束ね役に `orca orchestration send` で送り、
                               送れたものだけ知らせ済みとして控える。送れなかったものは控えず、次の回に送り直す。
-                              全部送れた(または当たりが無い)なら 0、送れないものがあれば 3、失敗は 2
+                              全部送れた(または当たりが無い)なら 0、送れないものがあれば 3、失敗は 2、
+                              送れないものは無いが判定できなかったカードがあれば 4
   merged-cards --mark KEY…    KEY(出力の "key")を知らせ済みとして控える
   --ps-file <path>            `orca worktree ps --json` の代わりに、このファイルを読む(試し用)
 
@@ -16,10 +18,16 @@ PR のタイトルに引用符などが入っても、コマンドが崩れな�
 タスクのカードは、親(parentWorktreeId)が束ね役のフォルダ(roles.json で coordinator のパス)のもの、
 または config.json の taskRoots の下のもの。知らせ済みの控えは <状態ディレクトリ>/notified-merges.json に置き、
 カードが completed になるかボードから消えたら控えからも外す。
-orca は ORCA_CLI_COMMAND・ORCA_CLI_BIN_DIR・PATH の順で探す(hook と同じ)。
+PR の状態は linkedPR から読む。linkedPR が null で linkedItems に GitHub の PR があるとき(番号がいちばん大きいもの)は、
+`gh pr view <番号> -R <owner/repo> --json state,url` で状態を取る(gh は読むだけ)。owner/repo は linkedItems の url、
+無ければ worktree の git remote(origin)から取る。リポジトリが取れない・gh が無い・gh が失敗したカードは、
+黙って飛ばさず「判定できなかった」と標準エラーに出し、当たりが他に無ければ 4 で終わる(--notify も、送れないものが
+無ければ 4)。
+orca は ORCA_CLI_COMMAND・ORCA_CLI_BIN_DIR・PATH の順で探す(hook と同じ)。gh は GH_CLI_COMMAND・PATH の順で探す。
 状態ディレクトリは $ORCA_DESK_STATE、無ければ $XDG_STATE_HOME/orca-desk(既定は ~/.local/state/orca-desk)。
 """
 import argparse
+import re
 import json
 import os
 import shutil
@@ -79,6 +87,70 @@ def read_board(ps_file):
     return worktrees
 
 
+def gh_bin():
+    cmd = os.environ.get("GH_CLI_COMMAND", "")
+    if cmd and os.path.isfile(cmd) and os.access(cmd, os.X_OK):
+        return cmd
+    return shutil.which("gh")
+
+
+GITHUB_REPO = re.compile(r"github\.com[/:]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
+PR_URL = re.compile(r"https://github\.com/([^/\s]+)/([^/\s]+)/pull/\d+")
+
+
+def repo_of(w, item):
+    """カードのリポジトリ(owner/repo)。linkedItems の url、無ければ worktree の origin から取る。"""
+    m = PR_URL.match(item.get("url") or "")
+    if m:
+        return f"{m.group(1)}/{m.group(2)}"
+    path = w.get("path") or ""
+    if not path:
+        return None
+    try:
+        r = subprocess.run(["git", "-C", path, "remote", "get-url", "origin"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = GITHUB_REPO.search(r.stdout.strip()) if r.returncode == 0 else None
+    return f"{m.group(1)}/{m.group(2)}" if m else None
+
+
+class Undetermined(Exception):
+    pass
+
+
+def pr_of(w):
+    """カードの PR を {number, state, url} で返す。PR が無ければ None、判定できなければ Undetermined。"""
+    pr = w.get("linkedPR")
+    if pr:
+        return pr
+    items = [i for i in (w.get("linkedItems") or [])
+             if isinstance(i, dict) and i.get("provider") == "github" and i.get("type") == "pr"
+             and isinstance(i.get("number"), int)]
+    if not items:
+        return None
+    item = max(items, key=lambda i: i["number"])
+    number = item["number"]
+    repo = repo_of(w, item)
+    if not repo:
+        raise Undetermined(f"PR #{number} のリポジトリが分からない")
+    gh = gh_bin()
+    if not gh:
+        raise Undetermined(f"PR #{number}({repo}): gh が見つからない")
+    try:
+        r = subprocess.run([gh, "pr", "view", str(number), "-R", repo, "--json", "state,url"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise Undetermined(f"PR #{number}({repo}): gh が失敗した: {type(e).__name__}: {e}")
+    try:
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+        state = data["state"]
+    except (ValueError, TypeError, KeyError):
+        detail = (r.stderr or r.stdout).strip().splitlines()[:1]
+        raise Undetermined(f"PR #{number}({repo}): gh が失敗した: {''.join(detail)}")
+    return {"number": number, "state": str(state).lower(), "url": data.get("url") or item.get("url") or ""}
+
+
 def is_task_card(w, coordinator_dirs, task_roots):
     path = real(w.get("path") or "/")
     if path in coordinator_dirs:
@@ -90,22 +162,29 @@ def is_task_card(w, coordinator_dirs, task_roots):
     return any(path.startswith(r + os.sep) for r in task_roots)
 
 
-def key_of(w):
-    return f"{real(w.get('path') or '/')}#{(w.get('linkedPR') or {}).get('number')}"
+def key_of(w, pr):
+    return f"{real(w.get('path') or '/')}#{pr.get('number')}"
 
 
 def merged_cards(worktrees):
+    """(当たり {key: (カード, PR)}, 判定できなかったもの [(カード, 説明)]) を返す。"""
     config = load_json(os.path.join(STATE, "config.json"), {})
     roles = load_json(os.path.join(STATE, "roles.json"), {})
     coordinator_dirs = {real(p) for p, r in roles.items() if r == "coordinator"}
     task_roots = [real(r) for r in config.get("taskRoots", [])]
-    hits = {}
+    hits, undetermined = {}, []
     for w in worktrees:
-        pr = w.get("linkedPR") or {}
-        if (pr.get("state") == "merged" and w.get("workspaceStatus") != "completed"
-                and is_task_card(w, coordinator_dirs, task_roots)):
-            hits[key_of(w)] = w
-    return hits
+        if w.get("workspaceStatus") == "completed" or not is_task_card(w, coordinator_dirs, task_roots):
+            continue
+        try:
+            pr = pr_of(w)
+        except Undetermined as e:
+            name = w.get("displayName") or w.get("path") or "?"
+            undetermined.append((w, f"{name}: {e}"))
+            continue
+        if pr and pr.get("state") == "merged":
+            hits[key_of(w, pr)] = (w, pr)
+    return hits, undetermined
 
 
 def send(orca, to, subject, body):
@@ -133,13 +212,16 @@ def main():
         return 0
 
     try:
-        hits = merged_cards(read_board(args.ps_file))
+        hits, undetermined = merged_cards(read_board(args.ps_file))
     except Exception as e:
         print(f"merged-cards: {type(e).__name__}: {e}", file=sys.stderr)
         return 2
+    for _, u in undetermined:
+        print(f"merged-cards: 判定できなかった: {u}", file=sys.stderr)
 
-    # 片付いた(completed になった・消えた)ものは控えから外す
-    kept = {k: v for k, v in notified.items() if k in hits}
+    # 片付いた(completed になった・消えた)ものは控えから外す。判定できなかったカードの控えは残す
+    unknown = tuple(f"{real(w.get('path') or '/')}#" for w, _ in undetermined)
+    kept = {k: v for k, v in notified.items() if k in hits or (unknown and k.startswith(unknown))}
     if kept != notified:
         save_json(NOTIFIED, kept)
 
@@ -148,10 +230,9 @@ def main():
         print("merged-cards: desk.json に束ね役が無い", file=sys.stderr)
         return 2
     pending = []
-    for k, w in hits.items():
+    for k, (w, pr) in hits.items():
         if k in kept:
             continue
-        pr = w["linkedPR"]
         name = w.get("displayName") or os.path.basename(w.get("path") or "")
         message = f"PR #{pr.get('number')} がマージされた({name})"
         pending.append({
@@ -165,7 +246,7 @@ def main():
     if not args.notify:
         for item in pending:
             print(json.dumps(item, ensure_ascii=False))
-        return 0 if pending else 1
+        return 0 if pending else (4 if undetermined else 1)
 
     orca = orca_bin() if pending else None
     if pending and not orca:
@@ -185,7 +266,7 @@ def main():
             print(f"送れなかった(次の回に送り直す): {item['message']}: {detail}", file=sys.stderr)
     if not pending:
         print("知らせることは無い")
-    return 3 if failed else 0
+    return 3 if failed else (4 if undetermined else 0)
 
 
 if __name__ == "__main__":
