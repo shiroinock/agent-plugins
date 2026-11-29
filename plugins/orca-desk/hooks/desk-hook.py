@@ -351,10 +351,79 @@ def file_names(mark, cwd, moved):
     return {m.group(1) for m in (re.match(r"\s*(?:export\s+)?(\w+)\s*=", line) for line in text.splitlines()) if m}
 
 
+# ghtkn(0.4.3)のオプション。大域のもの(サブコマンドの前でも後でもよい)と、exec のもの。
+GHTKN_VALUES = {"-c", "--config", "--log-level"}
+GHTKN_FLAGS = {"-h", "--help", "-v", "--version"}
+GHTKN_EXEC_VALUES = GHTKN_VALUES | {"-e", "--env", "-m", "--min-expiration"}
+GHTKN_EXEC_FLAGS = GHTKN_FLAGS | {"--continue-on-error"}
+GHTKN_SUBCOMMANDS = {"agent", "auth", "completion", "docs", "get", "git-credential", "help", "info", "init",
+                     "json-schema", "revoke", "version"}
+
+
+def ghtkn_option(words, i, values, flags):
+    """words[i] の ghtkn のオプションを読み、(名前, 値, 次の位置) を返す。表に無い形なら None。
+
+    pflag の形(`--env=X`・`--env X`・`-eX`・`-e=X`・`-e X`)を読む。短いオプションをまとめた形(`-hv`)は表に無いと見る。
+    """
+    w = words[i]
+    if w.startswith("--"):
+        opt, eq, value = w.partition("=")
+        attached = bool(eq)
+    else:
+        opt, value = w[:2], w[2:]
+        attached = bool(value)
+        if value.startswith("="):
+            value = value[1:]
+    if opt in values:
+        if attached:
+            return opt, value, i + 1
+        if i + 1 >= len(words):
+            return None
+        return opt, words[i + 1], i + 2
+    if opt in flags and (not attached or w.startswith("--")):
+        return opt, value, i + 1
+    return None
+
+
+def unwrap_ghtkn(words, names):
+    """`ghtkn exec [オプション] -- <コマンド>` の中のコマンドを返す。exec でなければ None(ghtkn のほかのサブ
+    コマンドは git・gh を流さない)。-e/--env で入れる環境変数の名前は names に足す(GH_REPO などなら上げる)。
+    表に無いオプション、`--` の前の位置引数、`--` が無い形は、中身を確かめられないので wrapped で返す。"""
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        got = ghtkn_option(words, i, GHTKN_VALUES, GHTKN_FLAGS)
+        if got is None:
+            return wrapped(words)  # 表に無いオプションの値か、サブコマンドかを決められない
+        i = got[2]
+    if i >= len(words):
+        return None
+    if words[i] != "exec":
+        # ほかのサブコマンドは git・gh を流さない。表に無い語は、大域のオプションの読み違いかもしれないので上げる
+        return None if words[i] in GHTKN_SUBCOMMANDS else wrapped(words)
+    i += 1
+    while i < len(words) and words[i] != "--":
+        if not words[i].startswith("-"):
+            return wrapped(words)  # ghtkn exec は `--` のあとだけをコマンドとして読む
+        got = ghtkn_option(words, i, GHTKN_EXEC_VALUES, GHTKN_EXEC_FLAGS)
+        if got is None:
+            return wrapped(words)
+        opt, value, i = got
+        if opt in ("-e", "--env"):
+            name = value.split(":", 1)[0]  # <env name>[:<app name>](stringArray なのでカンマでは分けない)
+            if not re.fullmatch(r"\w+", name):
+                return wrapped(words)  # 名前として読めない(-env=X は -e に nv=X を渡す形)
+            names.add(name)
+    if i >= len(words) or not words[i + 1:]:
+        return wrapped(words)  # `--` が無い・コマンドが無い
+    return words[i + 1:]
+
+
 def unwrap_launcher(words, names):
     """包みの中のコマンドを返す。包みでなければ None。"""
     if os.path.basename(words[0]) in ("nix", "nix-shell"):
         return unwrap_nix(words, names)
+    if os.path.basename(words[0]) == "ghtkn":
+        return unwrap_ghtkn(words, names)
     for key, (values, shell, mode, pkgs) in LAUNCHERS.items():
         start = launcher_start(words, key)
         if start is None:
