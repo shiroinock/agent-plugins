@@ -670,6 +670,38 @@ def repo_of_flag(value):
     return tuple(parts) if len(parts) == 2 and all(parts) else None
 
 
+def short_values(words, letter):
+    """短いオプションをまとめた語(`-dR x`・`-dRx`)から、letter の値を返す(pflag の読み方)。`-R x` の形も含む。
+
+    どの文字が値を取るかはサブコマンドで違うので見分けず、英字の続くかぎり letter を探す(読み違えても、
+    確かめられない値として上げる側に倒れる)。"""
+    out = []
+    for i, a in enumerate(words):
+        if not re.fullmatch(r"-[A-Za-z].*", a, re.S):
+            continue
+        for j, ch in enumerate(a[1:], 1):
+            if ch == letter:
+                rest = a[j + 1:]
+                out.append(rest.lstrip("=") if rest else (words[i + 1] if i + 1 < len(words) else ""))
+                break
+            if not ch.isalpha():
+                break
+    return out
+
+
+def short_flag(words, letter):
+    """短いオプションをまとめた語(`-dc x` など)に、letter が入っているか(`-cd` のように値の中の文字でも当てる)。"""
+    for a in words:
+        if not re.fullmatch(r"-[A-Za-z].*", a, re.S):
+            continue
+        for ch in a[1:]:
+            if ch == letter:
+                return True
+            if not ch.isalpha():
+                break
+    return False
+
+
 def flag_repos(words):
     """gh の引数のうち -R/--repo に見えるものの値を、(owner, repo) か None で返す(ほかの引数の値かは見分けない)。"""
     out = []
@@ -678,8 +710,8 @@ def flag_repos(words):
             out.append(repo_of_flag(words[i + 1]))
         elif a.startswith("--repo="):
             out.append(repo_of_flag(a.split("=", 1)[1]))
-        elif a.startswith("-R") and len(a) > 2:
-            out.append(repo_of_flag(a[2:].lstrip("=")))
+    # -Rx・-dR x のようにまとめた形も(pflag は値を取らない旗のあとの R を読む)
+    out += [repo_of_flag(v) for v in short_values([w for w in words if w != "-R"], "R")]
     return out
 
 
@@ -728,8 +760,10 @@ def label_values(words):
         for opt in LABEL_OPTS:
             if a == opt and i + 1 < len(words):
                 out.append(words[i + 1])
-            elif a.startswith(opt + "=") or (opt == "-l" and a.startswith("-l") and len(a) > 2):
+            elif a.startswith(opt + "=") and opt.startswith("--"):
                 out.append(a[len(opt):].lstrip("="))
+    # -lx・-dl x のようにまとめた形も
+    out += short_values([w for w in words if w != "-l"], "l")
     return out
 
 
@@ -831,7 +865,11 @@ def check_api(words, cwd):
         return "ok", ""
     if "$" in endpoint or "`" in endpoint or "://" in ep:
         return "ask-up", "gh api の書き込み先を確かめられない(変数・ほかのホスト)"
-    m = re.fullmatch(r"repos/([^/]+)/([^/]+)(/.*)?", ep)
+    # repositories/<id>/… は repos/<o>/<r>/… と同じ先(owner/repo は ID からは確かめられない)。パスの語は大文字・小文字をそろえる
+    ep = re.sub(r"^repositories/(\d+)", r"repos/{id}/\1", ep, flags=re.I)
+    m = re.fullmatch(r"repos/([^/]+)/([^/]+)(/.*)?", ep, re.I)
+    if m:
+        m = re.fullmatch(r"repos/([^/]+)/([^/]+)(/.*)?", "repos/" + m.group(1) + "/" + m.group(2) + (m.group(3) or "").lower())
     if not m:
         return "ok", ""
     owner, repo, tail = m.group(1), m.group(2), m.group(3) or ""
@@ -846,7 +884,7 @@ def check_api(words, cwd):
     if not tail and method == "DELETE":
         return "ask-up", "リポジトリの削除は取り返しがつかない"
     if tail == "/pulls" and method == "POST":
-        repos = list(default_repos(cwd)) if "{" in owner + repo else [(owner, repo)]
+        repos = [None] if owner == "{id}" else list(default_repos(cwd)) if "{" in owner + repo else [(owner, repo)]
         if not all_own(repos):
             return "ask-up", "PR の出し先が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
     labels = re.fullmatch(r"/issues/[^/]+/labels(?:/.*)?", tail)
@@ -905,9 +943,16 @@ def gh_sub_at(words):
     return out
 
 
+# gh のサブコマンドの別名(cobra の Aliases)。字面で比べる判定の前に、元の名前にそろえる。
+GH_SUB_ALIASES = {("pr", "new"): ("pr", "create"), ("issue", "new"): ("issue", "create"),
+                  ("release", "new"): ("release", "create"), ("ext", "exec"): ("extension", "exec"),
+                  ("extensions", "exec"): ("extension", "exec")}
+
+
 def gh_sub(words):
-    """サブコマンドの2語を返す。"""
-    return tuple(words[i] for i in gh_sub_at(words))
+    """サブコマンドの2語を返す(別名は元の名前にそろえる)。"""
+    sub = tuple(words[i] for i in gh_sub_at(words))
+    return GH_SUB_ALIASES.get(sub, sub)
 
 
 def classify(words, cwd):
@@ -935,7 +980,8 @@ def classify(words, cwd):
             return "ask-up", GH_FENCED[sub]
         if sub in GH_FENCED_OPTS:
             opts, why = GH_FENCED_OPTS[sub]
-            if any(w.split("=", 1)[0] in opts for w in words):
+            if any(w.split("=", 1)[0] in opts for w in words) or any(
+                    o[1:] and short_flag(words, o[1]) for o in opts if len(o) == 2):
                 return "ask-up", why
         if sub == ("pr", "create"):
             ok, why = check_pr_create(words, cwd)
