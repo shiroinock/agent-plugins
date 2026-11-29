@@ -171,6 +171,26 @@ class MergedCardsTest(Base):
         self.assertEqual(self.run_mc("--notify").returncode, 0)
         self.assertEqual(len(self.sends()), 1)
 
+    def test_under_task_roots_without_parent_does_not_hit(self):
+        self.board(card("mine", 21, parent=False))
+        r = self.run_mc("--notify")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.sends(), [])
+        self.assertEqual(self.run_mc().returncode, 1)
+
+    def test_under_task_roots_with_other_parent_does_not_hit(self):
+        w = card("other", 22)
+        w["parentWorktreeId"] = "repo::/somewhere/other-folder"
+        self.board(w)
+        self.assertEqual(self.run_mc("--notify").returncode, 0)
+        self.assertEqual(self.sends(), [])
+        self.assertEqual(self.run_mc().returncode, 1)
+
+    def test_parent_is_coordinator_folder_hits(self):
+        self.board(card("task", 23))
+        self.assertEqual(self.run_mc("--notify").returncode, 0)
+        self.assertEqual(len(self.sends()), 1)
+
     def test_no_hit(self):
         self.board(card("x: done", 3, status="completed"), card("x: open", 4, state="open"),
                    card("outside", 9, parent=False, path="/elsewhere/repo"))

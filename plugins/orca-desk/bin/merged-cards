@@ -18,8 +18,8 @@ PR のタイトルに引用符などが入っても、コマンドが崩れな�
 宛先は束ね役のセッション(orca_session_id:…)。desk.json の coordinatorSession、無ければ coordinator の dispatch を
 `orca orchestration worker-show --json --full` で読んで引く。どちらも取れなければ dispatch あてに送る
 (終わった dispatch あては Run の外から断られるので、そのときは 3 で終わる)。
-タスクのカードは、親(parentWorktreeId)が束ね役のフォルダ(roles.json で coordinator のパス)のもの、
-または config.json の taskRoots の下のもの。知らせ済みの控えは <状態ディレクトリ>/notified-merges.json に置き、
+タスクのカードは、親(parentWorktreeId)が束ね役のフォルダ(roles.json で coordinator のパス)のものだけ。
+taskRoots の下でも、親が無い・違うカード(ユーザーが自分で始めたワークスペースなど)は拾わない。知らせ済みの控えは <状態ディレクトリ>/notified-merges.json に置き、
 カードが completed になるかボードから消えたら控えからも外す。
 PR の状態は linkedPR から読む。linkedPR が null で linkedItems に GitHub の PR があるとき(番号がいちばん大きいもの)は、
 `gh pr view <番号> -R <owner/repo> --json state,url` で状態を取る(gh は読むだけ)。owner/repo は linkedItems の url、
@@ -154,15 +154,12 @@ def pr_of(w):
     return {"number": number, "state": str(state).lower(), "url": data.get("url") or item.get("url") or ""}
 
 
-def is_task_card(w, coordinator_dirs, task_roots):
-    path = real(w.get("path") or "/")
-    if path in coordinator_dirs:
+def is_task_card(w, coordinator_dirs):
+    if real(w.get("path") or "/") in coordinator_dirs:
         return False
     parent = w.get("parentWorktreeId") or ""
     # parentWorktreeId は "<repoId>::<フォルダのパス>" の形
-    if parent and real(parent.split("::", 1)[-1]) in coordinator_dirs:
-        return True
-    return any(path.startswith(r + os.sep) for r in task_roots)
+    return bool(parent) and real(parent.split("::", 1)[-1]) in coordinator_dirs
 
 
 def key_of(w, pr):
@@ -171,13 +168,11 @@ def key_of(w, pr):
 
 def merged_cards(worktrees):
     """(当たり {key: (カード, PR)}, 判定できなかったもの [(カード, 説明)]) を返す。"""
-    config = load_json(os.path.join(STATE, "config.json"), {})
     roles = load_json(os.path.join(STATE, "roles.json"), {})
     coordinator_dirs = {real(p) for p, r in roles.items() if r == "coordinator"}
-    task_roots = [real(r) for r in config.get("taskRoots", [])]
     hits, undetermined = {}, []
     for w in worktrees:
-        if w.get("workspaceStatus") == "completed" or not is_task_card(w, coordinator_dirs, task_roots):
+        if w.get("workspaceStatus") == "completed" or not is_task_card(w, coordinator_dirs):
             continue
         try:
             pr = pr_of(w)
