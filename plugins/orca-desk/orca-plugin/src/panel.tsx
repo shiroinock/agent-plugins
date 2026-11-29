@@ -174,8 +174,8 @@ function Targets({ t }: { t: Ticket }) {
               {g.kind === 'workspace' ? 'ワークスペース' : g.kind === 'image' ? '画像' : 'ファイル'}: {targetLabel(g)}
             </Button>
             {g.kind === 'image' ? (
-              <Button variant="outline" size="sm" icon="edit" onPress={() => openAt(t.id, i, 'browser')}>
-                描き込む
+              <Button variant="outline" size="sm" icon="globe" onPress={() => openAt(t.id, i, 'browser')}>
+                ブラウザで開く
               </Button>
             ) : null}
           </Row>
@@ -187,7 +187,7 @@ function Targets({ t }: { t: Ticket }) {
         </Text>
       ) : null}
       <Text muted size="xs">
-        ファイルの行コメントやブラウザの注釈は、開いた先で付けて「Send notes」で送る。そのワークスペースのエージェントに直接届く。選択肢の答えとコメントの欄は窓口に届く。
+        ファイルの行コメントやブラウザの注釈は、開いた先で付けて「Send notes」で送る。そのワークスペースのエージェントに直接届く。選択肢の答えとコメントの欄は窓口に届く。画像に描き込むときは、ブラウザで開いて、注釈の道具で描き込みを選ぶ。
       </Text>
     </Stack>
   )

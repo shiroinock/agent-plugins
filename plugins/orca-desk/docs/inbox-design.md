@@ -244,7 +244,7 @@ orca-desk の「窓口が束ね役との間に立つ」決まりを守るため�
    |---|---|---|
    | ファイル | ファイル: `a.ts:10–20` | `orca file open <path> --line <始まり> --worktree path:<ws> --focus`(Orca のエディタのタブ) |
    | 画像 | 画像: `a.png` | 同じく `orca file open`(Orca の画像のタブ) |
-   | 画像 | 描き込む | `orca tab create --url file://<path> --worktree path:<ws> --focus`(Orca のブラウザのタブ。注釈と描き込みが使える) |
+   | 画像 | ブラウザで開く | `orca tab create --url file://<path> --worktree path:<ws> --focus`(Orca のブラウザのタブ。注釈と描き込みが使える。描き込みは注釈の道具で選ぶ。プラグインから道具を選んだ状態では開けない) |
    | ワークスペース | ワークスペース: `<名前>` | host の `workspace.open`(`workspace:write` が要る) |
    | PR | リンク | パネルが `shell.openExternal` で開く |
    | チケットに写した画像(`images`) | 画像を開く | 届けに使うワークスペースのブラウザのタブで開く |

@@ -62,7 +62,7 @@ declare module 'orca' {
     'inbox.get': { input: { id: string }; output: Ticket }
     /** チケットに写した画像を、届けに使うワークスペースのブラウザのタブで開く(パネルが Image を描けないため)。 */
     'inbox.openImage': { input: { id: string; file: string }; output: { opened: boolean } }
-    /** 開く先(targets の index 番目)を Orca のタブで開く。image は mode: 'browser' でブラウザのタブ(描き込み)。 */
+    /** 開く先(targets の index 番目)を Orca のタブで開く。image は mode: 'browser' でブラウザのタブ(描き込みは、注釈の道具で選ぶ)。 */
     'inbox.openTarget': { input: { id: string; index: number; mode?: 'tab' | 'browser' }; output: { opened: true; workspace: string } }
     /** ユーザーの答え。書き足してから、届け先に送る。 */
     'inbox.answer': { input: { id: string; choice?: string; text?: string }; output: Ticket }

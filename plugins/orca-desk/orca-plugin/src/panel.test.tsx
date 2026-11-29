@@ -41,7 +41,7 @@ test('開くボタンは、mode を決めないとき鍵ごと入れない', asy
   panel = await mount(panelModule, { host, persisted: { plugin: { selected: withTargets.id } } })
   await panel.press({ role: 'button', text: /ファイル/ })
   await panel.press({ role: 'button', text: /画像/ })
-  await panel.press({ role: 'button', text: '描き込む' })
+  await panel.press({ role: 'button', text: 'ブラウザで開く' })
   await panel.press({ role: 'button', text: /ワークスペース/ })
   const opens = inputs.filter((x) => x.name === 'inbox.openTarget').map((x) => x.input)
   assert.deepEqual(opens, [
