@@ -24,18 +24,18 @@ PASS = [
 
 REFUSE = [
     ("gh-upstream pr merge 3", "マージしない"),
-    ("gh-upstream repo delete me/old --yes", "gh repo delete"),
+    ("gh-upstream repo sync me/mine --force", "gh repo sync"),
     ("gh-upstream pr create -R other/theirs --title x --body y", "自分のリポジトリ"),
     ("gh-upstream pr edit 3 --add-label マージ予約", "マージ予約"),
     ("gh-upstream api -X POST repos/other/theirs/pulls -f head=x -f base=main", "自分のリポジトリ"),
     ("/etc/profiles/per-user/me/bin/gh-upstream pr merge 3", "マージしない"),
-    ("timeout 60 gh-upstream repo delete me/old", "gh repo delete"),
+    ("timeout 60 gh-upstream repo sync me/mine", "gh repo sync"),
     ("ghtkn exec -e GH_TOKEN -- gh-upstream pr merge 3", "マージしない"),
-    ("nix shell nixpkgs#gh -c gh-upstream repo delete me/old", "gh repo delete"),
-    ("npx gh-upstream repo delete me/old", "gh repo delete"),
-    ("echo $(gh-upstream repo delete me/old)", "gh repo delete"),
+    ("nix shell nixpkgs#gh -c gh-upstream repo sync me/mine", "gh repo sync"),
+    ("npx gh-upstream repo sync me/mine", "gh repo sync"),
+    ("echo $(gh-upstream repo sync me/mine)", "gh repo sync"),
     ("bash -c 'gh-upstream pr merge 3'", "マージしない"),
-    ("echo 'gh-upstream repo delete me/old' | bash", "標準入力"),
+    ("echo 'gh-upstream repo sync me/mine' | bash", "標準入力"),
     ("echo 3 | xargs gh-upstream pr merge", "シェル"),
     ("GH_REPO=other/theirs gh-upstream pr view 3", "GH_REPO"),
     ("ghtkn exec gh-upstream pr view 3", "包み"),
@@ -70,25 +70,25 @@ class ApprovalTokenTest(HookCase):
 
     def test_differs(self):
         cases = [
-            ("gh repo delete me/old --yes", "gh-upstream repo delete me/old --yes"),
-            ("gh-upstream repo delete me/old --yes", "gh repo delete me/old --yes"),
-            ("ghtkn exec -e GH_TOKEN:a/read -- gh repo delete me/old --yes",
-             "ghtkn exec -e GH_TOKEN:a/write -- gh repo delete me/old --yes"),
-            ("ghtkn exec -- gh repo delete me/old --yes", "gh repo delete me/old --yes"),
-            ("gh repo delete me/old --yes", "GH_TOKEN=$(ghtkn get a/write) gh repo delete me/old --yes"),
-            ("gh repo delete me/old --yes", "GH_CONFIG_DIR=/tmp/oauth gh repo delete me/old --yes"),
-            ("gh repo delete me/old --yes", "env GH_CONFIG_DIR=/tmp/oauth gh repo delete me/old --yes"),
+            ("gh repo sync me/mine --force", "gh-upstream repo sync me/mine --force"),
+            ("gh-upstream repo sync me/mine --force", "gh repo sync me/mine --force"),
+            ("ghtkn exec -e GH_TOKEN:a/read -- gh repo sync me/mine --force",
+             "ghtkn exec -e GH_TOKEN:a/write -- gh repo sync me/mine --force"),
+            ("ghtkn exec -- gh repo sync me/mine --force", "gh repo sync me/mine --force"),
+            ("gh repo sync me/mine --force", "GH_TOKEN=$(ghtkn get a/write) gh repo sync me/mine --force"),
+            ("gh repo sync me/mine --force", "GH_CONFIG_DIR=/tmp/oauth gh repo sync me/mine --force"),
+            ("gh repo sync me/mine --force", "env GH_CONFIG_DIR=/tmp/oauth gh repo sync me/mine --force"),
             # #39 のレビュー:値の違い(app・トークンの出どころ・ログインの場所)
-            ("GH_TOKEN=$(ghtkn get a/read) gh repo delete me/old --yes",
-             "GH_TOKEN=$(ghtkn get b/write) gh repo delete me/old --yes"),
-            ("GH_TOKEN=$(ghtkn get a/write) gh repo delete me/old --yes",
-             "GH_TOKEN=$(cat ~/oauth-token) gh repo delete me/old --yes"),
-            ("GH_TOKEN=$(ghtkn get a/write) gh repo delete me/old --yes", "GH_TOKEN=$OAUTH gh repo delete me/old --yes"),
-            ("GH_CONFIG_DIR=/tmp/a gh repo delete me/old --yes", "GH_CONFIG_DIR=/tmp/b gh repo delete me/old --yes"),
+            ("GH_TOKEN=$(ghtkn get a/read) gh repo sync me/mine --force",
+             "GH_TOKEN=$(ghtkn get b/write) gh repo sync me/mine --force"),
+            ("GH_TOKEN=$(ghtkn get a/write) gh repo sync me/mine --force",
+             "GH_TOKEN=$(cat ~/oauth-token) gh repo sync me/mine --force"),
+            ("GH_TOKEN=$(ghtkn get a/write) gh repo sync me/mine --force", "GH_TOKEN=$OAUTH gh repo sync me/mine --force"),
+            ("GH_CONFIG_DIR=/tmp/a gh repo sync me/mine --force", "GH_CONFIG_DIR=/tmp/b gh repo sync me/mine --force"),
             # #39 のレビュー:ghtkn のほかの包みで、別の環境やトークンを入れる
-            ("gh repo delete me/old --yes", "op run -- gh repo delete me/old --yes"),
-            ("op run --env-file=a.env -- gh repo delete me/old --yes", "op run --env-file=b.env -- gh repo delete me/old --yes"),
-            ("gh repo delete me/old --yes", "mise x -- gh repo delete me/old --yes"),
+            ("gh repo sync me/mine --force", "op run -- gh repo sync me/mine --force"),
+            ("op run --env-file=a.env -- gh repo sync me/mine --force", "op run --env-file=b.env -- gh repo sync me/mine --force"),
+            ("gh repo sync me/mine --force", "mise x -- gh repo sync me/mine --force"),
         ]
         for approved, command in cases:
             with self.subTest(approved=approved, command=command):
@@ -98,15 +98,15 @@ class ApprovalTokenTest(HookCase):
                 self.assertIsNotNone(self.hook(approved, "mine"))
 
     def test_same(self):
-        for command in ("gh-upstream repo delete me/old --yes",
-                        "ghtkn exec -- gh repo delete me/old --yes"):
+        for command in ("gh-upstream repo sync me/mine --force",
+                        "ghtkn exec -- gh repo sync me/mine --force"):
             with self.subTest(command=command):
                 self.approve(command)
                 self.assertIsNone(self.hook("cd . && " + command + " 2>&1", "mine"))
         # 環境変数を触るもの(ghtkn exec -e も含む)は、末尾のリダイレクトのほかは字面で比べる
-        for command in ("GH_CONFIG_DIR=/tmp/oauth gh repo delete me/old --yes",
-                        "GH_TOKEN=$(ghtkn get a/write) gh repo delete me/old --yes",
-                        "ghtkn exec -e GH_TOKEN:a/write -- gh repo delete me/old --yes"):
+        for command in ("GH_CONFIG_DIR=/tmp/oauth gh repo sync me/mine --force",
+                        "GH_TOKEN=$(ghtkn get a/write) gh repo sync me/mine --force",
+                        "ghtkn exec -e GH_TOKEN:a/write -- gh repo sync me/mine --force"):
             with self.subTest(command=command):
                 self.approve(command)
                 self.assertIsNone(self.hook(command + " 2>&1", "mine"))

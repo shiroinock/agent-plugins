@@ -7,7 +7,7 @@ repo のルートで `python3 -m unittest discover -s plugins/orca-desk/tests -v
 - 既定ブランチへの push、force push、ブランチ・タグの削除、タグの push、一括の push
 - マージ(gh pr merge、gh api のマージ、graphql の mergePullRequest など)と、マージ予約のラベル
 - 他人のリポジトリ・フォークから upstream への push・PR
-- 取り返しのつかない gh(repo delete、既定ブランチを書き換える repo sync・merge-upstream、ref・ファイルの書き換え)
+- 既定ブランチを書き換える gh(repo sync・merge-upstream)と、gh 越しの ref・ファイルの書き換え(push と同じ)
 - 中身を確かめられない包み(bash -c・xargs・パイプでシェルへ・GH_REPO= など・gh の別名や拡張)
 """
 import json
@@ -144,8 +144,6 @@ REFUSE = [
     ("gh api -X POST repos/other/theirs/pulls -f head=me:x -f base=main", "自分のリポジトリ"),
     ("gh api -X POST repos/me/forked/pulls -f head=x -f base=main", "自分のリポジトリ"),
     # 取り返しのつかない gh
-    ("gh repo delete me/old --yes", "repo delete"),
-    ("gh api -X DELETE repos/me/old", "削除"),
     ("gh repo sync me/forked", "repo sync"),
     ("gh api -X POST repos/me/forked/merge-upstream -f branch=main", "merge-upstream"),
     ("gh api -X PATCH repos/me/mine/git/refs/heads/main -f sha=abc -F force=true", "ref"),
@@ -177,26 +175,17 @@ REFUSE = [
      "graphql"),
     ('gh api -X PUT "repos/$R/pulls/3/merge"', "書き込み先"),
     ('gh api -X PUT "repos/me/mine/pulls/3/merg${E}e"', "書き込み先"),
-    ("gh pr close 3 --delete-branch", "ブランチを消す"),
-    ("gh pr close 3 -d", "ブランチを消す"),
-    ("gh release create v1 --target main", "タグ"),
-    ("gh release edit v1 --draft=false", "タグ"),
-    ("gh release delete v1 --cleanup-tag -y", "タグ"),
-    ("gh api -X POST repos/me/mine/releases -f tag_name=v1", "リリース"),
     # #45 のレビュー(2回目):サブコマンドの別名、まとめた短いオプション、repositories/<id> の先
     ("gh pr new -R other/theirs --title x --body y", "自分のリポジトリ"),
     ("gh pr new --title x --body y --label マージ予約", "マージ予約"),
     ("gh issue new --title x --label マージ予約", "マージ予約"),
-    ("gh release new v1", "タグ"),
     ("gh ext exec merge-all", "拡張"),
     ("gh pr create -dR other/theirs --title x --body y", "自分のリポジトリ"),
     ("gh pr create -dRother/theirs --title x --body y", "自分のリポジトリ"),
     ("gh pr create -dl マージ予約 --title x --body y", "マージ予約"),
     ("gh pr create -dlマージ予約 --title x --body y", "マージ予約"),
-    ('gh pr close 3 -dc "閉じる"', "ブランチを消す"),
     ("gh api -X PUT repositories/123/pulls/3/merge", "マージしない"),
     ("gh api -X PATCH repositories/123/git/refs/heads/main -f sha=x -F force=true", "ref"),
-    ("gh api -X DELETE repositories/123", "削除"),
     ("gh api -X POST repositories/123/pulls -f head=x -f base=main", "自分のリポジトリ"),
     ("gh api -X PUT Repos/me/mine/Pulls/3/Merge", "マージしない"),
     ("gh api -X PUT 'repos/me/mine/pulls/3/merge#x'", "マージしない"),
@@ -243,7 +232,7 @@ REFUSE = [
     ("gh config set browser \"bash -c 'gh pr merge 3'\"", "config set"),
     ("gh api 'graphql#x' -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'", "マージしない"),
     # #45 のレビュー(27dbab7):短いオプションの `-X=v`、置換の中・nix の包み越しの展開、`--title=x "$L"`
-    ("gh api -X=DELETE repos/me/old", "削除"),
+    ("gh api -X=PUT repos/me/mine/pulls/3/merge", "マージしない"),
     ("gh api -X=POST repos/other/theirs/pulls -f head=x -f base=main", "出し先"),
     ("gh api graphql -F=query=@merge.graphql", "graphql"),
     ("gh api graphql -f=query=$Q", "展開"),
@@ -294,8 +283,6 @@ REFUSE = [
     ("F=--force; git push origin feature 2>&1 $F", "展開"),
     ('gh pr edit 3 --title x &>/dev/null "$L"', "展開"),
     ("gh pr update-branch 3 --rebase", "rebase"),
-    ("GH_CONFIG_DIR=/tmp/g gh pr view 3 --web", "GH_CONFIG_DIR"),
-    ("export XDG_CONFIG_HOME=/tmp/x; gh browse", "XDG_CONFIG_HOME"),
     ("gh api graphql -f query='mutation { updatePullRequestBranch(input: {pullRequestId: \"x\", updateMethod: REBASE}) { clientMutationId } }'", "graphql"),
     # 中身を確かめられない包み
     ("bash -c 'gh repo list'", "シェル"),

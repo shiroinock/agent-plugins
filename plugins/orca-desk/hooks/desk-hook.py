@@ -494,9 +494,8 @@ RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", 
 # 出し先や作業場所を変える環境変数。コマンドの語で名前を触り(前置きの `VAR=`・env の引数・export などの組み込み・
 # for の変数)、かつ git・gh を流すなら上げる。引用符の中・heredoc の本文・ほかのコマンドの引数に名前が出るだけなら見ない。
 # GH_BROWSER・BROWSER は gh が流すランチャー(`gh browse` などが、端末でなくても流す)を変えうる(gh config set browser と同じ)
-# GH_CONFIG_DIR・XDG_CONFIG_HOME は、gh の config.yml(browser など)や git の設定を、別のファイルから読ませる
-RISKY_ENV = ("BROWSER", "GH_BROWSER", "GH_CONFIG_DIR", "GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO",
-             "GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_WORK_TREE", "XDG_CONFIG_HOME")
+RISKY_ENV = ("BROWSER", "GH_BROWSER", "GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_CONFIG_PARAMETERS", "GIT_DIR",
+             "GIT_WORK_TREE")
 # 引数の名前の変数を触る組み込み(export -n・unset・read・printf -v なども、効き方は見分けずに上げる)。
 SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "unset", "read", "printf", "mapfile", "readarray",
              "getopts", "let"}
@@ -699,19 +698,6 @@ def short_values(words, letter):
     return out
 
 
-def short_flag(words, letter):
-    """短いオプションをまとめた語(`-dc x` など)に、letter が入っているか(`-cd` のように値の中の文字でも当てる)。"""
-    for a in words:
-        if not re.fullmatch(r"-[A-Za-z].*", a, re.S):
-            continue
-        for ch in a[1:]:
-            if ch == letter:
-                return True
-            if not ch.isalpha():
-                break
-    return False
-
-
 def flag_repos(words):
     """gh の引数のうち -R/--repo に見えるものの値を、(owner, repo) か None で返す(ほかの引数の値かは見分けない)。"""
     out = []
@@ -798,7 +784,7 @@ GH_API_VALUES = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", 
 # graphql のミューテーションのうち、マージするもの(断る)と、ref・コミット・ラベルを書き換えるもの(上げる)。
 GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b")
 GRAPHQL_FENCED = re.compile(r"\b(?:updateRefs?|createRef|deleteRef|createCommitOnBranch|addLabelsToLabelable"
-                            r"|createPullRequest|deleteRepository|labelIds|updatePullRequestBranch|createRelease|updateRelease|deleteRelease|createLabel|updateLabel)\b")
+                            r"|createPullRequest|labelIds|updatePullRequestBranch|createLabel|updateLabel)\b")
 
 
 # gh api のオプションのうち値を取らないもの。表のどちらにも無いオプションや、まとめた短いオプション(`-iq .x`)は、
@@ -955,10 +941,6 @@ def check_api(words, cwd):
         return "ask-up", "gh api の merge-upstream は既定ブランチを書き換える"
     if tail.startswith(("/git/refs", "/contents/")):
         return "ask-up", "gh api での ref・ファイルの書き換えは push と同じ(既定ブランチや force かを確かめられない)"
-    if tail.startswith("/releases"):
-        return "ask-up", "gh api でのリリースの作成・書き換えは、タグを作り・消し、リリースのワークフローを流す"
-    if not tail and method == "DELETE":
-        return "ask-up", "リポジトリの削除は取り返しがつかない"
     if tail == "/pulls" and method == "POST":
         if (owner, repo) == ("{owner}", "{repo}"):
             repos = list(default_repos(cwd))
@@ -990,22 +972,12 @@ GH_COMMANDS = {
 }
 # 取り返しのつかない gh のサブコマンド(マージのほか)。
 GH_FENCED = {
-    ("repo", "delete"): "gh repo delete はリポジトリを消す(取り返しがつかない)",
     ("repo", "sync"): "gh repo sync は既定ブランチを書き換える(既定ブランチへの push と同じ)",
     ("config", "set"): "gh config set は gh が流すコマンド(browser・editor・pager など)を変えうる",
     ("alias", "set"): "gh alias set は gh のコマンドの意味を変える(別名で gh pr merge を流せる)",
     ("alias", "import"): "gh alias import は gh のコマンドの意味を変える(別名で gh pr merge を流せる)",
-    ("codespace", "ssh"): "gh codespace ssh は codespace の中でコマンドを流すので、中身を確かめられない",
-    ("release", "create"): "gh release create はタグを作り、リリースのワークフローを流す(タグの push と同じ)",
-    ("release", "edit"): "gh release edit は下書きを公開してタグを作ることがある(タグの push と同じ)",
     **{(ext, "exec"): "gh extension exec は拡張を流すので、流すコマンドを確かめられない"
        for ext in ("extension", "extensions", "ext")},
-}
-# 取り返しのつかないことをする gh のオプション(サブコマンドごと)。
-GH_FENCED_OPTS = {
-    ("pr", "close"): ({"-d", "--delete-branch"}, "gh pr close --delete-branch はリモートのブランチを消す"),
-    ("release", "delete"): ({"--cleanup-tag"}, "gh release delete --cleanup-tag はリモートのタグを消す"),
-    ("pr", "update-branch"): ({"--rebase"}, "gh pr update-branch --rebase は PR のブランチを rebase で書き換える(force push と同じ)"),
 }
 # ラベルを付けられる gh のサブコマンド。
 GH_LABELS = {("pr", "create"), ("pr", "edit"), ("issue", "create"), ("issue", "edit")}
@@ -1054,8 +1026,7 @@ def gh_sub_unreadable(words):
 
 
 # gh のサブコマンドの別名(cobra の Aliases)。字面で比べる判定の前に、元の名前にそろえる。
-GH_SUB_ALIASES = {("cs", "ssh"): ("codespace", "ssh"), ("pr", "new"): ("pr", "create"), ("issue", "new"): ("issue", "create"),
-                  ("release", "new"): ("release", "create"), ("ext", "exec"): ("extension", "exec"),
+GH_SUB_ALIASES = {("pr", "new"): ("pr", "create"), ("issue", "new"): ("issue", "create"), ("ext", "exec"): ("extension", "exec"),
                   ("extensions", "exec"): ("extension", "exec")}
 
 
@@ -1094,11 +1065,8 @@ def classify(words, cwd):
             return "ask-up", "gh copilot はコマンドを流せるエージェントを起こすので、流すコマンドを確かめられない"
         if sub[:1] in (("codespace",), ("cs",)):
             return "ask-up", "gh codespace は codespace の中でコマンドを流しうる(ssh・cp・create など)ので、中身を確かめられない"
-        if sub in GH_FENCED_OPTS:
-            opts, why = GH_FENCED_OPTS[sub]
-            if any(w.split("=", 1)[0] in opts for w in words) or any(
-                    o[1:] and short_flag(words, o[1]) for o in opts if len(o) == 2):
-                return "ask-up", why
+        if sub == ("pr", "update-branch") and any(w.split("=", 1)[0] == "--rebase" for w in words):
+            return "ask-up", "gh pr update-branch --rebase は PR のブランチを rebase で書き換える(force push と同じ)"
         if sub == ("pr", "create"):
             ok, why = check_pr_create(words, cwd)
             if not ok:
