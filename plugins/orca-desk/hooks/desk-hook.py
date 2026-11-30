@@ -901,7 +901,7 @@ MERGE_LABEL_WHY = f"{MERGE_LABEL} のラベルを付けるのは、マージと�
 
 
 def check_api(words, cwd):
-    """gh api の判定。マージ、既定ブランチやほかの ref・ファイルの書き換え、リポジトリの削除、他人のリポジトリへの
+    """gh api の判定。マージ、既定ブランチやほかの ref・ファイルの書き換え、他人のリポジトリへの
     PR、マージ予約のラベルだけを止め、ほかの書き込み(issue・コメントなど)は通す。(判定, 理由)"""
     text = " ".join(words)
     if api_unreadable(words):
@@ -912,6 +912,8 @@ def check_api(words, cwd):
     ep = re.sub(r"^https://api\.github\.com/", "", endpoint, flags=re.I).lstrip("/")
     other_host = "://" in ep
     ep = re.sub(r"/+", "/", re.split(r"[?#]", ep, maxsplit=1)[0]).rstrip("/")  # ?・# のあとは先に入らない
+    if method != "GET" and re.search(r"(?:^|/)\.\.?(?:/|$)", ep):
+        return "ask-up", "gh api の書き込み先に . や .. の段があり、サーバーがそろえた先を確かめられない(./graphql も)"
     if ep.lower() == "graphql":
         if GRAPHQL_MERGE.search(text):
             return "never", MERGE_NEVER
