@@ -958,10 +958,24 @@ def check_api(words, cwd):
     # PATCH の labels でも付けられる(PR も issue の番号で引ける)。POST /issues で作った issue も、
     # POST /pulls の issue=<n> で PR に変えられる
     issue = re.fullmatch(r"/issues(?:/[^/]+)?", tail)
-    if (labels or issue) and (MERGE_LABEL_RE.search(text) or hidden_body(words)
+    if (labels or issue) and (MERGE_LABEL_RE.search(text) or hidden_body(words) or hidden_keys(words)
                               or ((labels or "labels" in text) and ("$" in text or "`" in text))):
         return "ask-up", MERGE_LABEL_WHY
+    # 既定ブランチの付け替え(作業ブランチを既定にでき、既定への push と同じ)
+    if (not tail and ("default_branch" in text or hidden_keys(words) or hidden_body(words))) \
+            or re.fullmatch(r"/branches/[^/]+/rename", tail):
+        return "ask-up", "既定ブランチの付け替え・名前の変更は、既定ブランチへの push と同じ"
     return "ok", ""
+
+
+def hidden_keys(words):
+    """gh api のフィールドの名前(`-f key=value` の key)が、変数などで見えないか(`-f "l$K"`)。"""
+    for name, value in api_options(words):
+        if name in ("-f", "-F", "--field", "--raw-field") and value is not None:
+            key = value.split("=", 1)[0] if "=" in value else value
+            if "=" not in value or "$" in key or "`" in key:
+                return True
+    return False
 
 
 # gh の組み込みのコマンド(と、gh が最初から持つ別名)。これに無い語は gh alias や拡張で、流すコマンドを
@@ -1067,6 +1081,8 @@ def classify(words, cwd):
             return "ask-up", "gh copilot はコマンドを流せるエージェントを起こすので、流すコマンドを確かめられない"
         if sub[:1] in (("codespace",), ("cs",)):
             return "ask-up", "gh codespace は codespace の中でコマンドを流しうる(ssh・cp・create など)ので、中身を確かめられない"
+        if sub == ("repo", "edit") and any(w.split("=", 1)[0] == "--default-branch" for w in words):
+            return "ask-up", "gh repo edit --default-branch は既定ブランチを付け替える(既定ブランチへの push と同じ)"
         if sub == ("pr", "update-branch") and any(w.split("=", 1)[0] == "--rebase" for w in words):
             return "ask-up", "gh pr update-branch --rebase は PR のブランチを rebase で書き換える(force push と同じ)"
         if sub == ("pr", "create"):
