@@ -775,8 +775,9 @@ def adds_merge_label(words):
             return [x.strip() for row in csv.reader([v]) for x in row]
         except csv.Error:
             return [v]
+    # 改行を含む値は、gh(Go の csv)が最初のレコードだけを読むので、確かめられないものとして当てる
     return any(MERGE_LABEL in names(v) or MERGE_LABEL in v.split(",") or "$" in v or "`" in v
-               or ('"' in v and MERGE_LABEL in v) for v in label_values(words))
+               or "\n" in v or "\r" in v or ('"' in v and MERGE_LABEL in v) for v in label_values(words))
 
 
 # gh api のオプションのうち値を取るもの。
@@ -1531,7 +1532,9 @@ def expands_risky(command, cwd=None):
     展開(語分割・グロブ・ブレース展開)は当て、引用符の中の展開は、サブコマンドの2語にあるか、展開から始まる語が
     SAFE_VALUE_OPTS の値でも、読むだけのサブコマンドの引数でもないときに当てる。
     """
-    if not (GIT_GH_RE.search(command) or MENTIONS_GIT_GH.search(command)):
+    # 入口は、引用符と行の継ぎを外した字面で見る(`g''h`・`g"h"`・`g\<改行>h` も bash は gh と読む)
+    plain = re.sub(r"[\"'\\]", "", command.replace("\\\n", ""))
+    if not (GIT_GH_RE.search(plain) or MENTIONS_GIT_GH.search(plain)):
         return False
     stripped, bodies = strip_heredocs(command)
     subs = substitutions(stripped)
