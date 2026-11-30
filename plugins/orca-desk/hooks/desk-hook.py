@@ -1017,7 +1017,7 @@ def gh_sub_at(words):
         if words[i] in ("-R", "--repo"):
             i += 2
             continue
-        if not words[i].startswith("-"):
+        if words[i] and not words[i].startswith("-"):  # cobra は空の語を飛ばす(`gh pr "" merge` は pr merge)
             out.append(i)
         i += 1
     return out
@@ -1568,8 +1568,8 @@ def expands_risky(command, cwd=None):
             if rest[j][0] in ("-R", "--repo"):
                 j += 2
                 continue
-            if not rest[j][0].startswith("-") or rest[j][1] or rest[j][2]:
-                pos.append(j)
+            if rest[j][1] or rest[j][2] or (rest[j][0] and not rest[j][0].startswith("-")):
+                pos.append(j)  # 空の語は cobra と同じく飛ばす
             j += 1
         if pos and rest[pos[0]][0] in ("api", "help", "version", "status", "browse"):
             pos = pos[:1]  # 1語のコマンド。2語目は引数(api の叩く先の変数は check_api が見る)
