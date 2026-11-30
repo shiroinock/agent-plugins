@@ -109,7 +109,7 @@ def segments(command, names=None):
     # はコメントとして扱わない(コメントの中に隠した操作も見るため、断る側に倒す)。
     names に集合を渡すと、区切りの前置き(`VAR=`・env の引数)で触る環境変数の名前を足す。
     """
-    command = command.replace("\\\n", " ")  # 行末の \ で継いだ行は1行として見る
+    command = command.replace("\\\n", "")  # 行の継ぎ。bash と同じく消して前後をつなぐ(`gh pr mer\<改行>ge`)
     try:
         lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
         lex.whitespace = " \t\r"
