@@ -352,7 +352,7 @@ def file_names(mark, cwd, moved):
     except (OSError, UnicodeDecodeError):
         return {UNKNOWN_ENV}
     if kind == SOURCED:
-        return {n for n in RISKY_ENV if re.search(r"\b" + n + r"\b", text)}
+        return {n for n in RISKY_ENV + GH_EDITOR_ENV if re.search(r"\b" + n + r"\b", text)}
     return {m.group(1) for m in (re.match(r"\s*(?:export\s+)?(\w+)\s*=", line) for line in text.splitlines()) if m}
 
 
@@ -495,12 +495,17 @@ RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", 
 # 出し先や作業場所を変える環境変数。コマンドの語で名前を触り(前置きの `VAR=`・env の引数・export などの組み込み・
 # for の変数)、かつ git・gh を流すなら上げる。引用符の中・heredoc の本文・ほかのコマンドの引数に名前が出るだけなら見ない。
 # GH_BROWSER・BROWSER は gh が流すランチャー(`gh browse` などが、端末でなくても流す)を変えうる(gh config set browser と同じ)
-RISKY_ENV = ("BROWSER", "GH_BROWSER", "GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_CONFIG_PARAMETERS", "GIT_DIR",
-             "GIT_WORK_TREE")
+# GH_EDITOR は gh が流す editor(`gh pr comment --editor` など)を変える
+RISKY_ENV = ("BROWSER", "GH_BROWSER", "GH_EDITOR", "GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_CONFIG_PARAMETERS",
+             "GIT_DIR", "GIT_WORK_TREE")
+# gh は GH_EDITOR が無ければ、この順で editor を探す。git だけの使い方(`GIT_EDITOR=true git rebase --continue`)は
+# 止めないように、gh を流す区切りのときだけ当てる
+GH_EDITOR_ENV = ("GIT_EDITOR", "VISUAL", "EDITOR")
 # 引数の名前の変数を触る組み込み(export -n・unset・read・printf -v なども、効き方は見分けずに上げる)。
 SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "unset", "read", "printf", "mapfile", "readarray",
              "getopts", "let"}
 # コマンドの語としての git・gh(x.git や github のような語の一部には当てない)。
+GH_RE = re.compile(r"(?:^|[\s;&|(`/'\"])(?:gh-upstream|gh)(?=$|[\s;&|)`'\"])")
 GIT_GH_RE = re.compile(r"(?:^|[\s;&|(`/'\"])(?:gh-upstream|gh|git)(?=$|[\s;&|)`'\"])")
 # gh と同じ判定にかける別名(dotfiles の gh-upstream は、gh の OAuth のログインで流す gh)。
 GH_ALIASES = {"gh-upstream"}
@@ -1234,7 +1239,7 @@ def stdin_shell(command, cwd=None):
 
 
 def env_words(command):
-    """コマンドの語から、(触る環境変数の名前の集合, git・gh を流すか, cd するか) を返す。読めなければ None。
+    """コマンドの語から、(触る環境変数の名前の集合, git・gh を流すか, cd するか, gh を流すか) を返す。読めなければ None。
 
     名前は、区切りの前置き(`VAR=`・env の引数)、for の変数、export などの組み込みの引数から取る。
     包みの --env-file と source するファイルは、印(ENV_FILE・SOURCED)とパスで返す(開くのは risky_env)。
@@ -1247,7 +1252,7 @@ def env_words(command):
     subs = substitutions(command)
     if segs is None or subs is None:
         return None
-    runs = moved = False
+    runs = moved = runs_gh = False
     for words in segs:
         head = os.path.basename(words[0])
         if head == "printf":  # printf は -v の値だけが変数
@@ -1258,6 +1263,9 @@ def env_words(command):
                 any(os.path.basename(a) in {"git", "gh"} | GH_ALIASES for a in words[1:])
                 or GIT_GH_RE.search(" ".join(words[1:])))):
             runs = True
+        if head in {"gh"} | GH_ALIASES or (head in SHELLS and (
+                any(os.path.basename(a) in {"gh"} | GH_ALIASES for a in words[1:]) or GH_RE.search(" ".join(words[1:])))):
+            runs = runs_gh = True
         if head in ("source", ".") and len(words) > 1:
             names.add(SOURCED + words[1])
         if head in ("cd", "pushd"):
@@ -1269,6 +1277,7 @@ def env_words(command):
                     names |= inner[0]
                     runs = runs or inner[1]
                     moved = moved or inner[2]
+                    runs_gh = runs_gh or inner[3]
     for body in bodies + subs:
         inner = env_words(body)
         if inner is None:
@@ -1276,7 +1285,8 @@ def env_words(command):
         names |= inner[0]
         runs = runs or inner[1]
         moved = moved or inner[2]
-    return names, runs, moved
+        runs_gh = runs_gh or inner[3]
+    return names, runs, moved, runs_gh
 
 
 def risky_env(command, cwd=None):
@@ -1291,7 +1301,7 @@ def risky_env(command, cwd=None):
     names = set()
     for n in got[0]:
         names |= file_names(n, cwd, got[2]) if n.startswith((ENV_FILE, SOURCED)) else {n}
-    return bool(names & (set(RISKY_ENV) | {UNKNOWN_ENV}))
+    return bool(names & (set(RISKY_ENV) | {UNKNOWN_ENV} | (set(GH_EDITOR_ENV) if got[3] else set())))
 
 
 def shell_expands(command):
@@ -1614,7 +1624,7 @@ WHOLE_CHECKS = (
     ("__stdin_shell__", stdin_shell, "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"),
     ("__expands__", expands_risky, "gh・git push のサブコマンドやオプションが、シェルの展開(変数・コマンド置換・グロブ)で変わりうるので確かめられない"),
     ("__graphql_expands__", graphql_expands, "gh api graphql の本文に、シェルが展開する変数・コマンド置換が入りうるので中身を確かめられない"),
-    ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh は、出し先や gh が流すコマンドを確かめられない"),
+    ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh と、{'・'.join(GH_EDITOR_ENV)} を触るコマンドの gh は、出し先や gh が流すコマンドを確かめられない"),
 )
 
 

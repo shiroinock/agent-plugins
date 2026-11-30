@@ -105,6 +105,9 @@ PASS = [
     "grep -rn gh \"$DIR\"",
     "rg -n git \"$F\"",
     "gh pr update-branch 3",
+    # #45 のレビュー(2bc217f):git だけに editor を渡すのは止めない
+    "GIT_EDITOR=true git rebase --continue",
+    "EDITOR=vim git commit",
 ]
 
 # 止めるもの。2つ目は理由の文に入るはずの言葉。
@@ -322,6 +325,11 @@ REFUSE = [
     ("gh my-alias 3", "別名"),
     ("gh co-merge 3", "別名"),
     ("gh extension exec merge-all", "拡張"),
+    # #45 のレビュー(2bc217f):gh が流す editor を変える環境変数
+    ("GH_EDITOR='sh -c \"gh pr merge 3 --squash\"' gh pr comment 3 --editor", "GH_EDITOR"),
+    ("EDITOR=x gh issue create --editor", "EDITOR"),
+    ("export VISUAL=x; gh pr comment 3 --editor", "VISUAL"),
+    ("GIT_EDITOR=x gh pr create --editor", "GIT_EDITOR"),
 ]
 
 
