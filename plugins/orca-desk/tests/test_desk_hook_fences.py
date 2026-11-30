@@ -96,6 +96,13 @@ PASS = [
     "gh pr view 3 --json files --jq .files[].path",
     "gh api repos/me/mine/pulls/3/comments --paginate > \"$OUT\"",
     "gh pr create --title x --body y > \"$LOG\" 2>&1",
+    # #45 のレビュー(7f7d997):読むだけの gh search・ruleset の展開、引数に gh・git を書いただけのコマンド
+    "gh search issues \"$Q\"",
+    "gh search prs $Q",
+    "gh ruleset view $ID",
+    "grep -rn gh \"$DIR\"",
+    "rg -n git \"$F\"",
+    "gh pr update-branch 3",
 ]
 
 # 止めるもの。2つ目は理由の文に入るはずの言葉。
@@ -281,6 +288,15 @@ REFUSE = [
     ("gh pr edit 3 --title x > \"$OUT\" $L", "展開"),
     ("gh codespace cp -e 'remote:$(gh pr merge 3)' .", "codespace"),
     ("gh cs create -R me/mine", "codespace"),
+    # #45 のレビュー(7f7d997):2>&1 などのあとの展開、gh 越しの rebase
+    ('S=merge; gh pr 2>&1 "$S" 3', "展開"),
+    ("L=--add-label=マージ予約; gh pr edit 3 --title x 2>&1 $L", "展開"),
+    ("F=--force; git push origin feature 2>&1 $F", "展開"),
+    ('gh pr edit 3 --title x &>/dev/null "$L"', "展開"),
+    ("gh pr update-branch 3 --rebase", "rebase"),
+    ("GH_CONFIG_DIR=/tmp/g gh pr view 3 --web", "GH_CONFIG_DIR"),
+    ("export XDG_CONFIG_HOME=/tmp/x; gh browse", "XDG_CONFIG_HOME"),
+    ("gh api graphql -f query='mutation { updatePullRequestBranch(input: {pullRequestId: \"x\", updateMethod: REBASE}) { clientMutationId } }'", "graphql"),
     # 中身を確かめられない包み
     ("bash -c 'gh repo list'", "シェル"),
     ("echo 3 | xargs gh pr view", "シェル"),

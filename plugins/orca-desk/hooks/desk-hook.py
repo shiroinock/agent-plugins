@@ -494,8 +494,9 @@ RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", 
 # 出し先や作業場所を変える環境変数。コマンドの語で名前を触り(前置きの `VAR=`・env の引数・export などの組み込み・
 # for の変数)、かつ git・gh を流すなら上げる。引用符の中・heredoc の本文・ほかのコマンドの引数に名前が出るだけなら見ない。
 # GH_BROWSER・BROWSER は gh が流すランチャー(`gh browse` などが、端末でなくても流す)を変えうる(gh config set browser と同じ)
-RISKY_ENV = ("BROWSER", "GH_BROWSER", "GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_CONFIG_PARAMETERS", "GIT_DIR",
-             "GIT_WORK_TREE")
+# GH_CONFIG_DIR・XDG_CONFIG_HOME は、gh の config.yml(browser など)や git の設定を、別のファイルから読ませる
+RISKY_ENV = ("BROWSER", "GH_BROWSER", "GH_CONFIG_DIR", "GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO",
+             "GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_WORK_TREE", "XDG_CONFIG_HOME")
 # 引数の名前の変数を触る組み込み(export -n・unset・read・printf -v なども、効き方は見分けずに上げる)。
 SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "unset", "read", "printf", "mapfile", "readarray",
              "getopts", "let"}
@@ -797,7 +798,7 @@ GH_API_VALUES = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", 
 # graphql のミューテーションのうち、マージするもの(断る)と、ref・コミット・ラベルを書き換えるもの(上げる)。
 GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b")
 GRAPHQL_FENCED = re.compile(r"\b(?:updateRefs?|createRef|deleteRef|createCommitOnBranch|addLabelsToLabelable"
-                            r"|createPullRequest|deleteRepository|labelIds|createRelease|updateRelease|deleteRelease|createLabel|updateLabel)\b")
+                            r"|createPullRequest|deleteRepository|labelIds|updatePullRequestBranch|createRelease|updateRelease|deleteRelease|createLabel|updateLabel)\b")
 
 
 # gh api のオプションのうち値を取らないもの。表のどちらにも無いオプションや、まとめた短いオプション(`-iq .x`)は、
@@ -1004,6 +1005,7 @@ GH_FENCED = {
 GH_FENCED_OPTS = {
     ("pr", "close"): ({"-d", "--delete-branch"}, "gh pr close --delete-branch はリモートのブランチを消す"),
     ("release", "delete"): ({"--cleanup-tag"}, "gh release delete --cleanup-tag はリモートのタグを消す"),
+    ("pr", "update-branch"): ({"--rebase"}, "gh pr update-branch --rebase は PR のブランチを rebase で書き換える(force push と同じ)"),
 }
 # ラベルを付けられる gh のサブコマンド。
 GH_LABELS = {("pr", "create"), ("pr", "edit"), ("issue", "create"), ("issue", "edit")}
@@ -1459,15 +1461,20 @@ def raw_segments(command):
             flush()
             i += 1
             continue
-        if c in ";&|()<>\n":
+        if c in "<>" or (c == "&" and command[i + 1:i + 2] == ">"):
+            # `>&`・`&>`・`>|`・`<&`・`>>` は1つのリダイレクト(segments と同じく、& や | で区切りを切らない)
             flush()
-            if c in "<>":
-                redir = True
-            else:
-                redir = False
-                if words:
-                    segs.append(words)
-                words = []
+            redir = True
+            i += 1
+            while i < n and command[i] in "<>&|":
+                i += 1
+            continue
+        if c in ";&|()\n":
+            flush()
+            redir = False
+            if words:
+                segs.append(words)
+            words = []
             i += 1
             continue
         if c in "*?[":
@@ -1503,7 +1510,12 @@ SAFE_VALUE_OPTS = {"--body", "-b", "--title", "-t", "--jq", "-q", "--template", 
 GH_READ_SUBS = {("pr", "view"), ("pr", "list"), ("pr", "checks"), ("pr", "diff"), ("pr", "status"),
                 ("issue", "view"), ("issue", "list"), ("issue", "status"), ("run", "view"), ("run", "list"),
                 ("run", "watch"), ("repo", "view"), ("release", "view"), ("release", "list"),
-                ("workflow", "view"), ("workflow", "list"), ("label", "list"), ("auth", "status")}
+                ("workflow", "view"), ("workflow", "list"), ("label", "list"), ("auth", "status"),
+                # 0.3.12 の GH_READ にあったもの(と、同じく読むだけのもの)
+                ("search", "issues"), ("search", "prs"), ("search", "code"), ("search", "repos"),
+                ("search", "commits"), ("ruleset", "list"), ("ruleset", "view"), ("ruleset", "check"),
+                ("rs", "list"), ("rs", "view"), ("rs", "check"), ("repo", "list"), ("gist", "list"),
+                ("gist", "view")}
 
 
 def gh_git_args(seg):
@@ -1513,8 +1525,6 @@ def gh_git_args(seg):
     後ろの部分と重ならない(env -S の中など)のに git・gh を流すときは "__any__"(展開があれば当てる)。
     """
     texts = [w[0] for w in seg]
-    lits = [os.path.basename(t) for t in texts]
-    k = next((j for j, x in enumerate(lits) if x in ("gh", "git") or x in GH_ALIASES), None)
     inner = strip_wrappers(texts)
     if inner and os.path.basename(inner[0]) in {"gh", "git"} | GH_ALIASES:
         head = "git" if os.path.basename(inner[0]) == "git" else "gh"
@@ -1522,9 +1532,7 @@ def gh_git_args(seg):
         if n == 0 or texts[len(texts) - n:] == list(inner[1:]):
             return head, seg[len(seg) - n:] if n else []
         return "__any__" if any(w[1] or w[2] for w in seg) else None
-    if k is None:
-        return None
-    return ("git" if lits[k] == "git" else "gh"), seg[k + 1:]
+    return None  # 頭でない引数の gh・git(`grep -rn gh "$DIR"`)は見ない
 
 
 def expands_risky(command, cwd=None):
