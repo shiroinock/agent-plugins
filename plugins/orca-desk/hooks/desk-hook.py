@@ -1431,6 +1431,8 @@ def raw_segments(command):
             continue
         if c in "<>" or (c == "&" and command[i + 1:i + 2] == ">"):
             # `>&`・`&>`・`>|`・`<&`・`>>` は1つのリダイレクト(segments と同じく、& や | で区切りを切らない)
+            if started and "".join(cur).isdigit() and not (unq or qexp):
+                cur, started = [], False  # `2>&1` の fd の数字は語でない(bash・segments と同じ)
             flush()
             redir = True
             i += 1

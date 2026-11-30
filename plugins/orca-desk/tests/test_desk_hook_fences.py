@@ -279,6 +279,8 @@ REFUSE = [
     ("gh cs create -R me/mine", "codespace"),
     # #45 のレビュー(7f7d997):2>&1 などのあとの展開、gh 越しの rebase
     ('S=merge; gh pr 2>&1 "$S" 3', "展開"),
+    ('S=erge; gh pr 2>&1 m"$S" 3', "展開"),
+    ('S=erge; gh pr 2>/dev/null m"$S" 3', "展開"),
     ("L=--add-label=マージ予約; gh pr edit 3 --title x 2>&1 $L", "展開"),
     ("F=--force; git push origin feature 2>&1 $F", "展開"),
     ('gh pr edit 3 --title x &>/dev/null "$L"', "展開"),
