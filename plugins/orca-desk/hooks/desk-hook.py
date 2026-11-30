@@ -1493,7 +1493,7 @@ GH_VALUE_OPTS = {"-R", "--repo", "--add-label", "--remove-label", "-l", "--label
                  "-T", "--template", "--json", "-L", "--limit", "-s", "--state", "-S", "--search", "-A", "--author",
                  "-F", "--body-file", "--recover", "--app"}
 SAFE_VALUE_OPTS = {"--body", "-b", "--title", "-t", "--jq", "-q", "--template", "--comment", "-c", "--notes",
-                   "--body-file", "--message"}
+                   "--body-file", "-F", "--message"}
 # 読むだけのサブコマンド。位置引数が引用符の中の変数でもよい(1語の値のまま、旗になっても害が無い)。
 GH_READ_SUBS = {("pr", "view"), ("pr", "list"), ("pr", "checks"), ("pr", "diff"), ("pr", "status"),
                 ("issue", "view"), ("issue", "list"), ("issue", "status"), ("run", "view"), ("run", "list"),

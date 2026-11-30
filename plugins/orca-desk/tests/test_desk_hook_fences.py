@@ -90,6 +90,8 @@ PASS = [
     "gh pr create --base main --title \"$T\" --body \"$B\"",
     "gh pr edit 3 --add-label bug --body \"$B\"",
     "gh pr create --draft --title \"$T\"",
+    "gh pr edit 3 -F \"$F\"",
+    "gh pr create -t x -F \"$F\"",
     # #45 のレビュー(c327487):読むだけの gh の引用符の外の展開、リダイレクトの先
     "for n in 1 2 3; do gh pr view $n; done",
     "gh run view $RUN_ID --log-failed",
