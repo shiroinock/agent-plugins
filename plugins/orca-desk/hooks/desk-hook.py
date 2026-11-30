@@ -109,7 +109,8 @@ def segments(command, names=None):
     # はコメントとして扱わない(コメントの中に隠した操作も見るため、断る側に倒す)。
     names に集合を渡すと、区切りの前置き(`VAR=`・env の引数)で触る環境変数の名前を足す。
     """
-    command = command.replace("\\\n", "")  # 行の継ぎ。bash と同じく消して前後をつなぐ(`gh pr mer\<改行>ge`)
+    # 行の継ぎ。bash と同じく消して前後をつなぐ(`gh pr mer\<改行>ge`)。`\\` で終わる行は継がない
+    command = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", command)
     try:
         lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
         lex.whitespace = " \t\r"
@@ -1069,12 +1070,12 @@ def classify(words, cwd):
                 return "ask-up", why
     elif head == "gh":
         sub = gh_sub(words)
+        if sub == ("pr", "merge"):
+            return "never", MERGE_NEVER  # サブコマンドの前のオプション(`gh pr --squash=true merge 3`)より先に見る
         if gh_sub_unreadable(words):
             return "ask-up", "gh のサブコマンドの前にオプションがあり、どのコマンドが流れるか確かめられない"
         if sub[:1] and sub[0] not in GH_COMMANDS:
             return "ask-up", f"gh {sub[0]} は gh の別名か拡張なので、流すコマンドを確かめられない"
-        if sub == ("pr", "merge"):
-            return "never", MERGE_NEVER
         if sub in GH_FENCED:
             return "ask-up", GH_FENCED[sub]
         if sub[:1] == ("copilot",):
@@ -1580,19 +1581,23 @@ def expands_risky(command, cwd=None):
         # オプションと値を前から組にして読む。安全なオプション(`=` の無い `--title` など)の次の語は、`-` で
         # 始まっても pflag が値として読むので飛ばす(`--body --title "$L"` の "$L" は新しい語)。`--title=x "$L"`
         # の "$L" も新しい語。展開を持つ語は、展開から始まるか `-` で始まる(`"-$X"`・`"--add-$L"`)なら当てる
+        # 安全なオプションでも、サブコマンドによっては値を取らない旗(`gh repo edit --template` は bool)。
+        # 硬い柵のある repo edit では飛ばさず、--template は値を取る create のときだけ飛ばす
+        safe = set() if sub == ("repo", "edit") else (
+            SAFE_VALUE_OPTS if sub in (("pr", "create"), ("issue", "create")) else SAFE_VALUE_OPTS - {"--template"})
         j = last + 1
         while j < len(rest):
             w = rest[j]
-            if w[0] in GH_VALUE_OPTS - SAFE_VALUE_OPTS and not w[2]:
+            if w[0] in GH_VALUE_OPTS - safe and not w[2]:
                 j += 1  # 次の語はこのオプションの値。値そのものは下の判定にかける(安全なオプションの名前でも)
                 if j < len(rest) and rest[j][2] and (rest[j][3] or rest[j][0].startswith("-")):
                     return True
                 j += 1
                 continue
-            if w[0] in SAFE_VALUE_OPTS and not w[2]:
+            if w[0] in safe and not w[2]:
                 j += 2
                 continue
-            if "=" in w[0] and w[0].split("=", 1)[0] in SAFE_VALUE_OPTS:
+            if "=" in w[0] and w[0].split("=", 1)[0] in safe:
                 j += 1  # `--body="$(cat body.md)"`:引用符の中の展開は値のまま(引用符の外の展開は上で当てた)
                 continue
             if w[2] and (w[3] or w[0].startswith("-")):
