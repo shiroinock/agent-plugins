@@ -112,6 +112,8 @@ PASS = [
     "gh api 'repos/{owner}/{repo}/branches/{branch}'",
     "gh issue edit 5 --add-assignee @me",
     "gh api -X POST repos/me/mine/issues/5/assignees -f 'assignees[]=me'",
+    "gh issue develop 3 --list",
+    "gh repo create me/newrepo --private",
 ]
 
 # 止めるもの。2つ目は理由の文に入るはずの言葉。
@@ -360,6 +362,12 @@ REFUSE = [
     ('S=merge; $(true)gh pr "$S" 3', "展開"),
     ('S=merge; gh$E pr "$S" 3', "展開"),
     ('S=merge; true a\\\\\ngh pr "$S" 3', "展開"),
+    # #45 の手元の /code-review(4c4391b):他人の名前空間への push・ブランチの作成
+    ("gh repo create other/newrepo --public --source=. --push", "repo create"),
+    ("gh repo new other/newrepo --private --source . --remote up --push", "repo create"),
+    ("gh issue develop 3 -R other/theirs --name feature-x --base main", "issue develop"),
+    ("gh api graphql -f query='mutation { createLinkedBranch(input: {issueId: \"x\", oid: \"y\"}) { clientMutationId } }'", "graphql"),
+    ("gh api -X PATCH repos/me/mine/git/ref/heads/main -f sha=x -F force=true", "ref"),
 ]
 
 

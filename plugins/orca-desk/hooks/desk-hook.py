@@ -808,7 +808,7 @@ GH_API_VALUES = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", 
 # graphql のミューテーションのうち、マージするもの(断る)と、ref・コミット・ラベルを書き換えるもの(上げる)。
 GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b")
 GRAPHQL_FENCED = re.compile(r"\b(?:updateRefs?|createRef|deleteRef|createCommitOnBranch|addLabelsToLabelable"
-                            r"|createPullRequest|revertPullRequest|replaceActorsForAssignable|addAssigneesToAssignable"
+                            r"|createPullRequest|revertPullRequest|createLinkedBranch|replaceActorsForAssignable|addAssigneesToAssignable"
                             r"|assigneeIds|labelIds|updatePullRequestBranch|createLabel|updateLabel)\b")
 
 
@@ -970,7 +970,7 @@ def check_api(words, cwd):
         return "never", MERGE_NEVER
     if tail == "/merge-upstream":
         return "ask-up", "gh api の merge-upstream は既定ブランチを書き換える"
-    if tail.startswith(("/git/refs", "/contents/")):
+    if re.match(r"/git/refs?(?:/|$)", tail) or tail.startswith("/contents/"):
         return "ask-up", "gh api での ref・ファイルの書き換えは push と同じ(既定ブランチや force かを確かめられない)"
     if tail == "/pulls" and method == "POST":
         if (owner, repo) == ("{owner}", "{repo}"):
@@ -1079,7 +1079,7 @@ def gh_sub_unreadable(words):
 
 # gh のサブコマンドの別名(cobra の Aliases)。字面で比べる判定の前に、元の名前にそろえる。
 GH_SUB_ALIASES = {("pr", "new"): ("pr", "create"), ("issue", "new"): ("issue", "create"), ("ext", "exec"): ("extension", "exec"),
-                  ("extensions", "exec"): ("extension", "exec")}
+                  ("extensions", "exec"): ("extension", "exec"), ("repo", "new"): ("repo", "create")}
 
 
 def gh_sub(words):
@@ -1121,6 +1121,10 @@ def classify(words, cwd):
             return "ask-up", "gh codespace は codespace の中でコマンドを流しうる(ssh・cp・create など)ので、中身を確かめられない"
         if sub == ("repo", "edit") and any(w.split("=", 1)[0] == "--default-branch" for w in words):
             return "ask-up", "gh repo edit --default-branch は既定ブランチを付け替える(既定ブランチへの push と同じ)"
+        if sub == ("repo", "create") and any(re.match(r"--push(?:=|$)", w) for w in words):
+            return "ask-up", "gh repo create --push は作ったリポジトリに push する(作る先を確かめない)"
+        if sub == ("issue", "develop") and not any(w in ("-l", "--list") or w.startswith("--list=") for w in words):
+            return "ask-up", "gh issue develop は issue のリポジトリにブランチを作る(出し先を確かめない)"
         if sub == ("pr", "update-branch") and any(w.split("=", 1)[0] == "--rebase" for w in words):
             return "ask-up", "gh pr update-branch --rebase は PR のブランチを rebase で書き換える(force push と同じ)"
         if sub == ("pr", "create"):
