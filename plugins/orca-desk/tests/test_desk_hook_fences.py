@@ -393,6 +393,14 @@ REFUSE = [
     ("git push origin feature && gh pr checkout 3", "git push"),
     ("gh repo clone other/theirs sub && cd sub && git push origin feature", "git push"),
     ("git clone https://github.com/other/theirs sub && git -C sub push origin feature", "git push"),
+    # #45 の手元の /code-review(66e8343):repo create --clone、clone のあとの pr create・{owner}/{repo}、submodule・worktree
+    ("gh repo create other/docs --private --clone && cd docs && git push -u origin HEAD", "git push"),
+    ("gh repo create other/docs --private --clone=true && cd docs && git push -u origin HEAD", "git push"),
+    ("gh repo clone other/theirs empty && cd empty && gh pr create -t x -b y --head me:feature", "gh pr create"),
+    ("gh repo fork other/theirs --clone -- empty && cd empty && gh pr create -t x -b y", "gh pr create"),
+    ("gh repo clone other/theirs empty && cd empty && gh api -X POST 'repos/{owner}/{repo}/pulls' -f head=me:feature -f base=main", "gh pr create"),
+    ("git submodule add https://github.com/other/theirs sub && cd sub && git push", "git push"),
+    ("git worktree add ../w origin/main && cd ../w && git push origin HEAD", "git push"),
 ]
 
 

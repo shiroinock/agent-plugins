@@ -1686,28 +1686,36 @@ GH_RETARGETS = {("pr", "checkout"), ("pr", "co"), ("repo", "fork"), ("repo", "se
 
 
 def retargets_push(command, cwd=None):
-    """同じコマンドの中に、push の先を変える gh(`gh pr checkout`・`gh repo fork` など)か `git clone` と、git push の
-    両方があるか。ループ・関数・コマンド置換で流す順が変わるので、字面の順は見ない。"""
-    moved = pushes = False
+    """同じコマンドの中に、push・PR の先を変えるもの(`gh pr checkout`・`gh repo fork`・`gh repo create --clone`・
+    `git clone`・`git submodule add`・`git worktree add` など)と、流す前の状態で出し先を読む書き込み(`git push`・
+    `gh pr create`・`{owner}/{repo}` を使う `gh api`)の両方があるか。ループ・関数・コマンド置換で流す順が
+    変わるので、字面の順は見ない。"""
+    moved = writes = False
     for words, _, _ in judged(command, cwd) or []:
         inner = strip_wrappers([w for w in words if not w.startswith("__via__:")]) or words
         head = os.path.basename(inner[0]) if inner else ""
-        if head in {"gh"} | GH_ALIASES and gh_sub(inner) in GH_RETARGETS and (
-                gh_sub(inner) != ("repo", "set-default")
-                or any(not w.startswith("-") for w in inner[gh_sub_at(inner)[-1] + 1:])):
-            moved = True
-        elif head == "git" and "clone" in inner[1:]:
+        if head in {"gh"} | GH_ALIASES:
+            sub = gh_sub(inner)
+            at = gh_sub_at(inner)
+            rest = inner[at[-1] + 1:] if at else []
+            if (sub in GH_RETARGETS and (sub != ("repo", "set-default") or any(not w.startswith("-") for w in rest))) \
+                    or (sub == ("repo", "create") and any(w.split("=", 1)[0] in ("--clone", "-c") for w in rest)):
+                moved = True
+            elif sub == ("pr", "create") or (sub[:1] == ("api",) and any("{owner}" in w or "{repo}" in w for w in rest)):
+                writes = True
+        elif head == "git" and (any(w in ("clone", "submodule") for w in inner[1:])
+                                or ("worktree" in inner[1:] and "add" in inner[1:])):
             moved = True
         elif head == "git" and "push" in inner[1:]:
-            pushes = True
-    return moved and pushes
+            writes = True
+    return moved and writes
 
 
 WHOLE_CHECKS = (
     ("__stdin_shell__", stdin_shell, "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"),
     ("__expands__", expands_risky, "gh・git push のサブコマンドやオプションが、シェルの展開(変数・コマンド置換・グロブ)で変わりうるので確かめられない"),
     ("__graphql_expands__", graphql_expands, "gh api graphql の本文に、シェルが展開する変数・コマンド置換が入りうるので中身を確かめられない"),
-    ("__retargets_push__", retargets_push, "gh pr checkout・gh repo fork・gh repo set-default・gh repo clone・git clone と同じコマンドの git push は、流す前の状態で push の先を確かめられない"),
+    ("__retargets_push__", retargets_push, "gh pr checkout・gh repo fork・gh repo set-default・gh repo clone・gh repo create --clone・git clone などと同じコマンドの git push・gh pr create・{owner}/{repo} の gh api は、流す前の状態で出し先を確かめられない"),
     ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh と、{'・'.join(GH_EDITOR_ENV)} を触るコマンドの gh は、出し先や gh が流すコマンドを確かめられない"),
 )
 
