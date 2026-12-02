@@ -756,13 +756,6 @@ def develop_lists(words):
     return listing
 
 
-def pr_repos(words, cwd):
-    """PR を指す gh のコマンドの、PR のリポジトリになりうるもの(-R、PR の URL、既定のリポジトリ)。"""
-    urls = [(m.group(1), m.group(2)) for m in (
-        re.match(r"(?:https?://)?github\.com/([^/\s]+)/([^/\s]+)/pull/", w, re.I) for w in words) if m]
-    return flag_repos(words) + urls + list(default_repos(cwd))
-
-
 def check_pr_create(words, cwd):
     # 引数を全部は読まないので、-R に見えるものがタイトルなどの値だったときに備え、既定のリポジトリも見る
     if not all_own(flag_repos(words) + list(default_repos(cwd))):
@@ -994,7 +987,9 @@ def check_api(words, cwd):
         return "ask-up", "gh api の merge-upstream は既定ブランチを書き換える"
     if re.match(r"/git/refs?(?:/|$)", tail) or tail.startswith("/contents/"):
         return "ask-up", "gh api での ref・ファイルの書き換えは push と同じ(既定ブランチや force かを確かめられない)"
-    if tail == "/pulls" and method == "POST" or re.fullmatch(r"/pulls/[^/]+/update-branch", tail):
+    if re.fullmatch(r"/pulls/[^/]+/update-branch", tail):
+        return "ask-up", "gh api の update-branch は PR の head のブランチ(他人のフォークのこともある)に書き込む(push と同じ)"
+    if tail == "/pulls" and method == "POST":
         if (owner, repo) == ("{owner}", "{repo}"):
             repos = list(default_repos(cwd))
         elif "{" in owner + repo:
@@ -1050,6 +1045,8 @@ GH_FENCED = {
     ("alias", "import"): "gh alias import は gh のコマンドの意味を変える(別名で gh pr merge を流せる)",
     **{(ext, "exec"): "gh extension exec は拡張を流すので、流すコマンドを確かめられない"
        for ext in ("extension", "extensions", "ext")},
+    # PR の head のブランチ(他人のフォークのこともある)にマージコミットを書く。head のリポジトリはコマンドから分からない
+    ("pr", "update-branch"): "gh pr update-branch は PR の head のブランチ(他人のフォークのこともある)に書き込む(push と同じ)",
     # PR を立てる先を、元の PR(番号・URL・ブランチ)のリポジトリから決めるので、pr create のようには確かめない
     ("pr", "revert"): "gh pr revert は元の PR のリポジトリに revert の PR を立てる(出し先を確かめられない)",
 }
@@ -1147,11 +1144,8 @@ def classify(words, cwd):
             return "ask-up", "gh repo create --push は作ったリポジトリに push する(作る先を確かめない)"
         if sub == ("issue", "develop") and not develop_lists(words):
             return "ask-up", "gh issue develop は issue のリポジトリにブランチを作る(出し先を確かめない)"
-        if sub == ("pr", "update-branch") and any(w.split("=", 1)[0] == "--rebase" for w in words):
-            return "ask-up", "gh pr update-branch --rebase は PR のブランチを rebase で書き換える(force push と同じ)"
-        if sub == ("pr", "update-branch") and not all_own(pr_repos(words, cwd)):
-            return "ask-up", ("gh pr update-branch は PR のブランチにマージコミットを書く(push と同じ)。"
-                              "PR のリポジトリが自分のもの(フォーク以外)ではない(または確かめられなかった)")
+        if sub == ("repo", "set-default") and any(not w.startswith("-") for w in words[gh_sub_at(words)[-1] + 1:]):
+            return "ask-up", "gh repo set-default は、あとの gh pr create・{owner}/{repo} などの出し先を変える"
         if sub == ("pr", "create"):
             ok, why = check_pr_create(words, cwd)
             if not ok:
@@ -1686,10 +1680,29 @@ def expands_risky(command, cwd=None):
 
 
 # コマンド全体を見る判定。区切りごとの判定では見えないもの。(控えで比べるときの印, 当たるか, 理由)
+# push の先(追跡ブランチ・remote)を変える gh のサブコマンド。check_push は流す前の設定で push の先を読む
+GH_RETARGETS = {("pr", "checkout"), ("pr", "co"), ("repo", "fork"), ("repo", "set-default")}
+
+
+def retargets_push(command, cwd=None):
+    """同じコマンドの中で、push の先を変える gh(`gh pr checkout`・`gh repo fork` など)のあとに git push があるか。"""
+    parts = judged(command, cwd)
+    moved = False
+    for words, _, _ in parts or []:
+        inner = strip_wrappers(words) or words
+        head = os.path.basename(inner[0]) if inner else ""
+        if head in {"gh"} | GH_ALIASES and gh_sub(inner) in GH_RETARGETS:
+            moved = True
+        elif moved and head == "git" and "push" in inner[1:]:
+            return True
+    return False
+
+
 WHOLE_CHECKS = (
     ("__stdin_shell__", stdin_shell, "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"),
     ("__expands__", expands_risky, "gh・git push のサブコマンドやオプションが、シェルの展開(変数・コマンド置換・グロブ)で変わりうるので確かめられない"),
     ("__graphql_expands__", graphql_expands, "gh api graphql の本文に、シェルが展開する変数・コマンド置換が入りうるので中身を確かめられない"),
+    ("__retargets_push__", retargets_push, "gh pr checkout・gh repo fork・gh repo set-default のあとの git push は、流す前の設定で push の先を確かめられない"),
     ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh と、{'・'.join(GH_EDITOR_ENV)} を触るコマンドの gh は、出し先や gh が流すコマンドを確かめられない"),
 )
 

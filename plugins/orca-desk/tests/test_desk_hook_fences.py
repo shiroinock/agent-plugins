@@ -104,7 +104,6 @@ PASS = [
     "gh ruleset view $ID",
     "grep -rn gh \"$DIR\"",
     "rg -n git \"$F\"",
-    "gh pr update-branch 3",
     # #45 のレビュー(2bc217f):git だけに editor を渡すのは止めない
     "GIT_EDITOR=true git rebase --continue",
     "EDITOR=vim git commit",
@@ -114,7 +113,9 @@ PASS = [
     "gh api -X POST repos/me/mine/issues/5/assignees -f 'assignees[]=me'",
     "gh issue develop 3 --list",
     "gh issue develop 3 --list=true",
-    "gh api -X PUT repos/me/mine/pulls/3/update-branch",
+    "gh repo set-default --view",
+    "gh pr checkout 3 && git status",
+    "git push origin feature && gh pr checkout 3",
     "gh repo create me/newrepo --private",
 ]
 
@@ -318,12 +319,12 @@ REFUSE = [
     ('gh pr "" merge --squash', "マージしない"),
     ('gh "" pr merge 3', "マージしない"),
     ("gh pr '' edit --add-label マージ予約", "マージ予約"),
-    ('gh pr "" update-branch --rebase', "rebase"),
+    ('gh pr "" update-branch --rebase', "update-branch"),
     ("echo a\\\\\ngh pr merge 3", "マージしない"),
     ("L=--add-label=マージ予約; gh pr edit 3 --title x 2>&1 $L", "展開"),
     ("F=--force; git push origin feature 2>&1 $F", "展開"),
     ('gh pr edit 3 --title x &>/dev/null "$L"', "展開"),
-    ("gh pr update-branch 3 --rebase", "rebase"),
+    ("gh pr update-branch 3 --rebase", "update-branch"),
     ("gh api graphql -f query='mutation { updatePullRequestBranch(input: {pullRequestId: \"x\", updateMethod: REBASE}) { clientMutationId } }'", "graphql"),
     # 中身を確かめられない包み
     ("bash -c 'gh repo list'", "シェル"),
@@ -375,7 +376,14 @@ REFUSE = [
     ("gh issue develop 3 -R other/theirs -n -l", "issue develop"),
     ("gh pr update-branch 3 -R other/theirs", "update-branch"),
     ("gh pr update-branch https://github.com/other/theirs/pull/3", "update-branch"),
-    ("gh api -X PUT repos/other/theirs/pulls/3/update-branch", "出し先"),
+    ("gh api -X PUT repos/other/theirs/pulls/3/update-branch", "update-branch"),
+    # #45 の手元の /code-review(821fc48):head が他人のフォークの PR の update-branch、set-default、push の先を変える gh のあとの push
+    ("gh pr update-branch 3", "update-branch"),
+    ("gh api -X PUT repos/me/mine/pulls/3/update-branch", "update-branch"),
+    ("gh repo set-default other/theirs && gh pr create --title x --body y", "set-default"),
+    ("gh pr checkout 3 -R other/theirs && git push", "git push"),
+    ("gh pr checkout 3 && git push origin HEAD", "git push"),
+    ("gh repo fork --remote && git push", "git push"),
 ]
 
 
