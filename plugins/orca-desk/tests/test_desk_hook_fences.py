@@ -108,6 +108,7 @@ PASS = [
     # #45 のレビュー(2bc217f):git だけに editor を渡すのは止めない
     "GIT_EDITOR=true git rebase --continue",
     "EDITOR=vim git commit",
+    "gh agent-task list",
 ]
 
 # 止めるもの。2つ目は理由の文に入るはずの言葉。
@@ -330,6 +331,11 @@ REFUSE = [
     ("EDITOR=x gh issue create --editor", "EDITOR"),
     ("export VISUAL=x; gh pr comment 3 --editor", "VISUAL"),
     ("GIT_EDITOR=x gh pr create --editor", "GIT_EDITOR"),
+    # #45 のレビュー(c2b5caa):ほかに PR を立てるコマンド
+    ("gh pr revert 12 -R other/theirs", "revert"),
+    ("gh pr revert https://github.com/other/theirs/pull/12", "revert"),
+    ("gh api graphql -f query='mutation { revertPullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'", "graphql"),
+    ("gh agent-task create 'fix' -R other/theirs", "agent-task"),
 ]
 
 

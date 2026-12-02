@@ -791,7 +791,7 @@ GH_API_VALUES = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", 
 # graphql のミューテーションのうち、マージするもの(断る)と、ref・コミット・ラベルを書き換えるもの(上げる)。
 GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b")
 GRAPHQL_FENCED = re.compile(r"\b(?:updateRefs?|createRef|deleteRef|createCommitOnBranch|addLabelsToLabelable"
-                            r"|createPullRequest|labelIds|updatePullRequestBranch|createLabel|updateLabel)\b")
+                            r"|createPullRequest|revertPullRequest|labelIds|updatePullRequestBranch|createLabel|updateLabel)\b")
 
 
 # gh api のオプションのうち値を取らないもの。表のどちらにも無いオプションや、まとめた短いオプション(`-iq .x`)は、
@@ -1001,6 +1001,8 @@ GH_FENCED = {
     ("alias", "import"): "gh alias import は gh のコマンドの意味を変える(別名で gh pr merge を流せる)",
     **{(ext, "exec"): "gh extension exec は拡張を流すので、流すコマンドを確かめられない"
        for ext in ("extension", "extensions", "ext")},
+    # PR を立てる先を、元の PR(番号・URL・ブランチ)のリポジトリから決めるので、pr create のようには確かめない
+    ("pr", "revert"): "gh pr revert は元の PR のリポジトリに revert の PR を立てる(出し先を確かめられない)",
 }
 # ラベルを付けられる gh のサブコマンド。
 GH_LABELS = {("pr", "create"), ("pr", "edit"), ("issue", "create"), ("issue", "edit")}
@@ -1086,6 +1088,8 @@ def classify(words, cwd):
             return "ask-up", GH_FENCED[sub]
         if sub[:1] == ("copilot",):
             return "ask-up", "gh copilot はコマンドを流せるエージェントを起こすので、流すコマンドを確かめられない"
+        if sub[:1] == ("agent-task",) and sub[1:] not in (("list",), ("view",)):
+            return "ask-up", "gh agent-task は Copilot のエージェントにリポジトリへ PR を立てさせうるので、出し先を確かめられない"
         if sub[:1] in (("codespace",), ("cs",)):
             return "ask-up", "gh codespace は codespace の中でコマンドを流しうる(ssh・cp・create など)ので、中身を確かめられない"
         if sub == ("repo", "edit") and any(w.split("=", 1)[0] == "--default-branch" for w in words):
