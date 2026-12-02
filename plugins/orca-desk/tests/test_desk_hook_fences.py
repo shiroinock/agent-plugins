@@ -345,6 +345,7 @@ REFUSE = [
     ("gh api -X PUT repos/:branch/merge", "{branch}"),
     ("gh api -X POST repos/me/mine/issues/3/labels -F 'labels[]={branch}'", "{branch}"),
     ("gh api -X PATCH repos/me/mine/labels/foo -F 'new_name={branch}'", "{branch}"),
+    ("gh api -X POST repos/me/mine/issues/3/labels -F 'labels[]=:branch予約'", "{branch}"),
     ("gh api graphql -F query='mutation { {branch}(input: {pullRequestId: \"x\"}) { clientMutationId } }'", "{branch}"),
     # #45 のレビュー(c0d6a12):Copilot を担当者にして PR を立てさせる形
     ("gh issue edit 5 -R other/theirs --add-assignee @copilot", "Copilot"),
