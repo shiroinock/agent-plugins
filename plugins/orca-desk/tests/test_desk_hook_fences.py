@@ -631,6 +631,10 @@ REFUSE = [
     ("gh repo fork me/mine --org otherorg", "--org"),
     ("gh api -X POST repos/me/mine/generate -f owner=other -f name=x -F include_all_branches=true", "generate"),
     ("gh api -X POST repos/me/mine/forks -f organization=otherorg", "forks"),
+    # #45 の手元の /code-review(34e5e9d):リポジトリの譲渡と移行
+    ("gh api -X POST repos/me/mine/transfer -f new_owner=otherorg -f new_name=x", "transfer"),
+    ("gh api -X POST repositories/123/transfer -f new_owner=otherorg", "transfer"),
+    ("gh api graphql -f query='mutation{startRepositoryMigration(input:{sourceRepositoryUrl:\"https://github.com/me/mine\"}){clientMutationId}}'", "graphql"),
     ("gh api graphql -f query='mutation{cloneTemplateRepository(input:{repositoryId:\"x\",name:\"y\",ownerId:\"z\",visibility:PUBLIC,includeAllBranches:true}){clientMutationId}}'", "graphql"),
 ]
 
