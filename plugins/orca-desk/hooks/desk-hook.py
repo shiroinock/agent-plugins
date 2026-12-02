@@ -1680,29 +1680,34 @@ def expands_risky(command, cwd=None):
 
 
 # コマンド全体を見る判定。区切りごとの判定では見えないもの。(控えで比べるときの印, 当たるか, 理由)
-# push の先(追跡ブランチ・remote)を変える gh のサブコマンド。check_push は流す前の設定で push の先を読む
-GH_RETARGETS = {("pr", "checkout"), ("pr", "co"), ("repo", "fork"), ("repo", "set-default")}
+# push の先(追跡ブランチ・remote・置き場所のリポジトリ)を変える gh のサブコマンド。check_push は流す前の状態で
+# push の先を読む。set-default は位置引数があるときだけ(`--view`・`--unset` は変えない)
+GH_RETARGETS = {("pr", "checkout"), ("pr", "co"), ("repo", "fork"), ("repo", "set-default"), ("repo", "clone")}
 
 
 def retargets_push(command, cwd=None):
-    """同じコマンドの中で、push の先を変える gh(`gh pr checkout`・`gh repo fork` など)のあとに git push があるか。"""
-    parts = judged(command, cwd)
-    moved = False
-    for words, _, _ in parts or []:
-        inner = strip_wrappers(words) or words
+    """同じコマンドの中に、push の先を変える gh(`gh pr checkout`・`gh repo fork` など)か `git clone` と、git push の
+    両方があるか。ループ・関数・コマンド置換で流す順が変わるので、字面の順は見ない。"""
+    moved = pushes = False
+    for words, _, _ in judged(command, cwd) or []:
+        inner = strip_wrappers([w for w in words if not w.startswith("__via__:")]) or words
         head = os.path.basename(inner[0]) if inner else ""
-        if head in {"gh"} | GH_ALIASES and gh_sub(inner) in GH_RETARGETS:
+        if head in {"gh"} | GH_ALIASES and gh_sub(inner) in GH_RETARGETS and (
+                gh_sub(inner) != ("repo", "set-default")
+                or any(not w.startswith("-") for w in inner[gh_sub_at(inner)[-1] + 1:])):
             moved = True
-        elif moved and head == "git" and "push" in inner[1:]:
-            return True
-    return False
+        elif head == "git" and "clone" in inner[1:]:
+            moved = True
+        elif head == "git" and "push" in inner[1:]:
+            pushes = True
+    return moved and pushes
 
 
 WHOLE_CHECKS = (
     ("__stdin_shell__", stdin_shell, "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"),
     ("__expands__", expands_risky, "gh・git push のサブコマンドやオプションが、シェルの展開(変数・コマンド置換・グロブ)で変わりうるので確かめられない"),
     ("__graphql_expands__", graphql_expands, "gh api graphql の本文に、シェルが展開する変数・コマンド置換が入りうるので中身を確かめられない"),
-    ("__retargets_push__", retargets_push, "gh pr checkout・gh repo fork・gh repo set-default のあとの git push は、流す前の設定で push の先を確かめられない"),
+    ("__retargets_push__", retargets_push, "gh pr checkout・gh repo fork・gh repo set-default・gh repo clone・git clone と同じコマンドの git push は、流す前の状態で push の先を確かめられない"),
     ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh と、{'・'.join(GH_EDITOR_ENV)} を触るコマンドの gh は、出し先や gh が流すコマンドを確かめられない"),
 )
 

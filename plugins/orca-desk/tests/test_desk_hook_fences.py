@@ -115,7 +115,7 @@ PASS = [
     "gh issue develop 3 --list=true",
     "gh repo set-default --view",
     "gh pr checkout 3 && git status",
-    "git push origin feature && gh pr checkout 3",
+    "gh repo set-default --view && git push origin feature",
     "gh repo create me/newrepo --private",
 ]
 
@@ -384,6 +384,15 @@ REFUSE = [
     ("gh pr checkout 3 -R other/theirs && git push", "git push"),
     ("gh pr checkout 3 && git push origin HEAD", "git push"),
     ("gh repo fork --remote && git push", "git push"),
+    # #45 の手元の /code-review(2dc81fe):包み越し、置換の中、流す順の変わる形、clone
+    ("gh-upstream pr checkout 3 && git push", "git push"),
+    ("ghtkn exec -- gh pr checkout 3 && git push", "git push"),
+    ("gh pr checkout 3 && ghtkn exec -- git push origin feature", "git push"),
+    ('gh pr checkout 3 && echo "$(git push)"', "git push"),
+    ("for i in 1 2; do git push; gh pr checkout 3; done", "git push"),
+    ("git push origin feature && gh pr checkout 3", "git push"),
+    ("gh repo clone other/theirs sub && cd sub && git push origin feature", "git push"),
+    ("git clone https://github.com/other/theirs sub && git -C sub push origin feature", "git push"),
 ]
 
 
