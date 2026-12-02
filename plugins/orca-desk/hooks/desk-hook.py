@@ -1539,6 +1539,12 @@ def raw_segments(command):
             flush()
             i += 1
             continue
+        m = re.match(r"<\d*-\d*>", command[i:]) if c == "<" else None
+        if m:
+            cur.append(m.group(0))  # zsh の数の範囲のグロブ(`pulls/<3-3>/merge`)
+            unq = started = True
+            i += len(m.group(0))
+            continue
         if c in "<>" or (c == "&" and command[i + 1:i + 2] == ">"):
             # `>&`・`&>`・`>|`・`<&`・`>>` は1つのリダイレクト(segments と同じく、& や | で区切りを切らない)
             if started and "".join(cur).isdigit() and not (unq or qexp):
@@ -1578,10 +1584,13 @@ def raw_segments(command):
             unq = True
         elif c == "{":
             brace += 1
+            m = re.match(r"\{([^{}]*)\}", command[i:])
+            if m and m.group(1) and m.group(1) not in ("owner", "repo", "branch"):
+                unq = True  # `{a,b}`・`{m..m}`・zsh の braceccl の `merg{e}`(gh の置き換えの {owner} などは除く)
         elif c == "}" and brace:
             brace -= 1
         elif (c == "," or command.startswith("..", i)) and brace:
-            unq = True  # `{a,b}`・`{m..m}`
+            unq = True
         cur.append(c)
         started = True
         i += 1
@@ -1673,7 +1682,7 @@ def expands_risky(command, cwd=None):
     plain = re.sub(r"[\"'\\]", "", re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", command))
     if not (GIT_GH_RE.search(plain) or MENTIONS_GIT_GH.search(plain)):
         return False
-    if re.search(r"(?:^|[\s;&|(])(?:setopt|unsetopt|emulate|shopt|set\s+[-+]o)\b", plain):
+    if re.search(r"setopt|emulate|shopt|\bset\s+[-+]\w*o|\boptions\s*(?:\[|\+?=)", plain):
         return True  # シェルの読み方(extendedglob・braceccl・extglob など)を変えたあとの git・gh
     stripped, bodies = strip_heredocs(command)
     subs = substitutions(stripped)

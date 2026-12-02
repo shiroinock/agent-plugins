@@ -133,6 +133,8 @@ PASS = [
     'gh pr create --title "x (y)" --body "~m (z)"',
     "gh api 'repos/{owner}/{repo}/pulls/3'",
     "gh api repos/{owner}/{repo}/pulls/3",
+    "gh api -X POST repos/{owner}/{repo}/issues/3/comments -f body=x",
+    "git status < /dev/null && gh pr view 3",
     "if (git diff --quiet); then git push origin feature; fi",
     "{ git status; } 2>&1",
     "git log HEAD~3 --oneline",
@@ -490,6 +492,19 @@ REFUSE = [
     ("gh pr ^zz 3", "展開"),
     ("gh pr mergee# 3", "展開"),
     ("git push origin time (main|zz)", "展開"),
+    # #45 の手元の /code-review(b276be6):1字のブレース、シェルの読み方を変えるほかの形、<m-n> のグロブ
+    ("options[braceccl]=on; gh pr merg{e} 3", "展開"),
+    ("gh pr merg{e} 3", "展開"),
+    ("gh api -X PUT repos/me/mine/pulls/3/merg{e}", "展開"),
+    ("gh pr edit 3 --add-label マージ予{約}", "展開"),
+    ("git push origin HEAD:mai{n}", "展開"),
+    ("git push --forc{e} origin feature", "展開"),
+    ("set -eo braceccl; gh pr view 3", "展開"),
+    ("options+=(nullglob on); gh pr view 3", "展開"),
+    ("gh api repos/me/mine/pulls/<3-3>/merge -X PUT", "展開"),
+    ("gh api -X POST repos/other/theirs/pull<1-2>s -f head=x -f base=main", "展開"),
+    ("git push origin HEAD:x<1-2> --force", "展開"),
+    ("gh pr edit 3 <1-2> --add-label マージ予約", "展開"),
 ]
 
 
