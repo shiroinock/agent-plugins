@@ -622,6 +622,8 @@ REFUSE = [
     ("gh api graphql_ -f query='mutation { mergePullRequest(input:{}) { clientMutationId } }'", "graphql"),
     ("gh api graphql-x -f query='mutation { mergePullRequest(input:{}) { clientMutationId } }'", "graphql"),
     ("gh api -X POST v3/repos/other/theirs/pulls -f head=x -f base=main", "graphql"),
+    # #45 の手元の /code-review(496c35f):/ を含むブランチの名前の変更
+    ("gh api -X POST repos/me/mine/branches/release/main/rename -f new_name=x", "既定ブランチ"),
 ]
 
 

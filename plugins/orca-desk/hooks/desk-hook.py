@@ -1038,7 +1038,7 @@ def check_api(words, cwd):
         return "ask-up", ASSIGN_COPILOT_WHY
     # 既定ブランチの付け替え(作業ブランチを既定にでき、既定への push と同じ)
     if (not tail and ("default_branch" in text or hidden_keys(words) or hidden_body(words))) \
-            or re.fullmatch(r"/branches/[^/]+/rename", tail):
+            or re.fullmatch(r"/branches/.+/rename", tail):  # ブランチの名前は / を含みうる(`release/main`)
         return "ask-up", "既定ブランチの付け替え・名前の変更は、既定ブランチへの push と同じ"
     return "ok", ""
 
