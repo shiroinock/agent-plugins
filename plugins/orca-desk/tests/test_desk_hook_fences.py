@@ -135,6 +135,7 @@ PASS = [
     "gh api repos/{owner}/{repo}/pulls/3",
     "gh api -X POST repos/{owner}/{repo}/issues/3/comments -f body=x",
     "git status < /dev/null && gh pr view 3",
+    "gh pr edit 3 --body 'function と setopt と options[x] の話'",
     "if (git diff --quiet); then git push origin feature; fi",
     "{ git status; } 2>&1",
     "git log HEAD~3 --oneline",
@@ -505,6 +506,16 @@ REFUSE = [
     ("gh api -X POST repos/other/theirs/pull<1-2>s -f head=x -f base=main", "展開"),
     ("git push origin HEAD:x<1-2> --force", "展開"),
     ("gh pr edit 3 <1-2> --add-label マージ予約", "展開"),
+    # #45 の手元の /code-review(71c73af):プロセス置換、git の語の {branch}、$'…'、算術の <<、function
+    ("gh pr edit 3 --title <(true) --add-label マージ予約", "展開"),
+    ("gh label edit bug -d <(:) --name マージ予約", "展開"),
+    ("gh api repos/me/mine/pulls/3/merge -q <(:) -X PUT", "展開"),
+    ("git push origin HEAD:x -o <(true) HEAD:main", "展開"),
+    ("set -A options braceccl on; git push origin HEAD:mai{branch}", "展開"),
+    ("git push origin HEAD:mai{branch}", "展開"),
+    ("true $'a\\'' ; gh pr merge 3 # '", "展開"),
+    ("echo $((1<<EOF))\ngh pr merge 3\nEOF", "展開"),
+    ("function f { gh pr merge 3 }; f", "展開"),
 ]
 
 

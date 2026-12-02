@@ -1539,6 +1539,17 @@ def raw_segments(command):
             flush()
             i += 1
             continue
+        if c in "<>=" and command[i + 1:i + 2] == "(" and (c != "=" or not started):
+            depth, j = 0, i + 1  # プロセス置換(`--title <(true)`)。zsh の `=(…)` も。閉じの `)` までを語として読む
+            while j < n:
+                depth += {"(": 1, ")": -1}.get(command[j], 0)
+                j += 1
+                if not depth:
+                    break
+            cur.append(command[i:j])
+            unq = started = True
+            i = j
+            continue
         m = re.match(r"<\d*-\d*>", command[i:]) if c == "<" else None
         if m:
             cur.append(m.group(0))  # zsh の数の範囲のグロブ(`pulls/<3-3>/merge`)
@@ -1585,7 +1596,7 @@ def raw_segments(command):
         elif c == "{":
             brace += 1
             m = re.match(r"\{([^{}]*)\}", command[i:])
-            if m and m.group(1) and m.group(1) not in ("owner", "repo", "branch"):
+            if m and m.group(1) and not (m.group(1) in ("owner", "repo", "branch") and "api" in [w[0] for w in words]):
                 unq = True  # `{a,b}`・`{m..m}`・zsh の braceccl の `merg{e}`(gh の置き換えの {owner} などは除く)
         elif c == "}" and brace:
             brace -= 1
@@ -1682,8 +1693,13 @@ def expands_risky(command, cwd=None):
     plain = re.sub(r"[\"'\\]", "", re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", command))
     if not (GIT_GH_RE.search(plain) or MENTIONS_GIT_GH.search(plain)):
         return False
-    if re.search(r"setopt|emulate|shopt|\bset\s+[-+]\w*o|\boptions\s*(?:\[|\+?=)", plain):
+    bare = re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "", strip_heredocs(command)[0])  # 引用符の外
+    if re.search(r"setopt|emulate|shopt|\bset\s+[-+]\w*[oA]|(?:^|[\s;&|({])options\s*(?:\[|\+?=)|\bprint\s+-v|\btypeset\s+\S*\$", bare):
         return True  # シェルの読み方(extendedglob・braceccl・extglob など)を変えたあとの git・gh
+    if "$'" in command or re.search(r"\(\([^)]*<<", bare) or re.search(r"(?:^|[\s;&|(])function\s", bare):
+        # ANSI-C の引用(`$'a\''`)、算術の中の `<<`(heredoc と読み違える)、`function f { … }` の本文は、
+        # hook の読み方がシェルとずれる
+        return True
     stripped, bodies = strip_heredocs(command)
     subs = substitutions(stripped)
     segs = raw_segments(command)
