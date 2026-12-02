@@ -969,11 +969,13 @@ def check_api(words, cwd):
     ep = re.sub(r"/+", "/", re.split(r"[?#]", ep, maxsplit=1)[0]).rstrip("/")  # ?・# のあとは先に入らない
     # gh は叩く先と -F の値の {branch}・:branch を、今のブランチの名前で埋める。ブランチの名前は / を含めて自由に
     # 付けられる(`me/mine/pulls/3`・`マージ予約`)ので、書き込みなら確かめられない(gh の \b は ASCII で見るので、`:branch予約` も埋まる)
-    if (method != "GET" or ep.lower() == "graphql") and re.search(r"\{branch\}|:branch(?![0-9A-Za-z_])", text):
+    # graphql の後ろに字が続く綴り(`graphql.json`)も graphql と見る
+    graphql = re.fullmatch(r"graphql(?:[^/A-Za-z0-9_-][^/]*)?", ep.lower()) is not None
+    if (method != "GET" or graphql) and re.search(r"\{branch\}|:branch(?![0-9A-Za-z_])", text):
         return "ask-up", "gh api の {branch} は gh が今のブランチの名前で埋めるので、書き込み先や値を確かめられない"
     if method != "GET" and re.search(r"(?:^|/)\.\.?(?:/|$)", ep):
         return "ask-up", "gh api の書き込み先に . や .. の段があり、サーバーがそろえた先を確かめられない(./graphql も)"
-    if ep.lower() == "graphql":
+    if graphql:
         if GRAPHQL_MERGE.search(text):
             return "never", MERGE_NEVER
         if GRAPHQL_FENCED.search(text):
@@ -998,9 +1000,11 @@ def check_api(words, cwd):
     if not m:
         return "ok", ""
     owner, repo, tail = m.group(1), m.group(2), m.group(3) or ""
-    tail = re.sub(r"\.[A-Za-z0-9]+$", "", tail)  # 末尾の拡張子(`pulls.json`・`labels.json`)は外して同じ端点と見る
     if re.match(r"/pulls/[^/]+/merge(?!-)", tail) or tail.startswith("/merges"):
         return "never", MERGE_NEVER
+    if re.search(r"[^/A-Za-z0-9_-][^/]*$", tail) and not tail.startswith("/contents/"):
+        # 最後の段の拡張子など(`pulls.json`・`labels.json.json`・`merge-upstream;`)。サーバーが同じ端点と読むかを確かめられない
+        return "ask-up", "gh api の書き込み先の最後の段に . や ; などがあり、柵の端点と同じかを確かめられない"
     if tail == "/merge-upstream":
         return "ask-up", "gh api の merge-upstream は既定ブランチを書き換える"
     if re.match(r"/git/refs?(?:/|$)", tail) or tail.startswith("/contents/"):

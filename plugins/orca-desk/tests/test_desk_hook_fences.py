@@ -584,10 +584,18 @@ REFUSE = [
     ("echo \"x\n<<EOF y\"\ngh pr merge 3\nEOF", "マージ"),
     ("echo \"x\n<<EOF y\"\ngit push --force origin main\nEOF", "force"),
     # #45 の手元の /code-review(36ba79a):柵の REST パスの末尾の .json
-    ("gh api -X POST repos/other/theirs/pulls.json -f head=me:x -f base=main", "出し先"),
-    ("gh api repos/me/mine/issues/3/labels.json -f 'labels[]=マージ予約'", "マージ"),
-    ("gh api -X POST repos/me/mine/merge-upstream.json -f branch=main", "merge-upstream"),
-    ("gh api -X POST repos/me/mine/pulls/3/update-branch.json", "update-branch"),
+    ("gh api -X POST repos/other/theirs/pulls.json -f head=me:x -f base=main", "最後の段"),
+    ("gh api repos/me/mine/issues/3/labels.json -f 'labels[]=マージ予約'", "最後の段"),
+    ("gh api -X POST repos/me/mine/merge-upstream.json -f branch=main", "最後の段"),
+    ("gh api -X POST repos/me/mine/pulls/3/update-branch.json", "最後の段"),
+    # #45 の手元の /code-review(1bb33d8):2つ目の拡張子・変わった末尾、graphql.json
+    ("gh api -X POST repos/other/theirs/pulls.json.json -f head=x -f base=main", "最後の段"),
+    ("gh api -X POST repos/me/mine/git/refs.json.json -f ref=refs/heads/main -f sha=x", "最後の段"),
+    ("gh api 'repos/other/theirs/merge-upstream;' -f branch=main", "最後の段"),
+    ("gh api repos/me/mine/issues/3/assignees.json.json -f 'assignees[]=Copilot'", "最後の段"),
+    ("gh api -X POST repos/me/mine/pulls/3/merge.json.json", "マージ"),
+    ("gh api -X POST graphql.json -f query='mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}'", "マージ"),
+    ("gh api graphql.json -f query='mutation{createPullRequest(input:{}){clientMutationId}}'", "graphql"),
 ]
 
 
