@@ -969,8 +969,11 @@ def check_api(words, cwd):
     ep = re.sub(r"/+", "/", re.split(r"[?#]", ep, maxsplit=1)[0]).rstrip("/")  # ?・# のあとは先に入らない
     # gh は叩く先と -F の値の {branch}・:branch を、今のブランチの名前で埋める。ブランチの名前は / を含めて自由に
     # 付けられる(`me/mine/pulls/3`・`マージ予約`)ので、書き込みなら確かめられない(gh の \b は ASCII で見るので、`:branch予約` も埋まる)
-    # graphql の後ろに字が続く綴り(`graphql.json`)も graphql と見る
-    graphql = re.fullmatch(r"graphql(?:[^/A-Za-z0-9_-][^/]*)?", ep.lower()) is not None
+    graphql = ep.lower() == "graphql"
+    if not graphql and re.search(r"(?:^|/)(?:graphql|repos|repositories)(?![A-Za-z0-9])", ep.lower()) \
+            and not re.match(r"(?:repos|repositories)/", ep.lower()):
+        # `graphql.json`・`graphql_`・`v3/graphql`・`api/graphql`・`v3/repos/…` は、サーバーが同じ端点と読むかを確かめられない
+        return "ask-up", "gh api の叩く先が graphql・repos/ の綴りと違う(前に段がある・後ろに字が続く)ので、柵の端点かを確かめられない"
     if (method != "GET" or graphql) and re.search(r"\{branch\}|:branch(?![0-9A-Za-z_])", text):
         return "ask-up", "gh api の {branch} は gh が今のブランチの名前で埋めるので、書き込み先や値を確かめられない"
     if method != "GET" and re.search(r"(?:^|/)\.\.?(?:/|$)", ep):
@@ -1000,11 +1003,10 @@ def check_api(words, cwd):
     if not m:
         return "ok", ""
     owner, repo, tail = m.group(1), m.group(2), m.group(3) or ""
-    if re.match(r"/pulls/[^/]+/merge(?!-)", tail) or tail.startswith("/merges"):
+    if re.match(r"/pulls/[^/]+/merge", tail) or tail.startswith("/merges"):
         return "never", MERGE_NEVER
-    if re.search(r"[^/A-Za-z0-9_-][^/]*$", tail) and not tail.startswith("/contents/"):
-        # 最後の段の拡張子など(`pulls.json`・`labels.json.json`・`merge-upstream;`)。サーバーが同じ端点と読むかを確かめられない
-        return "ask-up", "gh api の書き込み先の最後の段に . や ; などがあり、柵の端点と同じかを確かめられない"
+    if not readable_tail(tail):
+        return "ask-up", "gh api の書き込み先の段に . や ; などの字、または柵の端点の名前に字が続く段があり、柵の端点と同じかを確かめられない"
     if tail == "/merge-upstream":
         return "ask-up", "gh api の merge-upstream は既定ブランチを書き換える"
     if re.match(r"/git/refs?(?:/|$)", tail) or tail.startswith("/contents/"):
@@ -1039,6 +1041,27 @@ def check_api(words, cwd):
             or re.fullmatch(r"/branches/[^/]+/rename", tail):
         return "ask-up", "既定ブランチの付け替え・名前の変更は、既定ブランチへの push と同じ"
     return "ok", ""
+
+
+# 柵の端点の段の名前。この名前で始まって別の字が続く段(`pulls_`・`merge-upstream-x`・`refs-`)は読めないと見る
+FENCE_SEGMENTS = ("pulls", "merge", "merges", "merge-upstream", "git", "refs", "ref", "update-branch", "issues", "labels",
+                  "assignees", "branches", "rename")
+
+
+def readable_tail(tail):
+    """repos/<o>/<r> の後ろの段が、すべて読める形か。段は [A-Za-z0-9_-]+ だけ(ラベルの名前と contents の
+    パスは値なので見ない)、柵の端点の名前で始まる段はその名前ちょうど。"""
+    segs = tail.split("/")[1:]
+    for i, seg in enumerate(segs):
+        if i and segs[i - 1] == "labels":
+            continue  # ラベルの名前(`labels/bug.fix`)
+        if seg == "contents":
+            return True  # contents の後ろはファイルのパス(書き込みは下で上げる)
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", seg):
+            return False
+        if any(seg.startswith(n) and seg not in FENCE_SEGMENTS for n in FENCE_SEGMENTS):
+            return False
+    return True
 
 
 def hidden_keys(words):
