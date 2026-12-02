@@ -113,6 +113,8 @@ PASS = [
     "gh issue edit 5 --add-assignee @me",
     "gh api -X POST repos/me/mine/issues/5/assignees -f 'assignees[]=me'",
     "gh issue develop 3 --list",
+    "gh issue develop 3 --list=true",
+    "gh api -X PUT repos/me/mine/pulls/3/update-branch",
     "gh repo create me/newrepo --private",
 ]
 
@@ -368,6 +370,12 @@ REFUSE = [
     ("gh issue develop 3 -R other/theirs --name feature-x --base main", "issue develop"),
     ("gh api graphql -f query='mutation { createLinkedBranch(input: {issueId: \"x\", oid: \"y\"}) { clientMutationId } }'", "graphql"),
     ("gh api -X PATCH repos/me/mine/git/ref/heads/main -f sha=x -F force=true", "ref"),
+    # #45 の手元の /code-review(e0fe14b):issue develop の --list=false、他人の PR の update-branch
+    ("gh issue develop 3 -R other/theirs --list=false", "issue develop"),
+    ("gh issue develop 3 -R other/theirs -n -l", "issue develop"),
+    ("gh pr update-branch 3 -R other/theirs", "update-branch"),
+    ("gh pr update-branch https://github.com/other/theirs/pull/3", "update-branch"),
+    ("gh api -X PUT repos/other/theirs/pulls/3/update-branch", "出し先"),
 ]
 
 

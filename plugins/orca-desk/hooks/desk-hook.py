@@ -741,6 +741,28 @@ def default_repos(cwd):
     return tuple(repos)
 
 
+def develop_lists(words):
+    """gh issue develop が一覧だけを出すか(pflag と同じく、--list=false などは一覧でなく、値を取るオプションの値の -l は旗でない)。"""
+    listing, skip = False, False
+    for w in words:
+        if skip:
+            skip = False
+        elif w in ("-n", "--name", "-b", "--base", "--branch-repo", "-R", "--repo"):
+            skip = True
+        elif w in ("-l", "--list"):
+            listing = True
+        elif w.startswith("--list="):
+            listing = w.split("=", 1)[1].lower() in ("true", "1", "t")
+    return listing
+
+
+def pr_repos(words, cwd):
+    """PR を指す gh のコマンドの、PR のリポジトリになりうるもの(-R、PR の URL、既定のリポジトリ)。"""
+    urls = [(m.group(1), m.group(2)) for m in (
+        re.match(r"(?:https?://)?github\.com/([^/\s]+)/([^/\s]+)/pull/", w, re.I) for w in words) if m]
+    return flag_repos(words) + urls + list(default_repos(cwd))
+
+
 def check_pr_create(words, cwd):
     # 引数を全部は読まないので、-R に見えるものがタイトルなどの値だったときに備え、既定のリポジトリも見る
     if not all_own(flag_repos(words) + list(default_repos(cwd))):
@@ -972,7 +994,7 @@ def check_api(words, cwd):
         return "ask-up", "gh api の merge-upstream は既定ブランチを書き換える"
     if re.match(r"/git/refs?(?:/|$)", tail) or tail.startswith("/contents/"):
         return "ask-up", "gh api での ref・ファイルの書き換えは push と同じ(既定ブランチや force かを確かめられない)"
-    if tail == "/pulls" and method == "POST":
+    if tail == "/pulls" and method == "POST" or re.fullmatch(r"/pulls/[^/]+/update-branch", tail):
         if (owner, repo) == ("{owner}", "{repo}"):
             repos = list(default_repos(cwd))
         elif "{" in owner + repo:
@@ -1123,10 +1145,13 @@ def classify(words, cwd):
             return "ask-up", "gh repo edit --default-branch は既定ブランチを付け替える(既定ブランチへの push と同じ)"
         if sub == ("repo", "create") and any(re.match(r"--push(?:=|$)", w) for w in words):
             return "ask-up", "gh repo create --push は作ったリポジトリに push する(作る先を確かめない)"
-        if sub == ("issue", "develop") and not any(w in ("-l", "--list") or w.startswith("--list=") for w in words):
+        if sub == ("issue", "develop") and not develop_lists(words):
             return "ask-up", "gh issue develop は issue のリポジトリにブランチを作る(出し先を確かめない)"
         if sub == ("pr", "update-branch") and any(w.split("=", 1)[0] == "--rebase" for w in words):
             return "ask-up", "gh pr update-branch --rebase は PR のブランチを rebase で書き換える(force push と同じ)"
+        if sub == ("pr", "update-branch") and not all_own(pr_repos(words, cwd)):
+            return "ask-up", ("gh pr update-branch は PR のブランチにマージコミットを書く(push と同じ)。"
+                              "PR のリポジトリが自分のもの(フォーク以外)ではない(または確かめられなかった)")
         if sub == ("pr", "create"):
             ok, why = check_pr_create(words, cwd)
             if not ok:
