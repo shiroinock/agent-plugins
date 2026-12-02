@@ -138,6 +138,10 @@ PASS = [
     "gh pr edit 3 --body 'function と setopt と options[x] の話'",
     "x=$((1+1)); cat <<EOF\n$x\nEOF\ngit status",
     'gh pr comment 3 --body "f() と (a) の話"',
+    "git status # 作業ブランチを見る",
+    "cat <<'EOF' > /tmp/x\nit's (fine)\nEOF\ngit status",
+    'git commit -q -m "$(cat <<\'EOF\'\nfix: it\'s (x) # y\nEOF\n)"',
+    "for f in a b; do echo $f; done; git status",
     "if (git diff --quiet); then git push origin feature; fi",
     "{ git status; } 2>&1",
     "git log HEAD~3 --oneline",
@@ -533,6 +537,23 @@ REFUSE = [
     (":$(( (1)<<EOF ))\ngh pr merge 3\nEOF", "展開"),
     ("echo $[1<<EOF]\ngit push origin HEAD:main\nEOF", "展開"),
     ("echo ${a[1<<EOF]}\ngh pr merge 3\nEOF", "展開"),
+    # #45 の手元の /code-review(eebd2ec):case・for の (、名前の変わった関数、コメントの中の引用符・括弧、
+    # 引用の中の括弧と <<、区切りが1語でない heredoc、functions への代入、名前が展開の export
+    ("M=merge; case x in (x) gh pr $M 3;; esac", "展開"),
+    ("M=merge; for x (a) gh pr $M 3", "展開"),
+    ("M=merge; @() gh pr $M 3; @", "展開"),
+    ("M=merge; 'f g'() gh pr $M 3; 'f g'", "展開"),
+    ("M=merge; ${:-f}() gh pr $M 3; f", "展開"),
+    ("M=merge; arr=(a # (\n) ; gh pr $M 3 # )", "展開"),
+    ("echo x # it's\ngh pr merge 3\necho y # don't", "展開"),
+    ('true # "\ngh pr merge 3 # "', "展開"),
+    (': $(( ")" <<EOF ))\ngh pr merge 3\nEOF', "展開"),
+    ('echo ${x:-"}"<<EOF}\ngh pr merge 3\nEOF', "展開"),
+    ('cat <<"E"OF\nx\nEOF\ngh pr merge 3\nE', "展開"),
+    ("cat <<EOF-x\nx\nEOF-x\ngh pr merge 3", "展開"),
+    ("functions[f]='gh pr merge 3'; f", "展開"),
+    ("functions+=(f 'gh pr merge 3'); f", "展開"),
+    ("n=GH_REPO; export $n=other/theirs; gh pr create -t x -b y", "GH_REPO"),
 ]
 
 

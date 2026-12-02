@@ -1335,6 +1335,8 @@ def env_words(command):
             names.update(words[i + 1] for i, a in enumerate(words[:-1]) if a == "-v")
         elif head in SETS_VARS:
             names.update(m.group(1) for m in (re.match(r"(\w+)(?:\+?=|$)", a) for a in words[1:]) if m)
+            if any(re.match(r"[^=]*[$`]", a) for a in words[1:] if not a.startswith("-")):
+                names.add(UNKNOWN_ENV)  # 名前が展開(`export $n=other/theirs`)
         if head in ("git", "gh") or (head in SHELLS and (
                 any(os.path.basename(a) in {"git", "gh"} | GH_ALIASES for a in words[1:])
                 or GIT_GH_RE.search(" ".join(words[1:])))):
@@ -1446,6 +1448,38 @@ def close_paren(text, i):
                 return j + 1
         j += 1
     return -1
+
+
+def comment_trouble(text):
+    """引用符の外のコメント(語の頭の `#` から行の終わりまで)に、引用符・括弧・\\ があるか。"""
+    q, i = "", 0
+    while i < len(text):
+        c = text[i]
+        if q:
+            if c == q:
+                q = ""
+            elif c == "\\" and q == '"':
+                i += 1
+        elif c == "\\":
+            i += 1
+        elif c in "'\"":
+            q = c
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            e = text.find("\n", i)
+            if re.search(r"['\"()\\`]", text[i:e if e >= 0 else len(text)]):
+                return True
+            i = e if e >= 0 else len(text)
+            continue
+        i += 1
+    return False
+
+
+def odd_heredoc(text):
+    """heredoc の区切りの語が、ただの語(`EOF`・`'EOF'`・`"EOF"`・`\\EOF`)でないか(`"E"OF`・`EOF-x`)。"""
+    for m in re.finditer(r"(?<!<)<<-?(?!<)\s*([^\s;&|<>()]*)", text):
+        if not re.fullmatch(r"\w+|'\w+'|\"\w+\"|\\\w+", m.group(1)):
+            return True
+    return False
 
 
 def shift_in_brackets(text):
@@ -1734,10 +1768,14 @@ def expands_risky(command, cwd=None):
     if re.search(r"setopt|emulate|shopt|\bset\s+[-+]\w*[oA]|(?:^|[\s;&|({])options\s*(?:\[|\+?=)|\bprint\s+-v"
                  r"|\btypeset\s+\S*\$|\bread\s+-\w*[aA]", bare):
         return True  # シェルの読み方(extendedglob・braceccl・extglob など)を変えたあとの git・gh
-    if "$'" in command or shift_in_brackets(re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "", unquoted)) \
-            or re.search(r"(?:^|[\s;&|(])function\s|[\w.:-]\s*\(\s*\)", bare):
+    if "$'" in command or shift_in_brackets(re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "q", command)) \
+            or re.search(r"(?:^|[\s;&|(])function\s|\(\s*\)", bare.replace("\\\n", "")) \
+            or (re.search(r"(?:^|[\s;&|(])(?:case|for|select)\s", bare) and "(" in bare) \
+            or re.search(r"(?:^|[\s;&|(])functions\s*(?:\[|\+?=)", bare) \
+            or comment_trouble(strip_heredocs(command)[0]) or odd_heredoc(command):
         # ANSI-C の引用(`$'a\''`)、算術・添字の中の `<<`(heredoc と読み違える)、関数の定義(`function f { … }`・
-        # `f() { … }`。本文を別の区切りとして読まない)は、hook の読み方がシェルとずれる
+        # 空の `()`・zsh の `functions[f]=`)、case・for の `(`、引用符や括弧を含むコメント、区切りが1語でない
+        # heredoc は、hook の読み方がシェルとずれる。形を一つずつ数えずに、まとめて上げる
         return True
     stripped, bodies = strip_heredocs(command)
     subs = substitutions(stripped)
