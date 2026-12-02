@@ -582,13 +582,20 @@ def strip_wrappers(words, names=None):
 
 
 # 次の語を値に取る git の大域オプション(`--git-dir=x` のように `=` で書く形は1語)
-GIT_VALUE_GLOBALS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix")
+GIT_VALUE_GLOBALS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix",
+                     "--attr-source")
+# 値を取らない git の長い大域オプション。表に無い長いオプションは、値を取るかが分からないので、push があれば上げる
+GIT_FLAG_GLOBALS = ("--version", "--help", "--paginate", "--no-pager", "--no-replace-objects", "--no-lazy-fetch",
+                    "--no-optional-locks", "--no-advice", "--bare", "--literal-pathspecs", "--glob-pathspecs",
+                    "--noglob-pathspecs", "--icase-pathspecs", "--exec-path", "--html-path", "--man-path", "--info-path")
 
 
 def git_args(words, cwd):
     """git の大域オプション(-C dir、-c k=v、--git-dir dir など)を外し、(作業ディレクトリ, サブコマンド以降)を返す。"""
     i = 1
     while i < len(words) and words[i].startswith("-"):
+        if words[i].startswith("--") and "=" not in words[i] and words[i] not in GIT_VALUE_GLOBALS + GIT_FLAG_GLOBALS:
+            return cwd, ["__unknown_global__"] + words[i:]  # 値を取るかが分からない(`--attr-source HEAD`)
         if words[i] in GIT_VALUE_GLOBALS and i + 1 < len(words):
             if words[i] == "-C":
                 cwd = os.path.join(cwd, os.path.expanduser(words[i + 1]))
@@ -1122,6 +1129,9 @@ def classify(words, cwd):
         return "ask-up", "シェルや xargs などに包まれた git push・gh は中身を確かめられない"
     if head == "git":
         wcwd, rest = git_args(words, cwd)
+        if "push" in words and (rest[:1] == ["__unknown_global__"] or any(
+                w.split("=", 1)[0] in ("--git-dir", "--work-tree") for w in words[:len(words) - len(rest)])):
+            return "ask-up", "git の前置きのオプション(--git-dir・--work-tree・表に無いもの)があり、push の先を確かめられない"
         if rest[:1] == ["push"]:
             ok, why = check_push(rest, wcwd)
             if not ok:
@@ -1601,6 +1611,21 @@ def gh_git_args(seg):
     return None  # 頭でない引数の gh・git(`grep -rn gh "$DIR"`)は見ない
 
 
+# 安全なオプション(SAFE_VALUE_OPTS)を値を取るものとして読むサブコマンド。ほかのサブコマンドでは、同じ名前が
+# 値を取らない旗のことがある(`gh repo create -c` は --clone、`gh issue develop -c` は --checkout、`gh repo edit --template`)
+SAFE_VALUE_SUBS = {("pr", "create"), ("pr", "edit"), ("pr", "comment"), ("pr", "close"), ("pr", "review"),
+                   ("issue", "create"), ("issue", "edit"), ("issue", "comment"), ("issue", "close"),
+                   ("release", "create"), ("release", "edit"), ("api",)}
+
+
+def splits_words(text):
+    """引用符の中でも、いくつもの語に分かれうる展開を含むか(bash の "$@"・"${A[@]}"・"${A[@]:0}"・"${!R}"、
+    zsh の "$A[@]"・"${(@)A}" など)。コマンド置換の中(`$(cat <<'EOF' …)` の本文)は見ない。"""
+    if "$(" in text:
+        text = text[:text.index("$(")] + text[text.rindex(")") + 1:] if ")" in text[text.index("$("):] else text[:text.index("$(")]
+    return bool(re.search(r"\$\{?[@*]|\[[@*]\]|\$\{[!(]|\$\w+\[", text))
+
+
 def expands_risky(command, cwd=None):
     """gh・git push の区切りで、シェルの展開がサブコマンドやオプションを変えうるか。
 
@@ -1635,9 +1660,9 @@ def expands_risky(command, cwd=None):
             k2 = 0
             while k2 < len(rest) and rest[k2][0].startswith("-") and not (rest[k2][1] or rest[k2][2]):
                 k2 += 2 if rest[k2][0] in GIT_VALUE_GLOBALS else 1
-            first = rest[k2] if k2 < len(rest) else None
-            if first and (first[1] or first[2]):
-                return True  # サブコマンドの位置の展開(`P=push; git "$P" --force origin main`)
+            # サブコマンドの位置とその前(前置きのオプションの値も。`git -c "$@"`)の展開
+            if any(w[1] or w[2] for w in rest[:k2 + 1]):
+                return True  # `P=push; git "$P" --force origin main`
             continue
         pos, j = [], 0
         while j < len(rest) and len(pos) < 2:
@@ -1650,25 +1675,25 @@ def expands_risky(command, cwd=None):
         if pos and rest[pos[0]][0] in ("api", "help", "version", "status", "browse"):
             pos = pos[:1]  # 1語のコマンド。2語目は引数(api の叩く先の変数は check_api が見る)
         last = pos[-1] if pos else len(rest) - 1
-        if any(w[1] for w in rest[:last + 1]) or any(rest[p][2] for p in pos):
-            return True  # サブコマンドの2語(とその前)の展開
+        if any(w[1] or w[2] for w in rest[:last + 1]):
+            return True  # サブコマンドの2語とその前(`gh -R "$@"` の値も)の展開
         sub = tuple(rest[p][0] for p in pos)
         if sub in GH_READ_SUBS:
             continue  # 読むだけのサブコマンドは、あとの語が分かれたりグロブになったりしても読むだけのまま
         if any(w[1] for w in rest[last + 1:]):
             return True
-        # 引用符の中でも、"$@"・"${A[@]}" はいくつもの語に分かれる(安全なオプションの値の位置でも、ラベルや出し先を足せる)
-        if any(re.search(r"\$\{?@|\[@\]\}", w[0]) for w in rest[last + 1:]):
+        # 引用符の中でも、いくつもの語に分かれる展開がある(安全なオプションの値の位置でも、ラベルや出し先を足せる)
+        if any(w[2] and splits_words(w[0]) for w in rest[last + 1:]):
             return True
         # オプションと値を前から組にして読む。安全なオプション(`=` の無い `--title` など)の次の語は、`-` で
         # 始まっても pflag が値として読むので飛ばす(`--body --title "$L"` の "$L" は新しい語)。`--title=x "$L"`
         # の "$L" も新しい語。展開を持つ語は、展開から始まるか `-` で始まる(`"-$X"`・`"--add-$L"`)なら当てる
         # 安全なオプションでも、サブコマンドによっては値を取らない旗(`gh repo edit --template` は bool)。
         # 硬い柵のある repo edit では飛ばさず、--template は値を取る create のときだけ飛ばす
-        # repo create の -c も値を取らない --clone
-        safe = set() if sub == ("repo", "edit") else (
+        # そのため、安全な値として飛ばすのは、本文・題・jq を取ると分かっているサブコマンドだけにする。-c は close の --comment だけ
+        safe = set() if sub not in SAFE_VALUE_SUBS else (
             SAFE_VALUE_OPTS if sub in (("pr", "create"), ("issue", "create")) else SAFE_VALUE_OPTS - {"--template"})
-        if sub in (("repo", "create"), ("repo", "new")):
+        if sub not in (("pr", "close"), ("issue", "close")):
             safe = safe - {"-c"}
         j = last + 1
         while j < len(rest):
@@ -1680,7 +1705,7 @@ def expands_risky(command, cwd=None):
                 j += 1
                 continue
             if w[0] in safe and not w[2]:
-                j += 2
+                j += 2  # 値の語の分かれる展開は上で当てた
                 continue
             if "=" in w[0] and w[0].split("=", 1)[0] in safe:
                 j += 1  # `--body="$(cat body.md)"`:引用符の中の展開は値のまま(引用符の外の展開は上で当てた)

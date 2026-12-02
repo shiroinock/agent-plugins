@@ -120,6 +120,10 @@ PASS = [
     "git add submodule && git push origin feature",
     "git submodule status && git push origin feature",
     'gh pr create --title x --body "$B"',
+    'gh pr comment 3 --body "$(cat body.md)"',
+    'gh pr edit 3 --body "$(cat <<\'EOF\'\nmail@example.com と A[@] の話\nEOF\n)"',
+    "git --no-pager log -1",
+    "git --no-pager push origin feature",
     "gh repo create me/newrepo --private",
 ]
 
@@ -415,8 +419,22 @@ REFUSE = [
     ('P=--push; gh repo create other/x --public --source=. -c "$P"', "展開"),
     ("gh issue create --recover f.json", "recover"),
     ("gh pr create --recover=f.json", "recover"),
-    ("git --git-dir .git push --force origin main", "force"),
+    ("git --git-dir .git push --force origin main", "--git-dir"),
     ("git --namespace n clone https://github.com/other/theirs empty && git -C empty push origin HEAD", "git push"),
+    # #45 の手元の /code-review(42c3068):-R の値の展開、分かれる展開のほかの形、issue develop の -c、git の前置き
+    ('set -- me/mine pr merge 3; gh -R "$@"', "展開"),
+    ('gh --repo "${A[@]}"', "展開"),
+    ('A=(x --add-label マージ予約); gh issue edit 3 --title "${A[@]:0}"', "展開"),
+    ('gh issue edit 3 --title "${(@)A}"', "展開"),
+    ('gh issue edit 3 --title "$A[@]"', "展開"),
+    ('R="A[@]"; gh issue edit 3 --title "${!R}"', "展開"),
+    ('X=--list=false; gh issue develop 3 -R other/theirs --list -c "$X"', "展開"),
+    ('set -- x=y push --force origin main; git -c "$@"', "展開"),
+    ('git -C "$D" push origin feature', "展開"),
+    ("git --git-dir=../theirs/.git push origin feature", "--git-dir"),
+    ("git --git-dir ../theirs/.git push origin feature", "--git-dir"),
+    ("git --attr-source HEAD push --force origin main", "force"),
+    ("git --frobnicate HEAD push origin feature", "前置き"),
 ]
 
 
