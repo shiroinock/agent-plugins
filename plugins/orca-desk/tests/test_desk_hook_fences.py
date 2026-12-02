@@ -136,6 +136,8 @@ PASS = [
     "gh api -X POST repos/{owner}/{repo}/issues/3/comments -f body=x",
     "git status < /dev/null && gh pr view 3",
     "gh pr edit 3 --body 'function と setopt と options[x] の話'",
+    "x=$((1+1)); cat <<EOF\n$x\nEOF\ngit status",
+    'gh pr comment 3 --body "f() と (a) の話"',
     "if (git diff --quiet); then git push origin feature; fi",
     "{ git status; } 2>&1",
     "git log HEAD~3 --oneline",
@@ -516,6 +518,21 @@ REFUSE = [
     ("true $'a\\'' ; gh pr merge 3 # '", "展開"),
     ("echo $((1<<EOF))\ngh pr merge 3\nEOF", "展開"),
     ("function f { gh pr merge 3 }; f", "展開"),
+    # #45 の手元の /code-review(cd64af1):name() の関数、引用符の中の (、REST の codespace、設定の別形、算術・添字の <<
+    ("M=merge; f() { gh pr $M 3; }; f", "展開"),
+    ("M=merge; f() gh pr $M 3; f", "展開"),
+    ("TRAPEXIT() { gh pr merge 3 }", "マージ"),
+    ('M=merge; arr=(a "(") ; gh pr $M 3', "展開"),
+    ('M=merge; [[ x == (a|"(") ]] ; gh pr $M 3', "展開"),
+    ('M=merge; cat =(echo "(") ; gh pr $M 3', "展開"),
+    ("gh api -X POST repos/me/mine/codespaces -f ref=feature", "codespace"),
+    ("gh api -X POST user/codespaces -f repository_id=1 -f ref=feature", "codespace"),
+    ("'setopt' braceccl; git branch api; git push origin api HEAD:mai{branch}", "展開"),
+    ("s\\etopt braceccl; gh pr view 3", "展開"),
+    ('read -A options <<< "braceccl on"; gh pr view 3', "展開"),
+    (":$(( (1)<<EOF ))\ngh pr merge 3\nEOF", "展開"),
+    ("echo $[1<<EOF]\ngit push origin HEAD:main\nEOF", "展開"),
+    ("echo ${a[1<<EOF]}\ngh pr merge 3\nEOF", "展開"),
 ]
 
 

@@ -991,6 +991,8 @@ def check_api(words, cwd):
     m = re.fullmatch(r"repos/([^/]+)/([^/]+)(/.*)?", ep, re.I)
     if m:
         m = re.fullmatch(r"repos/([^/]+)/([^/]+)(/.*)?", "repos/" + m.group(1) + "/" + m.group(2) + (m.group(3) or "").lower())
+    if re.search(r"(?:^|/)codespaces(?:/|$)", ep.lower()):
+        return "ask-up", "gh api の codespaces への書き込みは、codespace の中でコマンドを流しうる(gh codespace と同じ)"
     if not m:
         return "ok", ""
     owner, repo, tail = m.group(1), m.group(2), m.group(3) or ""
@@ -1422,6 +1424,44 @@ def graphql_expands(command, cwd=None):
     return any(graphql(w) for w, _, _ in parts) and shell_expands(command)
 
 
+def close_paren(text, i):
+    """text[i] の `(` に対応する `)` の次の位置。引用符の中と \\ の次の字は数えない。閉じなければ -1。"""
+    depth, q, j = 0, "", i
+    while j < len(text):
+        c = text[j]
+        if q:
+            if c == q:
+                q = ""
+            elif c == "\\" and q == '"':
+                j += 1
+        elif c == "\\":
+            j += 1
+        elif c in "'\"":
+            q = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if not depth:
+                return j + 1
+        j += 1
+    return -1
+
+
+def shift_in_brackets(text):
+    """`((…))`・`$((…))`・`$[…]`・`${…}` の中に `<<` があるか(heredoc と読み違え、次の行を隠す)。"""
+    for m in re.finditer(r"\(\(|\$\[|\$\{", text):
+        open_, close = {"(": "()", "[": "[]", "{": "{}"}[m.group(0)[-1]]
+        depth = 0
+        for j in range(m.end() - 1, len(text)):
+            depth += {open_: 1, close: -1}.get(text[j], 0)
+            if not depth:
+                break
+        if "<<" in text[m.start():j + 1]:
+            return True
+    return False
+
+
 # コマンドの頭に来られる予約語(この後ろの `(` はサブシェル)。
 SHELL_KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "time", "coproc", "{"}
 
@@ -1540,12 +1580,9 @@ def raw_segments(command):
             i += 1
             continue
         if c in "<>=" and command[i + 1:i + 2] == "(" and (c != "=" or not started):
-            depth, j = 0, i + 1  # プロセス置換(`--title <(true)`)。zsh の `=(…)` も。閉じの `)` までを語として読む
-            while j < n:
-                depth += {"(": 1, ")": -1}.get(command[j], 0)
-                j += 1
-                if not depth:
-                    break
+            j = close_paren(command, i + 1)  # プロセス置換(`--title <(true)`)。zsh の `=(…)` も。閉じの `)` までを語として読む
+            if j < 0:
+                return None
             cur.append(command[i:j])
             unq = started = True
             i = j
@@ -1569,12 +1606,9 @@ def raw_segments(command):
         if c == "(" and (started or (words and not all(w[0] in SHELL_KEYWORDS for w in words))):
             # 語の中・引数の位置の `(`(`x(e:…:)`・`.(:s/./merge/)`・`(merge|zz)`)。コマンドの頭(予約語のあとも)は
             # サブシェル。閉じの `)` までを語の一部として読む
-            depth, j = 0, i
-            while j < n:
-                depth += {"(": 1, ")": -1}.get(command[j], 0)
-                j += 1
-                if not depth:
-                    break
+            j = close_paren(command, i)
+            if j < 0:
+                return None
             cur.append(command[i:j])
             unq = started = True
             i = j
@@ -1596,7 +1630,8 @@ def raw_segments(command):
         elif c == "{":
             brace += 1
             m = re.match(r"\{([^{}]*)\}", command[i:])
-            if m and m.group(1) and not (m.group(1) in ("owner", "repo", "branch") and "api" in [w[0] for w in words]):
+            if m and m.group(1) and not (m.group(1) in ("owner", "repo", "branch") and "api" in [w[0] for w in words]
+                                     and "gh" in [os.path.basename(w[0]) for w in words]):
                 unq = True  # `{a,b}`・`{m..m}`・zsh の braceccl の `merg{e}`(gh の置き換えの {owner} などは除く)
         elif c == "}" and brace:
             brace -= 1
@@ -1693,12 +1728,16 @@ def expands_risky(command, cwd=None):
     plain = re.sub(r"[\"'\\]", "", re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", command))
     if not (GIT_GH_RE.search(plain) or MENTIONS_GIT_GH.search(plain)):
         return False
-    bare = re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "", strip_heredocs(command)[0])  # 引用符の外
-    if re.search(r"setopt|emulate|shopt|\bset\s+[-+]\w*[oA]|(?:^|[\s;&|({])options\s*(?:\[|\+?=)|\bprint\s+-v|\btypeset\s+\S*\$", bare):
+    # 引用符の外の字面。空白の無い引用(`'setopt'`・`"set"`)と \ は外して名前として読む
+    unquoted = re.sub(r"\\(.)", r"\1", re.sub(r"'([^'\s]*)'|\"([^\"\s]*)\"", r"\1\2", command))
+    bare = re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "", strip_heredocs(unquoted)[0])
+    if re.search(r"setopt|emulate|shopt|\bset\s+[-+]\w*[oA]|(?:^|[\s;&|({])options\s*(?:\[|\+?=)|\bprint\s+-v"
+                 r"|\btypeset\s+\S*\$|\bread\s+-\w*[aA]", bare):
         return True  # シェルの読み方(extendedglob・braceccl・extglob など)を変えたあとの git・gh
-    if "$'" in command or re.search(r"\(\([^)]*<<", bare) or re.search(r"(?:^|[\s;&|(])function\s", bare):
-        # ANSI-C の引用(`$'a\''`)、算術の中の `<<`(heredoc と読み違える)、`function f { … }` の本文は、
-        # hook の読み方がシェルとずれる
+    if "$'" in command or shift_in_brackets(re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "", unquoted)) \
+            or re.search(r"(?:^|[\s;&|(])function\s|[\w.:-]\s*\(\s*\)", bare):
+        # ANSI-C の引用(`$'a\''`)、算術・添字の中の `<<`(heredoc と読み違える)、関数の定義(`function f { … }`・
+        # `f() { … }`。本文を別の区切りとして読まない)は、hook の読み方がシェルとずれる
         return True
     stripped, bodies = strip_heredocs(command)
     subs = substitutions(stripped)
