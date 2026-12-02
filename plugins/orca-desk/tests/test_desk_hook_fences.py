@@ -435,6 +435,24 @@ REFUSE = [
     ("git --git-dir ../theirs/.git push origin feature", "--git-dir"),
     ("git --attr-source HEAD push --force origin main", "force"),
     ("git --frobnicate HEAD push origin feature", "前置き"),
+    # #45 の手元の /code-review(6b4eb8d):zsh の $=X・$~X・$^X、$(:) で挟む形、シェルの前置きの語
+    ("M=merge; gh pr $=M 3", "展開"),
+    ("M=merge; gh pr $~M 3", "展開"),
+    ("M=merge; gh pr $^M 3", "展開"),
+    ('M=merge; gh pr "$=M" 3', "展開"),
+    ("L='x --add-label マージ予約'; gh pr edit 3 -t x $=L", "展開"),
+    ("L='-R other/theirs'; gh pr create -t x -b y \"$=L\"", "展開"),
+    ('gh pr edit 3 --title "${=L}"', "展開"),
+    ("P=push; git $=P --force origin main", "展開"),
+    ('set -- . -X PUT; gh api repos/me/mine/pulls/3/merge -q "$(:)$@$(:)"', "展開"),
+    ('set -- x -R other/theirs -b y; gh pr create --title "$(:)$@$(:)"', "展開"),
+    ("noglob gh pr merge 3", "マージ"),
+    ("nocorrect gh pr merge 3", "マージ"),
+    ("- gh pr merge 3", "マージ"),
+    ("repeat 1 gh pr merge 3", "マージ"),
+    ("coproc gh pr merge 3", "マージ"),
+    ("noglob git push origin HEAD:main", "既定"),
+    ("repeat 1 git push origin HEAD:main", "既定"),
 ]
 
 

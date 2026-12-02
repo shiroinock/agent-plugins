@@ -150,6 +150,8 @@ WRAPPERS = {
     "stdbuf": ({"-i", "-o", "-e"}, 0),
     "caffeinate": ({"-t", "-w"}, 0),
     "command": (set(), 0), "builtin": (set(), 0), "time": (set(), 0), "nohup": (set(), 0),
+    # zsh の前置きの語(noglob・nocorrect・-・repeat N)と、bash・zsh の coproc
+    "noglob": (set(), 0), "nocorrect": (set(), 0), "-": (set(), 0), "coproc": (set(), 0), "repeat": (set(), 1),
 }
 # 中のコマンドを流す包み(nix run・npx など)。(値を取るオプション, 文字列をシェルに流すオプション,
 # 最初の位置引数の読み方, パッケージを別に渡すオプション)。読み方は cmd(そのままコマンド)、pkg(パッケージの
@@ -1400,7 +1402,7 @@ def shell_expands(command):
             quote = "'"
         elif ch == '"':
             quote = "" if quote == '"' else '"'
-        elif ch == "`" or (ch == "$" and re.match(r"[A-Za-z_{(@*0-9#?!'\"-]", command[i + 1:i + 2])):
+        elif ch == "`" or (ch == "$" and re.match(r"[A-Za-z_{(@*0-9#?!'\"=~^-]", command[i + 1:i + 2])):
             return True
     return False
 
@@ -1496,7 +1498,7 @@ def raw_segments(command):
             continue
         if c in "$`":
             nxt = command[i + 1:i + 2]
-            if c == "`" or re.match(r"[A-Za-z_{(@*0-9#?!'\"-]", nxt):
+            if c == "`" or re.match(r"[A-Za-z_{(@*0-9#?!'\"=~^-]", nxt):
                 if not cur:  # 開きの引用符のあとでも、語の最初の文字なら展開から始まる
                     starts = True
                 started = True
@@ -1621,9 +1623,20 @@ SAFE_VALUE_SUBS = {("pr", "create"), ("pr", "edit"), ("pr", "comment"), ("pr", "
 def splits_words(text):
     """引用符の中でも、いくつもの語に分かれうる展開を含むか(bash の "$@"・"${A[@]}"・"${A[@]:0}"・"${!R}"、
     zsh の "$A[@]"・"${(@)A}" など)。コマンド置換の中(`$(cat <<'EOF' …)` の本文)は見ない。"""
-    if "$(" in text:
-        text = text[:text.index("$(")] + text[text.rindex(")") + 1:] if ")" in text[text.index("$("):] else text[:text.index("$(")]
-    return bool(re.search(r"\$\{?[@*]|\[[@*]\]|\$\{[!(]|\$\w+\[", text))
+    out, i, depth = [], 0, 0
+    while i < len(text):  # 釣り合いの取れた $( … ) の中だけを落とす(`"$(:)$@$(:)"` の $@ は残す)
+        if text.startswith("$(", i):
+            depth += 1
+            i += 2
+            continue
+        if depth and text[i] == "(":
+            depth += 1
+        elif depth and text[i] == ")":
+            depth -= 1
+        elif not depth:
+            out.append(text[i])
+        i += 1
+    return bool(re.search(r"\$\{?[@*=~^]|\[[@*]\]|\$\{[!(]|\$\w+\[", "".join(out)))
 
 
 def expands_risky(command, cwd=None):
