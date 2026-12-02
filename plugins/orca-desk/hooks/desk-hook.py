@@ -533,7 +533,7 @@ def strip_wrappers(words, names=None):
     changed = True
     while words and changed:
         changed = False
-        m = re.fullmatch(r"(\w+)\+?=.*", words[0], re.S)
+        m = re.fullmatch(r"(\w+)(?:\[[^\]]*\])?\+?=.*", words[0], re.S)
         if m:
             names.add(m.group(1))
             words = words[1:]
@@ -998,7 +998,7 @@ def check_api(words, cwd):
     if not m:
         return "ok", ""
     owner, repo, tail = m.group(1), m.group(2), m.group(3) or ""
-    if re.fullmatch(r"/pulls/[^/]+/merge", tail) or tail == "/merges":
+    if re.match(r"/pulls/[^/]+/merge(?!-)", tail) or tail.startswith("/merges"):
         return "never", MERGE_NEVER
     if tail == "/merge-upstream":
         return "ask-up", "gh api の merge-upstream は既定ブランチを書き換える"
@@ -1189,16 +1189,42 @@ HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 RUNS_BODY = re.compile(r"(^|[\s;&|(])(" + "|".join(re.escape(x) for x in SHELLS) + r")(\s|$)")
 
 
-def outside_quotes(line, pos):
-    """line の pos が、引用符の外にあるか(エスケープや入れ子はおおまかに見る)。"""
-    quote = ""
-    for ch in line[:pos]:
-        if quote:
-            if ch == quote:
-                quote = ""
-        elif ch in ("'", '"'):
-            quote = ch
-    return not quote
+def heredoc_starts(line, state):
+    """line の中の、引用の外の heredoc の始まり(HEREDOC の当たり)を返す。state は引用の文脈の積み重ね
+    (`'`・`"`・`$(` の `(`)で、行をまたいで引き継ぐ(複数行の引用の中の `<<EOF` は heredoc でない)。"""
+    found, i = [], 0
+    while i < len(line):
+        c, top = line[i], state[-1] if state else ""
+        if top == "'":
+            if c == "'":
+                state.pop()
+        elif top == '"':
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                state.pop()
+            elif line.startswith("$(", i):
+                state.append("(")
+                i += 1
+        elif c == "\\":
+            i += 1
+        elif c in "'\"":
+            state.append(c)
+        elif line.startswith("$(", i) or (c == "(" and top == "("):
+            state.append("(")
+            i += 1 if c == "$" else 0
+        elif c == ")" and top == "(":
+            state.pop()
+        elif c == "#" and (i == 0 or line[i - 1] in " \t;&|()"):
+            break  # コメント
+        elif c == "<":
+            m = HEREDOC.match(line, i)
+            if m and not {"'", '"'} & set(state):  # 二重引用の中の `$(…)` の heredoc は、前のとおり引用の中の字と見る
+                found.append(m)
+                i = m.end()
+                continue
+        i += 1
+    return found
 
 
 def strip_heredocs(command):
@@ -1208,7 +1234,7 @@ def strip_heredocs(command):
     区切りの語を引用符で囲まない本文(<<EOF)はシェルが展開するので、その中のコマンド置換も判定に回す。
     """
     lines = command.split("\n")
-    out, waiting, texts = [], [], []
+    out, waiting, texts, state = [], [], [], []
     for line in lines:
         if waiting:
             dash, word, k = waiting[0]
@@ -1218,9 +1244,7 @@ def strip_heredocs(command):
                 texts[k][1] += line + "\n"
             continue
         out.append(line)
-        for m in HEREDOC.finditer(line):
-            if not outside_quotes(line, m.start()):
-                continue
+        for m in heredoc_starts(line, state):
             runs = bool(RUNS_BODY.search(line[:m.start()]))
             texts.append([runs, "", not m.group(2)])
             waiting.append((m.group(1) == "-", m.group(3), len(texts) - 1))
@@ -1335,10 +1359,13 @@ def env_words(command):
         head = os.path.basename(words[0])
         if head == "printf":  # printf は -v の値だけが変数
             names.update(words[i + 1] for i, a in enumerate(words[:-1]) if a == "-v")
+            if any(a == "-v" and re.search(r"[$`{*?\[]", b) or re.match(r"-v.", a) for a, b in zip(words, words[1:] + [""])):
+                names.add(UNKNOWN_ENV)  # 名前が展開(`printf -v "$n" …`)か、束ねた -v
         elif head in SETS_VARS:
             names.update(m.group(1) for m in (re.match(r"(\w+)(?:\+?=|$)", a) for a in words[1:]) if m)
-            if any(re.match(r"[^=]*[$`{*?\[]", a) for a in words[1:] if not a.startswith("-")):
-                names.add(UNKNOWN_ENV)  # 名前が展開・ブレース・グロブ(`export $n=…`・`export GH_{REPO,X}=…`)
+            if any(re.match(r"[^=]*[$`{*?\[]", a) for a in words[1:] if not a.startswith("-")) \
+                    or any(re.match(r"-\w*n", a) for a in words[1:]):
+                names.add(UNKNOWN_ENV)  # 名前が展開・ブレース・グロブ(`export $n=…`・`export GH_{REPO,X}=…`)、名前の参照(`declare -n`)
         if head in ("git", "gh") or (head in SHELLS and (
                 any(os.path.basename(a) in {"git", "gh"} | GH_ALIASES for a in words[1:])
                 or GIT_GH_RE.search(" ".join(words[1:])))):
@@ -1767,7 +1794,7 @@ def expands_risky(command, cwd=None):
     # 引用符の外の字面。空白の無い引用(`'setopt'`・`"set"`)と \ は外して名前として読む
     unquoted = re.sub(r"\\(.)", r"\1", re.sub(r"'([^'\s]*)'|\"([^\"\s]*)\"", r"\1\2", command))
     bare = re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "", strip_heredocs(unquoted)[0])
-    if re.search(r"setopt|emulate|shopt|\bset\s+[-+]\w*[oAa]|\$\{\w+:{0,2}=|(?:^|[\s;&|({])options\s*(?:\[|\+?=)|\bprint\s+-v"
+    if re.search(r"setopt|emulate|shopt|\bset\b[^;&|\n]*\s[-+][\w$]*[oAa$]|\$\{\w+:{0,2}=|\$\{\([^)]*P|\bstrftime\b|(?:^|[\s;&|({])options\s*(?:\[|\+?=)|\bprint\s+-v"
                  r"|\btypeset\s+\S*\$|\bread\s+-\w*[aA]", bare):
         return True  # シェルの読み方(extendedglob・braceccl・extglob など)を変えたあとの git・gh
     if "$'" in command or shift_in_brackets(re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "q", command)) \
@@ -1865,7 +1892,7 @@ GH_RETARGETS = {("pr", "checkout"), ("pr", "co"), ("repo", "fork"), ("repo", "se
 
 
 def retargets_push(command, cwd=None):
-    """同じコマンドの中に、push・PR の先を変えるもの(`gh pr checkout`・`gh repo fork`・`gh repo create --clone`・
+    """同じコマンドの中に、push・PR の先を変えるもの(`gh pr checkout`・`gh repo fork`・`gh repo create`・
     `git clone`・`git submodule add`・`git worktree add` など)と、流す前の状態で出し先を読む書き込み(`git push`・
     `gh pr create`・`{owner}/{repo}` を使う `gh api`)の両方があるか。ループ・関数・コマンド置換で流す順が
     変わるので、字面の順は見ない。"""
@@ -1878,8 +1905,7 @@ def retargets_push(command, cwd=None):
             at = gh_sub_at(inner)
             rest = inner[at[-1] + 1:] if at else []
             if (sub in GH_RETARGETS and (sub != ("repo", "set-default") or any(not w.startswith("-") for w in rest))) \
-                    or (sub == ("repo", "create") and any(w.split("=", 1)[0] == "--clone" or re.match(r"-c(?!-)", w)
-                                                          for w in rest)):  # 短いオプションは -c のほかは値を取るので、-cd foo も --clone
+                    or sub == ("repo", "create"):  # --clone・--source・--remote で remote を足しうる(オプションの形は見分けない)
                 moved = True
             elif sub == ("pr", "create") or (sub[:1] == ("api",) and any("{owner}" in w or "{repo}" in w for w in rest)):
                 writes = True
@@ -1898,7 +1924,7 @@ WHOLE_CHECKS = (
     ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh と、{'・'.join(GH_EDITOR_ENV)} を触るコマンドの gh は、出し先や gh が流すコマンドを確かめられない"),
     ("__expands__", expands_risky, "gh・git push のサブコマンドやオプションが、シェルの展開(変数・コマンド置換・グロブ)で変わりうるので確かめられない"),
     ("__graphql_expands__", graphql_expands, "gh api graphql の本文に、シェルが展開する変数・コマンド置換が入りうるので中身を確かめられない"),
-    ("__retargets_push__", retargets_push, "gh pr checkout・gh repo fork・gh repo set-default・gh repo clone・gh repo create --clone・git clone などと同じコマンドの git push・gh pr create・{owner}/{repo} の gh api は、流す前の状態で出し先を確かめられない"),
+    ("__retargets_push__", retargets_push, "gh pr checkout・gh repo fork・gh repo set-default・gh repo clone・gh repo create・git clone などと同じコマンドの git push・gh pr create・{owner}/{repo} の gh api は、流す前の状態で出し先を確かめられない"),
 )
 
 

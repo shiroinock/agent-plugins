@@ -138,6 +138,8 @@ PASS = [
     "gh pr edit 3 --body 'function と setopt と options[x] の話'",
     "x=$((1+1)); cat <<EOF\n$x\nEOF\ngit status",
     'gh pr comment 3 --body "f() と (a) の話"',
+    "arr[1]=x; ls",
+    "typeset -A m; m[k]=v; echo ok",
     "git status # 作業ブランチを見る",
     "cat <<'EOF' > /tmp/x\nit's (fine)\nEOF\ngit status",
     'git commit -q -m "$(cat <<\'EOF\'\nfix: it\'s (x) # y\nEOF\n)"',
@@ -566,6 +568,21 @@ REFUSE = [
     ("cat <<\\EOF\na'b\nEOF\ngh pr merge 3\n#'", "展開"),
     ("cat <<1\na'b\n1\ngit push origin main\n#'", "展開"),
     ("a[1<<true ]=5\ngh pr merge 3\ntrue", "展開"),
+    # #45 の手元の /code-review(4ee2360):--source・--remote の repo create、merge.json、set の後ろのオプションと
+    # 名前を展開で作る代入、複数行の引用と \" をまたぐ heredoc
+    ("gh repo create other/x --private --source=. --remote=upstream && gh pr create --title x --body y", "gh repo create"),
+    ("gh repo create other/x --source . -r up; gh api -X POST repos/{owner}/{repo}/pulls -f head=a -f base=main", "gh repo create"),
+    ("gh api -X PUT repos/me/mine/pulls/3/merge.json", "マージ"),
+    ("set -e -a; n=GH_REPO; printf -v \"$n\" other/theirs; gh pr create --title x --body y", "GH_REPO"),
+    ("set +e -a; : ${GH_REPO:=x}; gh pr create --title x --body y", "展開"),
+    ("set -e -o allexport; n=GH_REPO; printf -v \"$n\" o/t; gh pr create --title x --body y", "GH_REPO"),
+    ("A=a; set -$A; n=GH_REPO; printf -v \"$n\" o/t; gh pr create --title x --body y", "GH_REPO"),
+    ("n=GH_REPO; printf -v \"$n\" o/t; export GH_REPO; gh pr create --title x --body y", "GH_REPO"),
+    ("set -e -a; n=GH_REPO; : ${(P)n=other/theirs}; gh pr create --title x --body y", "展開"),
+    ("declare -n r=GH_REPO; export r=other/theirs; gh pr create --title x --body y", "GH_REPO"),
+    ("echo \"\\\"\" <<EOF\nit's\nEOF\ngh pr merge 3 #'", "読めな"),
+    ("echo \"x\n<<EOF y\"\ngh pr merge 3\nEOF", "マージ"),
+    ("echo \"x\n<<EOF y\"\ngit push --force origin main\nEOF", "force"),
 ]
 
 
