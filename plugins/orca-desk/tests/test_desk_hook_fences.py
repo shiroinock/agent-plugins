@@ -116,6 +116,9 @@ PASS = [
     "gh repo set-default --view",
     "gh pr checkout 3 && git status",
     "gh repo set-default --view && git push origin feature",
+    "git commit -m clone && git push origin feature",
+    "git add submodule && git push origin feature",
+    "git submodule status && git push origin feature",
     "gh repo create me/newrepo --private",
 ]
 
@@ -401,6 +404,9 @@ REFUSE = [
     ("gh repo clone other/theirs empty && cd empty && gh api -X POST 'repos/{owner}/{repo}/pulls' -f head=me:feature -f base=main", "gh pr create"),
     ("git submodule add https://github.com/other/theirs sub && cd sub && git push", "git push"),
     ("git worktree add ../w origin/main && cd ../w && git push origin HEAD", "git push"),
+    # #45 の手元の /code-review(e100364):repo create の束ねた -c
+    ("gh repo create other/x -cd foo && cd x && git push origin HEAD:feat", "git push"),
+    ("gh repo new other/x -cs . && cd x && gh pr create -t a -b b", "gh pr create"),
 ]
 
 

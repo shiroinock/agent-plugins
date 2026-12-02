@@ -1699,15 +1699,18 @@ def retargets_push(command, cwd=None):
             at = gh_sub_at(inner)
             rest = inner[at[-1] + 1:] if at else []
             if (sub in GH_RETARGETS and (sub != ("repo", "set-default") or any(not w.startswith("-") for w in rest))) \
-                    or (sub == ("repo", "create") and any(w.split("=", 1)[0] in ("--clone", "-c") for w in rest)):
+                    or (sub == ("repo", "create") and any(w.split("=", 1)[0] == "--clone" or re.match(r"-c(?!-)", w)
+                                                          for w in rest)):  # 短いオプションは -c のほかは値を取るので、-cd foo も --clone
                 moved = True
             elif sub == ("pr", "create") or (sub[:1] == ("api",) and any("{owner}" in w or "{repo}" in w for w in rest)):
                 writes = True
-        elif head == "git" and (any(w in ("clone", "submodule") for w in inner[1:])
-                                or ("worktree" in inner[1:] and "add" in inner[1:])):
-            moved = True
-        elif head == "git" and "push" in inner[1:]:
-            writes = True
+        elif head == "git":
+            rest = git_args(inner, cwd)[1]  # サブコマンドの位置で見る(`git commit -m clone` は数えない)
+            if rest[:1] == ["clone"] or rest[:2] in (["submodule", "add"], ["submodule", "update"], ["submodule", "init"],
+                                                     ["worktree", "add"]):
+                moved = True
+            elif rest[:1] == ["push"]:
+                writes = True
     return moved and writes
 
 
