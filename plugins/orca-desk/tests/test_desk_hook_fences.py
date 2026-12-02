@@ -624,6 +624,14 @@ REFUSE = [
     ("gh api -X POST v3/repos/other/theirs/pulls -f head=x -f base=main", "graphql"),
     # #45 の手元の /code-review(496c35f):/ を含むブランチの名前の変更
     ("gh api -X POST repos/me/mine/branches/release/main/rename -f new_name=x", "既定ブランチ"),
+    # #45 の手元の /code-review(61782b9):autofix のコミット、テンプレート・フォークで他人の名前空間へ写す
+    ("gh api -X POST repos/me/mine/code-scanning/alerts/3/autofix/commits -f target_ref=main", "autofix"),
+    ("gh repo create other/x --template me/mine --include-all-branches --public", "--template"),
+    ("gh repo create other/x -p me/mine --public", "--template"),
+    ("gh repo fork me/mine --org otherorg", "--org"),
+    ("gh api -X POST repos/me/mine/generate -f owner=other -f name=x -F include_all_branches=true", "generate"),
+    ("gh api -X POST repos/me/mine/forks -f organization=otherorg", "forks"),
+    ("gh api graphql -f query='mutation{cloneTemplateRepository(input:{repositoryId:\"x\",name:\"y\",ownerId:\"z\",visibility:PUBLIC,includeAllBranches:true}){clientMutationId}}'", "graphql"),
 ]
 
 

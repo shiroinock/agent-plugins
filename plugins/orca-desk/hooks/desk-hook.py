@@ -838,7 +838,7 @@ GH_API_VALUES = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", 
 # graphql のミューテーションのうち、マージするもの(断る)と、ref・コミット・ラベルを書き換えるもの(上げる)。
 GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b")
 GRAPHQL_FENCED = re.compile(r"\b(?:updateRefs?|createRef|deleteRef|createCommitOnBranch|addLabelsToLabelable"
-                            r"|createPullRequest|revertPullRequest|createLinkedBranch|replaceActorsForAssignable|addAssigneesToAssignable"
+                            r"|createPullRequest|revertPullRequest|createLinkedBranch|cloneTemplateRepository|replaceActorsForAssignable|addAssigneesToAssignable"
                             r"|assigneeIds|labelIds|updatePullRequestBranch|createLabel|updateLabel)\b")
 
 
@@ -1011,6 +1011,10 @@ def check_api(words, cwd):
         return "ask-up", "gh api の merge-upstream は既定ブランチを書き換える"
     if re.match(r"/git/refs?(?:/|$)", tail) or tail.startswith("/contents/"):
         return "ask-up", "gh api での ref・ファイルの書き換えは push と同じ(既定ブランチや force かを確かめられない)"
+    if re.search(r"/autofix/commits$", tail):
+        return "ask-up", "gh api の code scanning の autofix のコミットは、target_ref のブランチ(既定ブランチのこともある)に書き込む(push と同じ)"
+    if tail == "/generate" or (tail == "/forks" and ("organization" in text or hidden_keys(words) or hidden_body(words))):
+        return "ask-up", "gh api の generate・organization 付きの forks は、ブランチをほかの名前空間のリポジトリに写す(他人の名前空間への push と同じ)"
     if re.fullmatch(r"/pulls/[^/]+/update-branch", tail):
         return "ask-up", "gh api の update-branch は PR の head のブランチ(他人のフォークのこともある)に書き込む(push と同じ)"
     if tail == "/pulls" and method == "POST":
@@ -1190,6 +1194,10 @@ def classify(words, cwd):
             return "ask-up", "gh repo edit --default-branch は既定ブランチを付け替える(既定ブランチへの push と同じ)"
         if sub == ("repo", "create") and any(re.match(r"--push(?:=|$)", w) for w in words):
             return "ask-up", "gh repo create --push は作ったリポジトリに push する(作る先を確かめない)"
+        if sub == ("repo", "create") and any(re.match(r"--template(?:=|$)|-[a-z]*p", w) for w in words):
+            return "ask-up", "gh repo create --template は、テンプレートのブランチを作る先(他人の名前空間のこともある)に写す(--push と同じ)"
+        if sub == ("repo", "fork") and any(re.match(r"--org(?:=|$)", w) for w in words):
+            return "ask-up", "gh repo fork --org は、ブランチをほかの organization のリポジトリに写す(他人の名前空間への push と同じ)"
         if sub == ("issue", "develop") and not develop_lists(words):
             return "ask-up", "gh issue develop は issue のリポジトリにブランチを作る(出し先を確かめない)"
         if sub == ("repo", "set-default") and any(not w.startswith("-") for w in words[gh_sub_at(words)[-1] + 1:]):
