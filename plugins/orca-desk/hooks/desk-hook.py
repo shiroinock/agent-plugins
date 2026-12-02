@@ -495,12 +495,11 @@ RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", 
 # 出し先や作業場所を変える環境変数。コマンドの語で名前を触り(前置きの `VAR=`・env の引数・export などの組み込み・
 # for の変数)、かつ git・gh を流すなら上げる。引用符の中・heredoc の本文・ほかのコマンドの引数に名前が出るだけなら見ない。
 # GH_BROWSER・BROWSER は gh が流すランチャー(`gh browse` などが、端末でなくても流す)を変えうる(gh config set browser と同じ)
-# GH_EDITOR は gh が流す editor(`gh pr comment --editor` など)を変える
-RISKY_ENV = ("BROWSER", "GH_BROWSER", "GH_EDITOR", "GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_CONFIG_PARAMETERS",
-             "GIT_DIR", "GIT_WORK_TREE")
-# gh は GH_EDITOR が無ければ、この順で editor を探す。git だけの使い方(`GIT_EDITOR=true git rebase --continue`)は
-# 止めないように、gh を流す区切りのときだけ当てる
-GH_EDITOR_ENV = ("GIT_EDITOR", "VISUAL", "EDITOR")
+RISKY_ENV = ("GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_WORK_TREE")
+# gh が流すランチャーと editor を変える変数(`gh pr comment --editor` は端末が無くても editor を流す。gh は GH_EDITOR が
+# 無ければ GIT_EDITOR・VISUAL・EDITOR の順に見る)。git だけの使い方(`GIT_EDITOR=true git rebase --continue`、
+# .env の `BROWSER=none` を source して git push)は止めないように、gh を流すときだけ当てる
+GH_EDITOR_ENV = ("BROWSER", "GH_BROWSER", "GH_EDITOR", "GIT_EDITOR", "VISUAL", "EDITOR")
 # 引数の名前の変数を触る組み込み(export -n・unset・read・printf -v なども、効き方は見分けずに上げる)。
 SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "unset", "read", "printf", "mapfile", "readarray",
              "getopts", "let"}
@@ -769,6 +768,24 @@ def label_values(words):
     return out
 
 
+ASSIGN_COPILOT_WHY = "Copilot を担当者にすると、Copilot のエージェントがそのリポジトリに PR を立てる(出し先を確かめない)"
+# 担当者を付けるオプション。Copilot に割り当てると、Copilot のエージェントがそのリポジトリに PR を立てる
+ASSIGNEE_OPTS = ("-a", "--assignee", "--add-assignee")
+
+
+def assigns_copilot(words):
+    """Copilot を担当者にするか、担当者を確かめられない(変数・コマンド置換)か。"""
+    out = []
+    for i, a in enumerate(words):
+        for opt in ASSIGNEE_OPTS:
+            if a == opt and i + 1 < len(words):
+                out.append(words[i + 1])
+            elif a.startswith(opt + "=") and opt.startswith("--"):
+                out.append(a[len(opt):].lstrip("="))
+    out += short_values([w for w in words if w != "-a"], "a")
+    return any("copilot" in v.lower() or "$" in v or "`" in v for v in out)
+
+
 # 語の中のマージ予約(`labels[]=マージ予約`・`"マージ予約"` など)。`マージ予約候補` のような別のラベルには当てない。
 MERGE_LABEL_RE = re.compile(r"(?:^|[\s=,\[\]\"':])" + MERGE_LABEL + r"(?:$|[\s,\[\]\"'}])")
 
@@ -791,7 +808,8 @@ GH_API_VALUES = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", 
 # graphql のミューテーションのうち、マージするもの(断る)と、ref・コミット・ラベルを書き換えるもの(上げる)。
 GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b")
 GRAPHQL_FENCED = re.compile(r"\b(?:updateRefs?|createRef|deleteRef|createCommitOnBranch|addLabelsToLabelable"
-                            r"|createPullRequest|revertPullRequest|labelIds|updatePullRequestBranch|createLabel|updateLabel)\b")
+                            r"|createPullRequest|revertPullRequest|replaceActorsForAssignable|addAssigneesToAssignable"
+                            r"|assigneeIds|labelIds|updatePullRequestBranch|createLabel|updateLabel)\b")
 
 
 # gh api のオプションのうち値を取らないもの。表のどちらにも無いオプションや、まとめた短いオプション(`-iq .x`)は、
@@ -972,6 +990,11 @@ def check_api(words, cwd):
     if (labels or issue) and (MERGE_LABEL_RE.search(text) or hidden_body(words) or hidden_keys(words)
                               or ((labels or "labels" in text) and ("$" in text or "`" in text))):
         return "ask-up", MERGE_LABEL_WHY
+    # Copilot を担当者にすると、Copilot のエージェントがそのリポジトリに PR を立てる
+    assignees = re.fullmatch(r"/issues/[^/]+/assignees", tail)
+    if (assignees or issue) and ("copilot" in text.lower() or hidden_body(words) or hidden_keys(words)
+                                 or ((assignees or "assignee" in text) and ("$" in text or "`" in text))):
+        return "ask-up", ASSIGN_COPILOT_WHY
     # 既定ブランチの付け替え(作業ブランチを既定にでき、既定への push と同じ)
     if (not tail and ("default_branch" in text or hidden_keys(words) or hidden_body(words))) \
             or re.fullmatch(r"/branches/[^/]+/rename", tail):
@@ -1107,6 +1130,8 @@ def classify(words, cwd):
         if sub in (("label", "edit"), ("label", "create")) and any(
                 MERGE_LABEL in w or "$" in w or "`" in w for w in words[gh_sub_at(words)[-1] + 1:]):
             return "ask-up", f"{MERGE_LABEL} という名前のラベルを作る・名前を変えると、そのラベルの PR が自動マージに乗る"
+        if sub in GH_LABELS and assigns_copilot(words[gh_sub_at(words)[-1] + 1:]):
+            return "ask-up", ASSIGN_COPILOT_WHY
         if sub in GH_LABELS and adds_merge_label(words):
             return "ask-up", MERGE_LABEL_WHY
         if sub[:1] == ("api",):
@@ -1540,6 +1565,10 @@ def gh_git_args(seg):
         if n == 0 or texts[len(texts) - n:] == list(inner[1:]):
             return head, seg[len(seg) - n:] if n else []
         return "__any__" if any(w[1] or w[2] for w in seg) else None
+    # 頭の語に展開が混ざって、展開を外すと gh・git になるもの(`$(true)gh`・`gh$E`)は、bash では gh・git を流す
+    if inner and re.search(r"[$`]", inner[0]) and os.path.basename(
+            re.sub(r"\$\([^)]*\)|`[^`]*`|\$\{[^}]*\}|\$\w+", "", inner[0])) in {"gh", "git"} | GH_ALIASES:
+        return "__any__"
     return None  # 頭でない引数の gh・git(`grep -rn gh "$DIR"`)は見ない
 
 
@@ -1551,7 +1580,7 @@ def expands_risky(command, cwd=None):
     SAFE_VALUE_OPTS の値でも、読むだけのサブコマンドの引数でもないときに当てる。
     """
     # 入口は、引用符と行の継ぎを外した字面で見る(`g''h`・`g"h"`・`g\<改行>h` も bash は gh と読む)
-    plain = re.sub(r"[\"'\\]", "", command.replace("\\\n", ""))
+    plain = re.sub(r"[\"'\\]", "", re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", command))
     if not (GIT_GH_RE.search(plain) or MENTIONS_GIT_GH.search(plain)):
         return False
     stripped, bodies = strip_heredocs(command)

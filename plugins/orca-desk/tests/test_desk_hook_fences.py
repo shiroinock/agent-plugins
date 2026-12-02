@@ -110,6 +110,8 @@ PASS = [
     "EDITOR=vim git commit",
     "gh agent-task list",
     "gh api 'repos/{owner}/{repo}/branches/{branch}'",
+    "gh issue edit 5 --add-assignee @me",
+    "gh api -X POST repos/me/mine/issues/5/assignees -f 'assignees[]=me'",
 ]
 
 # 止めるもの。2つ目は理由の文に入るはずの言葉。
@@ -344,6 +346,19 @@ REFUSE = [
     ("gh api -X POST repos/me/mine/issues/3/labels -F 'labels[]={branch}'", "{branch}"),
     ("gh api -X PATCH repos/me/mine/labels/foo -F 'new_name={branch}'", "{branch}"),
     ("gh api graphql -F query='mutation { {branch}(input: {pullRequestId: \"x\"}) { clientMutationId } }'", "{branch}"),
+    # #45 のレビュー(c0d6a12):Copilot を担当者にして PR を立てさせる形
+    ("gh issue edit 5 -R other/theirs --add-assignee @copilot", "Copilot"),
+    ("gh issue create -R other/theirs -t x -b y --assignee=@copilot", "Copilot"),
+    ("gh issue create -t x -b y -a Copilot", "Copilot"),
+    ('gh pr edit 3 --add-assignee "$A"', "展開"),
+    ("gh api graphql -f query='mutation { replaceActorsForAssignable(input: {assignableId: \"x\", actorIds: [\"y\"]}) { clientMutationId } }'", "graphql"),
+    ("gh api graphql -f query='mutation { addAssigneesToAssignable(input: {assignableId: \"x\", assigneeIds: [\"y\"]}) { clientMutationId } }'", "graphql"),
+    ("gh api -X POST repos/other/theirs/issues/5/assignees -f 'assignees[]=copilot-swe-agent'", "Copilot"),
+    ("gh api -X PATCH repos/me/mine/issues/5 -f 'assignees[]=Copilot'", "Copilot"),
+    # #45 のレビュー(bf7ab12):頭の語に混ざった展開、\\ で終わる行の入口
+    ('S=merge; $(true)gh pr "$S" 3', "展開"),
+    ('S=merge; gh$E pr "$S" 3', "展開"),
+    ('S=merge; true a\\\\\ngh pr "$S" 3', "展開"),
 ]
 
 
