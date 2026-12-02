@@ -71,6 +71,7 @@ REFUSE = [
     "/usr/bin/env GH_REPO=x /usr/local/bin/gh pr view 3",
     "GH_REPO=x time gh pr view 3",
     "GH_REPO=x nohup git fetch",
+    "source browser.env && gh browse",  # gh が流すランチャーは、gh を流すときは止める
 ]
 
 # ほかの判定(シェルの標準入力・シェルに包んだ gh)で止まるもの。理由の文は問わない。
@@ -78,7 +79,7 @@ REFUSE_OTHER = [
     "bash <<'EOF'\nGH_REPO=other/theirs gh pr view 3\nEOF",
     "bash -c 'GH_REPO=other/theirs gh pr view 3'",
     "eval 'export GH_REPO=x; gh pr view 3'",
-    "cat <<EOF\n$(gh issue create)\nEOF",
+    "cat <<EOF\n$(gh repo sync me/mine)\nEOF",
 ]
 
 # 誤検知だったもの(0.3.8 では断っていた)。どれも通す。
@@ -114,6 +115,10 @@ PASS = [
     "gh pr edit 3 --body-file - <<EOF\n\\$(GH_REPO=other/theirs gh pr view 3)\nEOF",
     "GH_REPOSITORY=x gh pr view 3",
     "source plain.sh && gh pr view 3",  # 出し先を変える環境変数を触らないファイル
+    # gh だけが見る変数(BROWSER・GH_EDITOR など)は、git だけを流すなら通す(#45 のレビュー(bf7ab12))
+    "source browser.env && git push origin feature",
+    "BROWSER=none git push origin feature",
+    "GH_EDITOR=vim git commit",
 ]
 
 
@@ -126,6 +131,8 @@ class RiskyEnvTest(HookCase):
             f.write("export GH_REPO=other/theirs\n")
         with open(os.path.join(mine, "plain.sh"), "w") as f:
             f.write("export PATH=$PATH:/opt/bin\n")
+        with open(os.path.join(mine, "browser.env"), "w") as f:
+            f.write("BROWSER=none\n")
 
     def test_refuse(self):
         for command in REFUSE:
