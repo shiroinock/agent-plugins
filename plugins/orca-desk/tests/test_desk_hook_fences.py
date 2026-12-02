@@ -583,6 +583,11 @@ REFUSE = [
     ("echo \"\\\"\" <<EOF\nit's\nEOF\ngh pr merge 3 #'", "読めな"),
     ("echo \"x\n<<EOF y\"\ngh pr merge 3\nEOF", "マージ"),
     ("echo \"x\n<<EOF y\"\ngit push --force origin main\nEOF", "force"),
+    # #45 の手元の /code-review(36ba79a):柵の REST パスの末尾の .json
+    ("gh api -X POST repos/other/theirs/pulls.json -f head=me:x -f base=main", "出し先"),
+    ("gh api repos/me/mine/issues/3/labels.json -f 'labels[]=マージ予約'", "マージ"),
+    ("gh api -X POST repos/me/mine/merge-upstream.json -f branch=main", "merge-upstream"),
+    ("gh api -X POST repos/me/mine/pulls/3/update-branch.json", "update-branch"),
 ]
 
 

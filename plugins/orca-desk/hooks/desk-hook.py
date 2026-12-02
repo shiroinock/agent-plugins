@@ -998,6 +998,7 @@ def check_api(words, cwd):
     if not m:
         return "ok", ""
     owner, repo, tail = m.group(1), m.group(2), m.group(3) or ""
+    tail = re.sub(r"\.[A-Za-z0-9]+$", "", tail)  # 末尾の拡張子(`pulls.json`・`labels.json`)は外して同じ端点と見る
     if re.match(r"/pulls/[^/]+/merge(?!-)", tail) or tail.startswith("/merges"):
         return "never", MERGE_NEVER
     if tail == "/merge-upstream":
