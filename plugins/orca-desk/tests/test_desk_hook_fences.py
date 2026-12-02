@@ -554,6 +554,18 @@ REFUSE = [
     ("functions[f]='gh pr merge 3'; f", "展開"),
     ("functions+=(f 'gh pr merge 3'); f", "展開"),
     ("n=GH_REPO; export $n=other/theirs; gh pr create -t x -b y", "GH_REPO"),
+    # #45 の手元の /code-review(3cd1857):ブレースで作る変数名、set -a と ${NAME:=…}、名前が \w+ でない代入、
+    # ) のあとのコメント、HEREDOC が読めない区切り、添字の中の <<
+    ("export GH_{REPO,X}=other/theirs; gh api -X POST repos/{owner}/{repo}/pulls -f head=a -f base=main", "GH_REPO"),
+    ("set -a; : ${GH_REPO:=other/theirs}; gh api -X POST repos/{owner}/{repo}/pulls -f head=a -f base=main", "展開"),
+    ("set -a; : ${GIT_DIR:=../theirs/.git}; git push origin feature", "展開"),
+    ('env "A B=1" gh pr merge 3', "読めな"),
+    ("env A{,}=1 git push origin main", "読めな"),
+    ("(true)#x \\\ngh pr merge 3", "展開"),
+    ("(true)#'\ngit push origin main\n#'", "展開"),
+    ("cat <<\\EOF\na'b\nEOF\ngh pr merge 3\n#'", "展開"),
+    ("cat <<1\na'b\n1\ngit push origin main\n#'", "展開"),
+    ("a[1<<true ]=5\ngh pr merge 3\ntrue", "展開"),
 ]
 
 

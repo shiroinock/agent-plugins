@@ -555,6 +555,8 @@ def strip_wrappers(words, names=None):
             words = inner
             changed = words[0] != "__wrapped__"
             continue
+        if re.match(r"[^/=]+=", words[0]):
+            return with_via(["__unreadable__"], via)  # 名前が \w+ でない代入(シェルや env は代入かコマンドかを別に読む)
         head = os.path.basename(words[0])
         if head in WRAPPERS:
             takes, npos = WRAPPERS[head]
@@ -1335,8 +1337,8 @@ def env_words(command):
             names.update(words[i + 1] for i, a in enumerate(words[:-1]) if a == "-v")
         elif head in SETS_VARS:
             names.update(m.group(1) for m in (re.match(r"(\w+)(?:\+?=|$)", a) for a in words[1:]) if m)
-            if any(re.match(r"[^=]*[$`]", a) for a in words[1:] if not a.startswith("-")):
-                names.add(UNKNOWN_ENV)  # 名前が展開(`export $n=other/theirs`)
+            if any(re.match(r"[^=]*[$`{*?\[]", a) for a in words[1:] if not a.startswith("-")):
+                names.add(UNKNOWN_ENV)  # 名前が展開・ブレース・グロブ(`export $n=…`・`export GH_{REPO,X}=…`)
         if head in ("git", "gh") or (head in SHELLS and (
                 any(os.path.basename(a) in {"git", "gh"} | GH_ALIASES for a in words[1:])
                 or GIT_GH_RE.search(" ".join(words[1:])))):
@@ -1464,7 +1466,7 @@ def comment_trouble(text):
             i += 1
         elif c in "'\"":
             q = c
-        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|()"):
             e = text.find("\n", i)
             if re.search(r"['\"()\\`]", text[i:e if e >= 0 else len(text)]):
                 return True
@@ -1475,16 +1477,16 @@ def comment_trouble(text):
 
 
 def odd_heredoc(text):
-    """heredoc の区切りの語が、ただの語(`EOF`・`'EOF'`・`"EOF"`・`\\EOF`)でないか(`"E"OF`・`EOF-x`)。"""
+    """heredoc の区切りの語が、HEREDOC が読める語(`EOF`・`'EOF'`・`"EOF"`)でないか(`"E"OF`・`EOF-x`・`\\EOF`・`1`)。"""
     for m in re.finditer(r"(?<!<)<<-?(?!<)\s*([^\s;&|<>()]*)", text):
-        if not re.fullmatch(r"\w+|'\w+'|\"\w+\"|\\\w+", m.group(1)):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*|'[A-Za-z_][A-Za-z0-9_]*'|\"[A-Za-z_][A-Za-z0-9_]*\"", m.group(1)):
             return True
     return False
 
 
 def shift_in_brackets(text):
-    """`((…))`・`$((…))`・`$[…]`・`${…}` の中に `<<` があるか(heredoc と読み違え、次の行を隠す)。"""
-    for m in re.finditer(r"\(\(|\$\[|\$\{", text):
+    """`((…))`・`$((…))`・`$[…]`・`${…}`・添字 `a[…]` の中に `<<` があるか(heredoc と読み違え、次の行を隠す)。"""
+    for m in re.finditer(r"\(\(|\$\[|\$\{|\w\[", text):
         open_, close = {"(": "()", "[": "[]", "{": "{}"}[m.group(0)[-1]]
         depth = 0
         for j in range(m.end() - 1, len(text)):
@@ -1765,7 +1767,7 @@ def expands_risky(command, cwd=None):
     # 引用符の外の字面。空白の無い引用(`'setopt'`・`"set"`)と \ は外して名前として読む
     unquoted = re.sub(r"\\(.)", r"\1", re.sub(r"'([^'\s]*)'|\"([^\"\s]*)\"", r"\1\2", command))
     bare = re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "", strip_heredocs(unquoted)[0])
-    if re.search(r"setopt|emulate|shopt|\bset\s+[-+]\w*[oA]|(?:^|[\s;&|({])options\s*(?:\[|\+?=)|\bprint\s+-v"
+    if re.search(r"setopt|emulate|shopt|\bset\s+[-+]\w*[oAa]|\$\{\w+:{0,2}=|(?:^|[\s;&|({])options\s*(?:\[|\+?=)|\bprint\s+-v"
                  r"|\btypeset\s+\S*\$|\bread\s+-\w*[aA]", bare):
         return True  # シェルの読み方(extendedglob・braceccl・extglob など)を変えたあとの git・gh
     if "$'" in command or shift_in_brackets(re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "q", command)) \
@@ -1893,10 +1895,10 @@ def retargets_push(command, cwd=None):
 
 WHOLE_CHECKS = (
     ("__stdin_shell__", stdin_shell, "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"),
+    ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh と、{'・'.join(GH_EDITOR_ENV)} を触るコマンドの gh は、出し先や gh が流すコマンドを確かめられない"),
     ("__expands__", expands_risky, "gh・git push のサブコマンドやオプションが、シェルの展開(変数・コマンド置換・グロブ)で変わりうるので確かめられない"),
     ("__graphql_expands__", graphql_expands, "gh api graphql の本文に、シェルが展開する変数・コマンド置換が入りうるので中身を確かめられない"),
     ("__retargets_push__", retargets_push, "gh pr checkout・gh repo fork・gh repo set-default・gh repo clone・gh repo create --clone・git clone などと同じコマンドの git push・gh pr create・{owner}/{repo} の gh api は、流す前の状態で出し先を確かめられない"),
-    ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh と、{'・'.join(GH_EDITOR_ENV)} を触るコマンドの gh は、出し先や gh が流すコマンドを確かめられない"),
 )
 
 
