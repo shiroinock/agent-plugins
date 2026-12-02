@@ -124,6 +124,13 @@ PASS = [
     'gh pr edit 3 --body "$(cat <<\'EOF\'\nmail@example.com と A[@] の話\nEOF\n)"',
     "git --no-pager log -1",
     "git --no-pager push origin feature",
+    "ls ~/src && git status",
+    "ls ~ && git status",
+    "(cd sub && git status) && gh pr view 3",
+    "if (git diff --quiet); then gh pr view 3; fi",
+    "A=(x y); git status",
+    "diff <(git show HEAD:a) b",
+    'gh pr create --title "x (y)" --body "~m (z)"',
     "gh repo create me/newrepo --private",
 ]
 
@@ -453,6 +460,17 @@ REFUSE = [
     ("coproc gh pr merge 3", "マージ"),
     ("noglob git push origin HEAD:main", "既定"),
     ("repeat 1 git push origin HEAD:main", "既定"),
+    # #45 の手元の /code-review(56ef141):zsh の名前付きディレクトリ・bash の ~-、zsh のグロブ修飾子・グロブの組
+    ("hash -d m=merge; gh pr ~m 3", "~名前"),
+    ("hash -d m=マージ予約; gh pr edit 3 --add-label ~m", "~名前"),
+    ("hash -d m=repos/me/mine/pulls/3/merge; gh api -X PUT ~m", "~名前"),
+    ("OLDPWD=merge; gh pr ~- 3", "~名前"),
+    ("hash -d m=main; git push origin ~m", "~名前"),
+    ("touch x; gh pr x(e:'reply=(merge)':) 3", "グロブ"),
+    ("gh pr .(:s/./merge/) 3", "グロブ"),
+    ("touch merge; gh pr (merge|zz) 3", "グロブ"),
+    ("touch x; gh pr edit 3 --add-label x(e:'reply=(マージ予約)':)", "グロブ"),
+    ("touch x; git push origin x(e:'reply=(--force main)':)", "グロブ"),
 ]
 
 

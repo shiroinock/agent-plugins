@@ -1729,6 +1729,64 @@ def expands_risky(command, cwd=None):
     return False
 
 
+# コマンドの頭に来られる予約語(この後ろの `(` はサブシェル)。
+SHELL_KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "time", "coproc"}
+
+
+def zsh_word_expands(command, cwd=None):
+    """git・gh を流すコマンドに、引用符の外の、語を作り替える zsh・bash の展開があるか。
+
+    語の頭の `~名前`(zsh の `hash -d` の名前付きディレクトリ、bash の `~-`・`~+`。`~` と `~/…` は除く)と、
+    コマンドの頭でない `(`(zsh のグロブ修飾子 `x(e:…:)`・`x(:s/x/merge/)`、グロブの組 `(merge|zz)`)。
+    `$(`・`<(`・`>(`・`=(`・`A=(` と、区切りや予約語のあとのサブシェルの `(` は当てない。
+    """
+    stripped, _ = strip_heredocs(command)
+    plain = re.sub(r"[\"'\\]", "", re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", stripped))
+    if not (GIT_GH_RE.search(plain) or MENTIONS_GIT_GH.search(plain)):
+        return False
+    quote, skip, word = "", False, ""
+    for i, ch in enumerate(stripped):
+        if skip:
+            skip = False
+            word += ch
+            continue
+        if quote:
+            if ch == quote:
+                quote = ""
+            elif ch == "\\" and quote == '"':
+                skip = True
+            word += ch
+            continue
+        if ch == "\\":
+            skip = True
+            word += ch
+            continue
+        if ch in "'\"":
+            quote = ch
+            word += ch
+            continue
+        before = stripped[:i].rstrip(" \t")
+        if ch == "~" and (i == 0 or stripped[i - 1] in " \t\n;&|(=:") and not re.match(r"~(?:/|$|[\s;&|)])", stripped[i:]):
+            return True
+        if ch == "(":
+            prev = stripped[i - 1] if i else ""
+            if prev in "$<>=" and prev:
+                word += ch
+                continue
+            if prev in ("", " ", "\t", "\n") and (not before or before[-1] in ";&|(\n{" or before.split()[-1] in SHELL_KEYWORDS):
+                word = ""
+                continue  # サブシェル
+            if prev in ";&|(\n{":
+                word = ""
+                continue
+            return True
+        if ch in " \t\n;&|)":
+            word = ""
+        else:
+            word += ch
+    return False
+
+
 # コマンド全体を見る判定。区切りごとの判定では見えないもの。(控えで比べるときの印, 当たるか, 理由)
 # push の先(追跡ブランチ・remote・置き場所のリポジトリ)を変える gh のサブコマンド。check_push は流す前の状態で
 # push の先を読む。set-default は位置引数があるときだけ(`--view`・`--unset` は変えない)
@@ -1768,6 +1826,7 @@ WHOLE_CHECKS = (
     ("__stdin_shell__", stdin_shell, "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"),
     ("__expands__", expands_risky, "gh・git push のサブコマンドやオプションが、シェルの展開(変数・コマンド置換・グロブ)で変わりうるので確かめられない"),
     ("__graphql_expands__", graphql_expands, "gh api graphql の本文に、シェルが展開する変数・コマンド置換が入りうるので中身を確かめられない"),
+    ("__zsh_expands__", zsh_word_expands, "git・gh を流すコマンドの、引用符の外の `~名前`(名前付きディレクトリ)や `x(…)`(zsh のグロブ修飾子)は、語を作り替えうるので確かめられない"),
     ("__retargets_push__", retargets_push, "gh pr checkout・gh repo fork・gh repo set-default・gh repo clone・gh repo create --clone・git clone などと同じコマンドの git push・gh pr create・{owner}/{repo} の gh api は、流す前の状態で出し先を確かめられない"),
     ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh と、{'・'.join(GH_EDITOR_ENV)} を触るコマンドの gh は、出し先や gh が流すコマンドを確かめられない"),
 )
