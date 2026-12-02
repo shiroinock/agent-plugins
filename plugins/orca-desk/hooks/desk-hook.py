@@ -919,6 +919,10 @@ def check_api(words, cwd):
     ep = re.sub(r"^https://api\.github\.com/", "", endpoint, flags=re.I).lstrip("/")
     other_host = "://" in ep
     ep = re.sub(r"/+", "/", re.split(r"[?#]", ep, maxsplit=1)[0]).rstrip("/")  # ?・# のあとは先に入らない
+    # gh は叩く先と -F の値の {branch}・:branch を、今のブランチの名前で埋める。ブランチの名前は / を含めて自由に
+    # 付けられる(`me/mine/pulls/3`・`マージ予約`)ので、書き込みなら確かめられない
+    if (method != "GET" or ep.lower() == "graphql") and re.search(r"\{branch\}|:branch\b", text):
+        return "ask-up", "gh api の {branch} は gh が今のブランチの名前で埋めるので、書き込み先や値を確かめられない"
     if method != "GET" and re.search(r"(?:^|/)\.\.?(?:/|$)", ep):
         return "ask-up", "gh api の書き込み先に . や .. の段があり、サーバーがそろえた先を確かめられない(./graphql も)"
     if ep.lower() == "graphql":

@@ -109,6 +109,7 @@ PASS = [
     "GIT_EDITOR=true git rebase --continue",
     "EDITOR=vim git commit",
     "gh agent-task list",
+    "gh api 'repos/{owner}/{repo}/branches/{branch}'",
 ]
 
 # 止めるもの。2つ目は理由の文に入るはずの言葉。
@@ -336,6 +337,13 @@ REFUSE = [
     ("gh pr revert https://github.com/other/theirs/pull/12", "revert"),
     ("gh api graphql -f query='mutation { revertPullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'", "graphql"),
     ("gh agent-task create 'fix' -R other/theirs", "agent-task"),
+    # #45 の手元の /code-review(c0d6a12):gh が今のブランチの名前で埋める {branch}
+    ("gh api -X PUT 'repos/{branch}/merge'", "{branch}"),
+    ("gh api -X POST 'repos/{branch}/pulls' -f head=a -f base=main", "{branch}"),
+    ("gh api -X PUT repos/:branch/merge", "{branch}"),
+    ("gh api -X POST repos/me/mine/issues/3/labels -F 'labels[]={branch}'", "{branch}"),
+    ("gh api -X PATCH repos/me/mine/labels/foo -F 'new_name={branch}'", "{branch}"),
+    ("gh api graphql -F query='mutation { {branch}(input: {pullRequestId: \"x\"}) { clientMutationId } }'", "{branch}"),
 ]
 
 
