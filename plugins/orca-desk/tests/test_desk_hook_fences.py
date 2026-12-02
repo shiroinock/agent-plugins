@@ -634,6 +634,11 @@ REFUSE = [
     # #45 の手元の /code-review(34e5e9d):リポジトリの譲渡と移行
     ("gh api -X POST repos/me/mine/transfer -f new_owner=otherorg -f new_name=x", "transfer"),
     ("gh api -X POST repositories/123/transfer -f new_owner=otherorg", "transfer"),
+    # #45 の手元の /code-review(0e3b06d):デプロイメントの auto_merge、org の移行
+    ("gh api -X POST repos/other/theirs/deployments -f ref=their-branch -f environment=x", "deployments"),
+    ("gh api -X POST repositories/123/deployments -f ref=x", "deployments"),
+    ("gh api graphql -f query='mutation{createDeployment(input:{repositoryId:\"R\",refId:\"X\"}){deployment{id}}}'", "graphql"),
+    ("gh api graphql -f query='mutation{startOrganizationMigration(input:{sourceOrgUrl:\"u\",targetOrgName:\"o\"}){orgMigration{id}}}'", "graphql"),
     ("gh api graphql -f query='mutation{startRepositoryMigration(input:{sourceRepositoryUrl:\"https://github.com/me/mine\"}){clientMutationId}}'", "graphql"),
     ("gh api graphql -f query='mutation{cloneTemplateRepository(input:{repositoryId:\"x\",name:\"y\",ownerId:\"z\",visibility:PUBLIC,includeAllBranches:true}){clientMutationId}}'", "graphql"),
 ]
