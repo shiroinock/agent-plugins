@@ -581,11 +581,15 @@ def strip_wrappers(words, names=None):
     return with_via(words, via)
 
 
+# 次の語を値に取る git の大域オプション(`--git-dir=x` のように `=` で書く形は1語)
+GIT_VALUE_GLOBALS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix")
+
+
 def git_args(words, cwd):
-    """git の大域オプション(-C dir、-c k=v)を外し、(作業ディレクトリ, サブコマンド以降)を返す。"""
+    """git の大域オプション(-C dir、-c k=v、--git-dir dir など)を外し、(作業ディレクトリ, サブコマンド以降)を返す。"""
     i = 1
     while i < len(words) and words[i].startswith("-"):
-        if words[i] in ("-C", "-c") and i + 1 < len(words):
+        if words[i] in GIT_VALUE_GLOBALS and i + 1 < len(words):
             if words[i] == "-C":
                 cwd = os.path.join(cwd, os.path.expanduser(words[i + 1]))
             i += 2
@@ -1153,6 +1157,8 @@ def classify(words, cwd):
         if sub in (("label", "edit"), ("label", "create")) and any(
                 MERGE_LABEL in w or "$" in w or "`" in w for w in words[gh_sub_at(words)[-1] + 1:]):
             return "ask-up", f"{MERGE_LABEL} という名前のラベルを作る・名前を変えると、そのラベルの PR が自動マージに乗る"
+        if sub in (("pr", "create"), ("issue", "create")) and any(w.split("=", 1)[0] == "--recover" for w in words):
+            return "ask-up", "--recover はファイルからラベル・担当者を戻すので、マージ予約や Copilot の割り当てを確かめられない"
         if sub in GH_LABELS and assigns_copilot(words[gh_sub_at(words)[-1] + 1:]):
             return "ask-up", ASSIGN_COPILOT_WHY
         if sub in GH_LABELS and adds_merge_label(words):
@@ -1628,7 +1634,7 @@ def expands_risky(command, cwd=None):
                 return True
             k2 = 0
             while k2 < len(rest) and rest[k2][0].startswith("-") and not (rest[k2][1] or rest[k2][2]):
-                k2 += 2 if rest[k2][0] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+                k2 += 2 if rest[k2][0] in GIT_VALUE_GLOBALS else 1
             first = rest[k2] if k2 < len(rest) else None
             if first and (first[1] or first[2]):
                 return True  # サブコマンドの位置の展開(`P=push; git "$P" --force origin main`)
@@ -1651,13 +1657,19 @@ def expands_risky(command, cwd=None):
             continue  # 読むだけのサブコマンドは、あとの語が分かれたりグロブになったりしても読むだけのまま
         if any(w[1] for w in rest[last + 1:]):
             return True
+        # 引用符の中でも、"$@"・"${A[@]}" はいくつもの語に分かれる(安全なオプションの値の位置でも、ラベルや出し先を足せる)
+        if any(re.search(r"\$\{?@|\[@\]\}", w[0]) for w in rest[last + 1:]):
+            return True
         # オプションと値を前から組にして読む。安全なオプション(`=` の無い `--title` など)の次の語は、`-` で
         # 始まっても pflag が値として読むので飛ばす(`--body --title "$L"` の "$L" は新しい語)。`--title=x "$L"`
         # の "$L" も新しい語。展開を持つ語は、展開から始まるか `-` で始まる(`"-$X"`・`"--add-$L"`)なら当てる
         # 安全なオプションでも、サブコマンドによっては値を取らない旗(`gh repo edit --template` は bool)。
         # 硬い柵のある repo edit では飛ばさず、--template は値を取る create のときだけ飛ばす
+        # repo create の -c も値を取らない --clone
         safe = set() if sub == ("repo", "edit") else (
             SAFE_VALUE_OPTS if sub in (("pr", "create"), ("issue", "create")) else SAFE_VALUE_OPTS - {"--template"})
+        if sub in (("repo", "create"), ("repo", "new")):
+            safe = safe - {"-c"}
         j = last + 1
         while j < len(rest):
             w = rest[j]

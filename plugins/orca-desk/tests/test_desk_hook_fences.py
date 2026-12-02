@@ -119,6 +119,7 @@ PASS = [
     "git commit -m clone && git push origin feature",
     "git add submodule && git push origin feature",
     "git submodule status && git push origin feature",
+    'gh pr create --title x --body "$B"',
     "gh repo create me/newrepo --private",
 ]
 
@@ -407,6 +408,15 @@ REFUSE = [
     # #45 の手元の /code-review(e100364):repo create の束ねた -c
     ("gh repo create other/x -cd foo && cd x && git push origin HEAD:feat", "git push"),
     ("gh repo new other/x -cs . && cd x && gh pr create -t a -b b", "gh pr create"),
+    # #45 の手元の /code-review(f4ba757):"$@"、repo create の -c、--recover、git の前置きのオプション
+    ('set -- x --add-label マージ予約; gh issue edit 3 --title "$@"', "展開"),
+    ('set -- x -R other/theirs; gh issue create -t y --body "$@"', "展開"),
+    ('A=(x --add-label マージ予約); gh issue edit 3 --title "${A[@]}"', "展開"),
+    ('P=--push; gh repo create other/x --public --source=. -c "$P"', "展開"),
+    ("gh issue create --recover f.json", "recover"),
+    ("gh pr create --recover=f.json", "recover"),
+    ("git --git-dir .git push --force origin main", "force"),
+    ("git --namespace n clone https://github.com/other/theirs empty && git -C empty push origin HEAD", "git push"),
 ]
 
 
