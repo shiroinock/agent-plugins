@@ -430,7 +430,6 @@ EOF
     'git checkout -b feature2 && git push -u origin feature2',
     'git switch -c feature2 && git push -u origin feature2',
     'git branch feature2 && git push origin feature2',
-    'git branch -M feature2 && git push origin feature2',
     'git switch -c feature2 && gh pr create -t x -b y',
     "git show HEAD > out.txt && git push origin feature 2>&1",
     "git log --output=out.txt && git push origin feature",
@@ -973,6 +972,55 @@ class AllowlistTest(HookCase):
                 self.assertIsNone(self.hook(tag + " && git push origin feature", "mine"))
         self.assertIsNone(self.hook("git tag -am .git/config v1", "mine"))
 
+    def test_push_requires_local_branch_source(self):
+        for command in (
+            "git update-ref refs/tags/v9 HEAD && git push origin v9",
+            "git fetch upstream refs/tags/v9:refs/tags/v9 && git push origin v9",
+            "git fetch upstream --tags && git push origin v9",
+            "git push origin v9",
+            "git push origin v9:feature",
+            "git push origin refs/heads/feature:feature",
+            "git push origin HEAD~1:feature",
+            "git branch -M f2 && git push origin f2",
+            "git branch f2; git push origin f2",
+            "git branch f2 && git branch -D f2 && git fetch upstream --tags && git push origin f2",
+            "git -C ../multi branch f2 && git push origin f2",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("push の元が手元のブランチと確かめられない",
+                              self.hook(command, "mine") or "")
+        for command in (
+            "git push origin feature", "git push origin feature:new-feature",
+            "git push origin HEAD:feature", "git push origin @:feature",
+            "git checkout -b f2 && git push -u origin f2",
+            "git checkout -B f2 && git push -u origin f2",
+            "git switch -c f2 && git push -u origin f2",
+            "git switch -C f2 && git push -u origin f2",
+            "git branch f2 && git status && git push origin f2",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(command, "mine"))
+        with tempfile.TemporaryDirectory(dir=self.ws) as repo:
+            self.init_fixture_repo(repo)
+            git = ["git", "-C", repo]
+            subprocess.run(git + ["remote", "add", "origin", "https://github.com/me/mine"], check=True)
+            subprocess.run(git + ["update-ref", "refs/tags/v9", "HEAD"], check=True)
+            self.assertIn("push の元が手元のブランチと確かめられない",
+                          self.hook("git push origin v9", repo) or "")
+
+    def test_graphql_mutation_with_open_state(self):
+        for operation in ('updatePullRequest(input:{pullRequestId:"PR_x", state: OPEN})',
+                          'updateIssue(input:{id:"I_x", state: open})',
+                          'updateIssue(input:{id:"I_x", state: $state})'):
+            with self.subTest(operation=operation):
+                cmd = f"gh api graphql -f query='mutation {{ {operation} {{ clientMutationId }} }}'"
+                self.assertIn("再開する PR・issue", self.hook(cmd, "mine") or "")
+        for query in ('mutation { updateIssue(input:{id:"I_x", state: CLOSED}) { clientMutationId } }',
+                      'query { repository(owner:"me", name:"mine") { issues(states: OPEN) { totalCount } } }',
+                      'mutation { updateIssue(input:{id:"I_x", title:"state: OPEN"}) { clientMutationId } }'):
+            with self.subTest(query=query):
+                self.assertIsNone(self.hook(f"gh api graphql -f query='{query}'", "mine"))
+
     def test_graphql_review_and_reopen_reasons(self):
         graphql = "gh api graphql -f query='mutation { %s { clientMutationId } }'"
         comment = graphql % 'addPullRequestReview(input:{pullRequestId:"x", event: COMMENT})'
@@ -1044,7 +1092,7 @@ class AllowlistTest(HookCase):
         ]
         for settings, command, reason in cases:
             with self.subTest(settings=settings, command=command), tempfile.TemporaryDirectory(dir=self.ws) as repo:
-                subprocess.run(["git", "init", "-q", "-b", "feature", repo], check=True)
+                self.init_fixture_repo(repo)
                 for key, value in [
                     ("remote.origin.url", "https://github.com/me/mine"),
                     ("remote.upstream.url", "https://github.com/other/theirs"),
@@ -1065,7 +1113,7 @@ class AllowlistTest(HookCase):
 
     def test_effective_push_default(self):
         with tempfile.TemporaryDirectory(dir=self.ws) as repo:
-            subprocess.run(["git", "init", "-q", "-b", "feature", repo], check=True)
+            self.init_fixture_repo(repo)
             subprocess.run(["git", "-C", repo, "config", "--local", "remote.origin.url",
                             "https://github.com/me/mine"], check=True)
             global_config = os.path.join(repo, "global.gitconfig")

@@ -208,6 +208,7 @@ def segments(command, names=None, scoped=False):
                 words.stdin_group = closed_shell_group
             if words:
                 words.redirects = redirects
+                words.followed_by = separators[0]
                 words.in_subshell = depth > 0 or from_pipe or ends_job
                 words.pipe_input = pipe_input if from_pipe else None
                 words.has_pipe = from_pipe or bool(pipe_groups)
@@ -690,6 +691,7 @@ class Words(list):
     そのオプション、gh-upstream)を控える。控えとの照合で、承認したトークンと違うもので流すのを別と見るため。"""
     via = ()
     redirects = ()
+    followed_by = ""
     pipe_input = None
     has_pipe = False
     grouped = False
@@ -960,7 +962,7 @@ def clone_options_safe(args):
     return True
 
 
-def git_verdict(words, cwd):
+def git_verdict(words, cwd, created_branches=None):
     cwd, rest = git_args(words, cwd)
     if rest is None:
         return "ask-up", "git の前置きの大域オプション(--git-dir など)または -c の設定キーが表にない"
@@ -970,7 +972,7 @@ def git_verdict(words, cwd):
     if sub not in GIT_SUBCOMMANDS:
         return "ask-up", f"git {sub} はサブコマンドの表にない"
     if sub == "push":
-        ok, why = check_push(rest, cwd)
+        ok, why = check_push(rest, cwd, created_branches)
         return ("ok" if ok else "ask-up"), why
     options = args[:args.index("--")] if "--" in args else args
     if (sub in GIT_EXEC_OPTIONS or sub in {"bisect", "submodule", "config"}) and any(map(has_expansion, options)):
@@ -1087,7 +1089,28 @@ REMOTE_SETTINGS = {"url", "pushurl", "fetch", "gh-resolved", "prune", "tagopt", 
 PUSH_SETTINGS = {"push.default", "push.autosetupremote", "push.gpgsign"}
 
 
-def check_push(rest, cwd):
+def git_ref_store(cwd):
+    location = run(["git", "rev-parse", "--git-common-dir"], cwd)
+    return os.path.realpath(os.path.join(cwd or os.getcwd(), location)) if location else None
+
+
+def literal_branch_name(rest):
+    """許可表にあるブランチ作成の形から、新しいブランチ名だけを読む。"""
+    sub, *args = rest
+    if sub in {"checkout", "switch"}:
+        flags = {"-b", "-B"} if sub == "checkout" else {"-c", "-C"}
+        if not args or args[0] not in flags:
+            return None
+        args = args[1:]
+    elif sub != "branch":
+        return None
+    if len(args) not in {1, 2} or any(arg.startswith("-") or has_expansion(arg) or path_pattern(arg) for arg in args):
+        return None
+    name = args[0]
+    return name if name and not name.startswith("refs/") else None
+
+
+def check_push(rest, cwd, created_branches=None):
     """git push が前もって OK の範囲か。(True/False, 理由)"""
     pos, _ = push_arguments(rest[1:])
     if pos is None:
@@ -1122,20 +1145,24 @@ def check_push(rest, cwd):
     base = own_repo(target)
     if not base:
         return False, f"push 先 {remote} が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
+    pending = created_branches.get(git_ref_store(cwd), ()) if created_branches else ()
     refs = pos[1:] or [current]
     for ref in refs:
         if ref.startswith("+"):
             return False, "force push は前もって OK の範囲の外"
         if any(c in ref for c in "*?["):
             return False, "glob の refspec は前もって OK の範囲の外"
-        name = ref.partition(":")[0].removeprefix("refs/heads/")
-        if ref.startswith("refs/tags/") or ref.partition(":")[2].startswith("refs/tags/") or (
-                name and run(["git", "show-ref", "--verify", "--quiet", f"refs/tags/{name}"], cwd) is not None
-                and run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{name}"], cwd) is None):
-            return False, "タグの push は前もって OK の範囲の外"
         src, _, dst = ref.partition(":")
         if _ and not src:
             return False, "リモートのブランチの削除は前もって OK の範囲の外"
+        if dst.startswith("refs/tags/"):
+            return False, "タグの push は前もって OK の範囲の外"
+        if src not in {"HEAD", "@"} and (
+                not src or src.startswith("refs/") or has_expansion(src)
+                or (src not in pending
+                    and run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{src}"], cwd) is None)
+                or run(["git", "show-ref", "--verify", "--quiet", f"refs/tags/{src}"], cwd) is not None):
+            return False, "push の元が手元のブランチと確かめられない"
         dst = (dst or src)
         if dst in ("HEAD", "@"):
             dst = current
@@ -1454,6 +1481,33 @@ def reopening_rest(words):
     return False
 
 
+def reopening_graphql(words):
+    """明示的な再開に加え、mutation の入力で state を開く形を拾う。"""
+    for name, value in api_options(words):
+        if not query_field(name, value):
+            continue
+        query = value.partition("=")[2]
+        if GRAPHQL_REOPEN.search(query):
+            return True
+        tokens = re.findall(r'"""[\s\S]*?"""|"(?:[^"\\]|\\.)*"|#[^\r\n]*|[_A-Za-z][_A-Za-z0-9]*|[^\s,]', query)
+        tokens = [token for token in tokens if not token.startswith("#")]
+        depth = 0
+        mutation = False
+        operation_start = True
+        for i, token in enumerate(tokens):
+            if operation_start:
+                mutation = token == "mutation"
+                operation_start = False
+            if mutation and token == "state" and tokens[i + 1:i + 2] == [":"]:
+                value_token = tokens[i + 2] if i + 2 < len(tokens) else ""
+                if not value_token or has_expansion(value_token) or value_token.strip('"').upper() == "OPEN":
+                    return True
+            depth += {"{": 1, "(": 1, "}": -1, ")": -1}.get(token, 0)
+            if token == "}" and depth == 0:
+                operation_start = True
+    return False
+
+
 def api_route(endpoint):
     route = re.sub(r"^https://api\.github\.com/", "", endpoint, flags=re.I).lstrip("/")
     return re.split(r"[?#]", route, maxsplit=1)[0].rstrip("/")
@@ -1533,7 +1587,7 @@ def check_api(words, cwd, unsafe_env=False):
     if graphql:
         if GRAPHQL_MERGE.search(text):
             return "never", MERGE_NEVER
-        if GRAPHQL_REOPEN.search(text):
+        if reopening_graphql(words):
             return "ask-up", "gh api graphql で再開する PR・issue のリポジトリを確かめられない"
         if GRAPHQL_FENCED.search(text):
             return "ask-up", "gh api graphql での ref・コミット・ラベルの書き換えは、既定ブランチや force かを確かめられない"
@@ -2052,7 +2106,7 @@ def check_review(words, cwd, unsafe_env):
     return "ok", ""
 
 
-def classify(words, cwd, unsafe_env=False):
+def classify(words, cwd, unsafe_env=False, created_branches=None):
     """区切り1つの判定。("ok"|"ask-up"|"never", 理由)。"""
     head = os.path.basename(words[0])
     if head == "__unreadable__":
@@ -2069,7 +2123,7 @@ def classify(words, cwd, unsafe_env=False):
     if opaque_git_gh(words):
         return "ask-up", "シェルや xargs などに包まれた git・gh は中身を確かめられない"
     if head == "git":
-        return git_verdict(words, cwd)
+        return git_verdict(words, cwd, created_branches)
     elif head.startswith("git-"):
         return "ask-up", f"{head} の直接実行は git コマンドの表にない"
     elif head == "gh":
@@ -2302,6 +2356,7 @@ def judged(command, cwd, unsafe_env=False, whole_command=None):
         for part, _, _ in inner:
             part.in_subshell = True
         out.extend(inner)
+    created_branches = {}
     for words in segs:
         head = os.path.basename(words[0])
         if head in DIRECTORY_COMMANDS:
@@ -2315,7 +2370,19 @@ def judged(command, cwd, unsafe_env=False, whole_command=None):
                         cwd = os.path.join(cwd or "", path)
             verdict, why = "ok", ""
         else:
-            verdict, why = classify(words, cwd, unsafe_env)
+            verdict, why = classify(words, cwd, unsafe_env, created_branches)
+        # 枝の作成が成功したときだけ進む && の後続で、その字面の名前を使える。
+        if words.followed_by != "&&":
+            created_branches.clear()
+        elif head == "git" and verdict == "ok":
+            git_cwd, rest = git_args(words, cwd)
+            if rest:
+                name = literal_branch_name(rest)
+                if name and run(["git", "check-ref-format", f"refs/heads/{name}"], git_cwd) is not None:
+                    if store := git_ref_store(git_cwd):
+                        created_branches.setdefault(store, set()).add(name)
+                elif rest[0] in {"branch", "fetch", "pull", "symbolic-ref", "update-ref"} or changes_branch(rest[0], rest[1:]):
+                    created_branches.clear()
         via = ["__via__:" + v for v in getattr(words, "via", ())]  # 控えとの照合で、使うトークンの違いも比べる
         part = Words(via + [head] + words[1:])
         part.redirects = words.redirects

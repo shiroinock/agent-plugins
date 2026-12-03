@@ -149,7 +149,6 @@ PASS = [
     "if (git diff --quiet); then git push origin feature; fi",
     "{ git status; } 2>&1",
     "git log HEAD~3 --oneline",
-    "git push origin feature # 作業ブランチ",
     "gh repo create me/newrepo --private",
 ]
 
@@ -162,6 +161,8 @@ REFUSE = [
     ("A=(x y); git status", "環境変数"),
     # push
     ("git push origin main", "既定ブランチ"),
+    # # を引数として読むシェルの場合も、その語がブランチだと確かめられる必要がある。
+    ("git push origin feature # 作業ブランチ", "push の元が手元のブランチと確かめられない"),
     ("git push origin HEAD:main", "既定ブランチ"),
     ("git push origin feature:refs/heads/main", "既定ブランチ"),
     ("git push --force origin feature", "force"),

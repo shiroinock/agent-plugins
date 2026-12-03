@@ -111,7 +111,7 @@ class HookCase(unittest.TestCase):
         os.chmod(os.path.join(cls.bin, "gh"), 0o755)
         for name, (remotes, resolved) in REPOS.items():
             path = os.path.join(ws, name)
-            subprocess.run(["git", "init", "-q", path], check=True)
+            cls.init_fixture_repo(path)
             for remote, url in remotes.items():
                 subprocess.run(["git", "-C", path, "remote", "add", remote, url], check=True)
             if resolved:
@@ -123,6 +123,18 @@ class HookCase(unittest.TestCase):
         with open(os.path.join(cls.state, "repo-cache.json"), "w") as f:
             json.dump({repo: {"fork": fork, "default": "main", "at": later}
                        for repo, fork in (("me/mine", False), ("me/forked", True), ("other/theirs", False))}, f)
+
+    @classmethod
+    def init_fixture_repo(cls, path):
+        subprocess.run(["git", "init", "-q", "-b", "feature", path], check=True)
+        git = ["git", "-C", path]
+        tree = subprocess.check_output(git + ["mktree"], input="", text=True).strip()
+        commit = subprocess.check_output(
+            git + ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                   "-c", "commit.gpgsign=false", "commit-tree", tree, "-m", "fixture"], text=True).strip()
+        refs = ("feature", "main", "fix/merge", "shiroinock/feature")
+        subprocess.run(git + ["update-ref", "--stdin"],
+                       input="".join(f"create refs/heads/{ref} {commit}\n" for ref in refs), text=True, check=True)
 
     @classmethod
     def tearDownClass(cls):
