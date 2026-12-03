@@ -277,7 +277,7 @@ REFUSE = [
     ('gh api -X PATCH repos/me/mine/issues/3 -f "$F"', "展開"),
     ("gh api -X PATCH repos/me/mine/issues/3 -f $(echo 'labels[]=マージ予約')", "展開"),
     ("gh api -X PUT 'repos/me/mine/pulls/3/merg'*", "展開"),
-    ("gh api graphql -f query=mutation{*}", "展開"),
+    ("gh api graphql -f query=mutation{*}", "本文を確かめられない"),
     ("gh api -p --method=GET -X PUT repos/me/mine/pulls/3/merge", "マージしない"),
     ('git push origin feature "$F"', "展開"),
     ("git push origin $(echo main)", "展開"),
