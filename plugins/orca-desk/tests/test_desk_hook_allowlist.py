@@ -1021,6 +1021,42 @@ class AllowlistTest(HookCase):
             with self.subTest(query=query):
                 self.assertIsNone(self.hook(f"gh api graphql -f query='{query}'", "mine"))
 
+    def test_graphql_mutation_variable_arguments(self):
+        query = "mutation($i: UpdatePullRequestInput!){ updatePullRequest(input:$i){ clientMutationId } }"
+        command = f"gh api graphql -f query='{query}' -F 'i[pullRequestId]=X' -f 'i[state]=OPEN'"
+        self.assertIn("mutation の変数引数", self.hook(command, "mine") or "")
+        query = "mutation($i: AddPullRequestReviewInput!){ addPullRequestReview(input:$i){ clientMutationId } }"
+        self.assertIn(APPROVAL, self.hook(f"gh api graphql -f query='{query}' -F 'i[event]=APPROVE'", "mine") or "")
+        query = "query($n: Int!){ search(query:\"repo:me/mine\", type:ISSUE, first:$n){ issueCount } }"
+        self.assertIsNone(self.hook(f"gh api graphql -f query='{query}' -F n=3", "mine"))
+        query = 'mutation($unused: Int){ updateIssue(input:{id:"I_x", state:CLOSED}){ clientMutationId } }'
+        self.assertIsNone(self.hook(f"gh api graphql -f query='{query}'", "mine"))
+
+    def test_double_quoted_stdin_backslash_pairs(self):
+        command = r'b=main; bash <<< "git push origin feature:\\$b"'
+        self.assertIn("シェルに標準入力で渡す中身", self.hook(command, "mine") or "")
+        self.assertIsNone(self.hook(r"""bash <<< "echo '\$b'; git status" """, "mine"))
+
+    def test_shell_alias_definitions(self):
+        for command in (
+            "alias p='git push origin main'; eval p",
+            "alias -g P='git push origin main'",
+            "alias -s gitfile='git push origin main'",
+            "alias -- -p='git push origin main'",
+            "alias p=echo; eval 'git status'",
+            "alias p=echo; source safe.sh; git status",
+            "alias p=echo; . safe.sh; gh pr view 3",
+            "alias p=echo; bash -c 'git status'",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("alias の定義", self.hook(command, "mine") or "")
+        self.assertIn("マージしない", self.hook("alias p='gh pr merge 3'; eval p", "mine") or "")
+        self.assertIn(APPROVAL, self.hook("alias -g P='gh pr review 3 -a -R other/theirs'", "mine") or "")
+        for command in ("alias p=echo; eval 'echo hello'", "alias p=echo; git status",
+                        "alias p; bash -c 'git status'"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(command, "mine"))
+
     def test_graphql_review_and_reopen_reasons(self):
         graphql = "gh api graphql -f query='mutation { %s { clientMutationId } }'"
         comment = graphql % 'addPullRequestReview(input:{pullRequestId:"x", event: COMMENT})'

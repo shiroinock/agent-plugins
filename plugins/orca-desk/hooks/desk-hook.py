@@ -123,7 +123,9 @@ def protect_stdin_word(match):
     if token.startswith("'"):
         return token.translate(STDIN_LITERAL)
     if token.startswith('"'):
-        return re.sub(r"\\[$`]|[*?\[{~]", lambda m: m[0][-1].translate(STDIN_LITERAL), token)
+        return re.sub(r"\\.|[*?\[{~]",
+                      lambda m: m[0][-1].translate(STDIN_LITERAL)
+                      if len(m[0]) == 1 or m[0][-1] in "$`" else m[0], token)
     escaped = token[-1].translate(STDIN_LITERAL)
     return STDIN_ESCAPE + (escaped if escaped != token[-1] else token)
 
@@ -1481,31 +1483,42 @@ def reopening_rest(words):
     return False
 
 
-def reopening_graphql(words):
-    """明示的な再開に加え、mutation の入力で state を開く形を拾う。"""
+def graphql_reopen_reason(words):
+    """再開する mutation と、入力から再開かどうかを確かめられない mutation の理由を返す。"""
+    reopen = "gh api graphql で再開する PR・issue のリポジトリを確かめられない"
+    variable_argument = False
     for name, value in api_options(words):
         if not query_field(name, value):
             continue
         query = value.partition("=")[2]
         if GRAPHQL_REOPEN.search(query):
-            return True
+            return reopen
         tokens = re.findall(r'"""[\s\S]*?"""|"(?:[^"\\]|\\.)*"|#[^\r\n]*|[_A-Za-z][_A-Za-z0-9]*|[^\s,]', query)
         tokens = [token for token in tokens if not token.startswith("#")]
         depth = 0
+        arguments = 0
         mutation = False
         operation_start = True
+        in_selection = False
         for i, token in enumerate(tokens):
             if operation_start:
                 mutation = token == "mutation"
                 operation_start = False
+                in_selection = False
+            if token == "{" and depth == 0:
+                in_selection = True
             if mutation and token == "state" and tokens[i + 1:i + 2] == [":"]:
                 value_token = tokens[i + 2] if i + 2 < len(tokens) else ""
                 if not value_token or has_expansion(value_token) or value_token.strip('"').upper() == "OPEN":
-                    return True
+                    return reopen
+            if (mutation and in_selection and arguments > 0 and token == "$"
+                    and i + 1 < len(tokens) and re.fullmatch(r"[_A-Za-z]\w*", tokens[i + 1])):
+                variable_argument = True
             depth += {"{": 1, "(": 1, "}": -1, ")": -1}.get(token, 0)
+            arguments += {"(": 1, ")": -1}.get(token, 0)
             if token == "}" and depth == 0:
                 operation_start = True
-    return False
+    return "gh api graphql の mutation の変数引数の中身を確かめられない" if variable_argument else ""
 
 
 def api_route(endpoint):
@@ -1587,8 +1600,8 @@ def check_api(words, cwd, unsafe_env=False):
     if graphql:
         if GRAPHQL_MERGE.search(text):
             return "never", MERGE_NEVER
-        if reopening_graphql(words):
-            return "ask-up", "gh api graphql で再開する PR・issue のリポジトリを確かめられない"
+        if reason := graphql_reopen_reason(words):
+            return "ask-up", reason
         if GRAPHQL_FENCED.search(text):
             return "ask-up", "gh api graphql での ref・コミット・ラベルの書き換えは、既定ブランチや force かを確かめられない"
         return "ok", ""
@@ -2106,6 +2119,22 @@ def check_review(words, cwd, unsafe_env):
     return "ok", ""
 
 
+def alias_values(words):
+    """alias の照会やオプションを除き、定義の値だけを読む。"""
+    if os.path.basename(words[0]) != "alias":
+        return []
+    values, options = [], True
+    for word in words[1:]:
+        if options and word.startswith("-"):
+            if word == "--":
+                options = False
+            continue
+        name, eq, value = word.partition("=")
+        if eq and name:
+            values.append(value)
+    return values
+
+
 def classify(words, cwd, unsafe_env=False, created_branches=None):
     """区切り1つの判定。("ok"|"ask-up"|"never", 理由)。"""
     head = os.path.basename(words[0])
@@ -2113,6 +2142,8 @@ def classify(words, cwd, unsafe_env=False, created_branches=None):
         return "ask-up", "コマンドを読めなかった"
     if head == "__wrapped__":
         return "ask-up", "nix・npx などの包み越しの git・gh は、流すコマンドを確かめられない"
+    if any(map(mentions_git_gh, alias_values(words))):
+        return "ask-up", "alias の定義にある git・gh の流れ方を確かめられない"
     if uncertain_command_name(words[0]) or any(uncertain_shell_payload(text) for text in shell_payloads(words)):
         return "ask-up", "コマンド名かシェルに渡す文字列が展開されるため、中身を確かめられない"
     if shell_has_command(words):
@@ -3437,10 +3468,24 @@ def retargets_push(command, cwd=None):
             or (implicit_pushes > 1 and upstream_push))
 
 
+def aliases_with_shell(command, cwd=None):
+    if "alias" not in command_text(command) or not mentions_git_gh(command):
+        return False
+    defined = runs_shell = False
+    for part, _, _ in judged(command, cwd) or []:
+        words = [word for word in part if not word.startswith("__via__:")]
+        defined |= bool(alias_values(words))
+        runs_shell |= words[0] in {"eval", "source", "."} or shell_has_command(words)
+        if defined and runs_shell:
+            return True
+    return False
+
+
 WHOLE_CHECKS = (
     ("__risky_env__", risky_env, "許可表に無い環境変数を触るため、git・gh の出し先や流すコマンドを確かめられない"),
     ("__expands__", expands_risky, "gh・git push のサブコマンドやオプションが、シェルの展開(変数・コマンド置換・グロブ)で変わりうるので確かめられない"),
     ("__graphql_expands__", graphql_expands, "gh api graphql の引数や実行条件がシェルの展開で変わりうる"),
+    ("__aliases_with_shell__", aliases_with_shell, "alias の定義とシェルで流すコマンドがあり、git・gh の流れ方を確かめられない"),
     ("__push_after_tag__", push_after_tag, "同じコマンド内でタグを作るため、タグの push かを確かめられない"),
     ("__retargets_push__", retargets_push, "同じコマンドにブランチや設定の変更(gh repo create など)があるため、git push・gh pr create・PR の再開や承認などの出し先を流す前に確かめられない"),
 )
