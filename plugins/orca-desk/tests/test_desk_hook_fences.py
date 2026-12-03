@@ -104,9 +104,8 @@ PASS = [
     "gh ruleset view $ID",
     "grep -rn gh \"$DIR\"",
     "rg -n git \"$F\"",
-    # #45 のレビュー(2bc217f):git だけに editor を渡すのは止めない
+    # #40 の許可表では、editor への安全な前置き代入は通す
     "GIT_EDITOR=true git rebase --continue",
-    "EDITOR=vim git commit",
     "gh agent-task list",
     "gh api 'repos/{owner}/{repo}/branches/{branch}'",
     "gh issue edit 5 --add-assignee @me",
@@ -128,7 +127,6 @@ PASS = [
     "ls ~ && git status",
     "(cd sub && git status) && gh pr view 3",
     "if (git diff --quiet); then gh pr view 3; fi",
-    "A=(x y); git status",
     "diff <(git show HEAD:a) b",
     'gh pr create --title "x (y)" --body "~m (z)"',
     "gh api 'repos/{owner}/{repo}/pulls/3'",
@@ -157,6 +155,9 @@ PASS = [
 
 # 止めるもの。2つ目は理由の文に入るはずの言葉。
 REFUSE = [
+    # #40 の許可表では editor に vim を渡す形と、大文字の裸の代入は上げる。
+    ("EDITOR=vim git commit", "EDITOR"),
+    ("A=(x y); git status", "環境変数"),
     # push
     ("git push origin main", "既定ブランチ"),
     ("git push origin HEAD:main", "既定ブランチ"),
@@ -448,7 +449,7 @@ REFUSE = [
     ("gh issue create --recover f.json", "recover"),
     ("gh pr create --recover=f.json", "recover"),
     ("git --git-dir .git push --force origin main", "--git-dir"),
-    ("git --namespace n clone https://github.com/other/theirs empty && git -C empty push origin HEAD", "git push"),
+    ("git --namespace n clone https://github.com/other/theirs empty && git -C empty push origin HEAD", "大域オプション"),
     # #45 の手元の /code-review(42c3068):-R の値の展開、分かれる展開のほかの形、issue develop の -c、git の前置き
     ('set -- me/mine pr merge 3; gh -R "$@"', "展開"),
     ('gh --repo "${A[@]}"', "展開"),
@@ -461,7 +462,7 @@ REFUSE = [
     ('git -C "$D" push origin feature', "展開"),
     ("git --git-dir=../theirs/.git push origin feature", "--git-dir"),
     ("git --git-dir ../theirs/.git push origin feature", "--git-dir"),
-    ("git --attr-source HEAD push --force origin main", "force"),
+    ("git --attr-source HEAD push --force origin main", "大域オプション"),
     ("git --frobnicate HEAD push origin feature", "前置き"),
     # #45 の手元の /code-review(6b4eb8d):zsh の $=X・$~X・$^X、$(:) で挟む形、シェルの前置きの語
     ("M=merge; gh pr $=M 3", "展開"),
@@ -559,10 +560,10 @@ REFUSE = [
     ("cat <<EOF-x\nx\nEOF-x\ngh pr merge 3", "展開"),
     ("functions[f]='gh pr merge 3'; f", "展開"),
     ("functions+=(f 'gh pr merge 3'); f", "展開"),
-    ("n=GH_REPO; export $n=other/theirs; gh pr create -t x -b y", "GH_REPO"),
+    ("n=GH_REPO; export $n=other/theirs; gh pr create -t x -b y", "環境変数"),
     # #45 の手元の /code-review(3cd1857):ブレースで作る変数名、set -a と ${NAME:=…}、名前が \w+ でない代入、
     # ) のあとのコメント、HEREDOC が読めない区切り、添字の中の <<
-    ("export GH_{REPO,X}=other/theirs; gh api -X POST repos/{owner}/{repo}/pulls -f head=a -f base=main", "GH_REPO"),
+    ("export GH_{REPO,X}=other/theirs; gh api -X POST repos/{owner}/{repo}/pulls -f head=a -f base=main", "環境変数"),
     ("set -a; : ${GH_REPO:=other/theirs}; gh api -X POST repos/{owner}/{repo}/pulls -f head=a -f base=main", "展開"),
     ("set -a; : ${GIT_DIR:=../theirs/.git}; git push origin feature", "展開"),
     ('env "A B=1" gh pr merge 3', "読めな"),
@@ -577,13 +578,13 @@ REFUSE = [
     ("gh repo create other/x --private --source=. --remote=upstream && gh pr create --title x --body y", "gh repo create"),
     ("gh repo create other/x --source . -r up; gh api -X POST repos/{owner}/{repo}/pulls -f head=a -f base=main", "gh repo create"),
     ("gh api -X PUT repos/me/mine/pulls/3/merge.json", "マージ"),
-    ("set -e -a; n=GH_REPO; printf -v \"$n\" other/theirs; gh pr create --title x --body y", "GH_REPO"),
+    ("set -e -a; n=GH_REPO; printf -v \"$n\" other/theirs; gh pr create --title x --body y", "環境変数"),
     ("set +e -a; : ${GH_REPO:=x}; gh pr create --title x --body y", "展開"),
-    ("set -e -o allexport; n=GH_REPO; printf -v \"$n\" o/t; gh pr create --title x --body y", "GH_REPO"),
-    ("A=a; set -$A; n=GH_REPO; printf -v \"$n\" o/t; gh pr create --title x --body y", "GH_REPO"),
+    ("set -e -o allexport; n=GH_REPO; printf -v \"$n\" o/t; gh pr create --title x --body y", "環境変数"),
+    ("A=a; set -$A; n=GH_REPO; printf -v \"$n\" o/t; gh pr create --title x --body y", "環境変数"),
     ("n=GH_REPO; printf -v \"$n\" o/t; export GH_REPO; gh pr create --title x --body y", "GH_REPO"),
     ("set -e -a; n=GH_REPO; : ${(P)n=other/theirs}; gh pr create --title x --body y", "展開"),
-    ("declare -n r=GH_REPO; export r=other/theirs; gh pr create --title x --body y", "GH_REPO"),
+    ("declare -n r=GH_REPO; export r=other/theirs; gh pr create --title x --body y", "環境変数"),
     ("echo \"\\\"\" <<EOF\nit's\nEOF\ngh pr merge 3 #'", "読めな"),
     ("echo \"x\n<<EOF y\"\ngh pr merge 3\nEOF", "マージ"),
     ("echo \"x\n<<EOF y\"\ngit push --force origin main\nEOF", "force"),

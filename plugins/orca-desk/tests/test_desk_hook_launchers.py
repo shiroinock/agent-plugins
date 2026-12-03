@@ -104,9 +104,13 @@ REFUSE = [
     ("npm --prefix ../forked exec -- gh pr edit 3 --title x", "包み"),
     ("direnv exec ../forked gh pr edit 3 --title x", "包み"),
     ("mise x -C ../forked -- gh pr edit 3 --title x", "包み"),
+    # #40 の許可表で API_TOKEN は上げ、GH_TOKEN のテンプレートはこれまでどおり通す。
+    ("op run --env-file=custom.env -- gh pr view 3", "API_TOKEN"),
+    ("op run --env-file custom.env -- git push origin feature", "API_TOKEN"),
+    ("op run --account my --env-file=custom.env -- gh pr view 3", "API_TOKEN"),
     # 環境変数のファイルで出し先を変える・ファイルを読めない
     ("op run --env-file=risky.env -- gh pr edit 3 --title x", "GH_REPO"),
-    ("op run --env-file=missing.env -- gh pr view 3", "GH_REPO"),
+    ("op run --env-file=missing.env -- gh pr view 3", "名前や設定ファイルを読めない"),
     ("uv run --env-file risky.env gh pr view 3", "GH_REPO"),
     # ref が git・gh を指しているかもしれない
     ("nix run ./tools/gh#default -- pr merge 3", "包み"),
@@ -121,11 +125,11 @@ REFUSE = [
     ("bash -c '$(gh pr merge 3)'", "マージしない"),
     ("nix develop -c bash -c 'gh pr merge 3'", "マージしない"),
     # 見えない場所から環境変数を読む
-    ("op run --environment abc -- gh pr view 3", "GH_REPO"),
+    ("op run --environment abc -- gh pr view 3", "名前や設定ファイルを読めない"),
     ("op run --account my --env-file=risky.env -- gh pr view 3", "GH_REPO"),
-    ("op run --account my --environment abc -- gh pr view 3", "GH_REPO"),
-    ("dotenvx run -- gh pr view 3", "GH_REPO"),
-    ("cd sub && op run --env-file=app.env.tpl -- gh pr view 3", "GH_REPO"),
+    ("op run --account my --environment abc -- gh pr view 3", "名前や設定ファイルを読めない"),
+    ("dotenvx run -- gh pr view 3", "名前や設定ファイルを読めない"),
+    ("cd sub && op run --env-file=app.env.tpl -- gh pr view 3", "名前や設定ファイルを読めない"),
     # 足した包み
     ("poetry run gh repo sync me/mine", "gh repo sync"),
     ("pdm run gh pr merge 3", "マージしない"),
@@ -170,7 +174,9 @@ class LauncherTest(HookCase):
         super().setUpClass()
         mine = os.path.join(cls.ws, "mine")
         with open(os.path.join(mine, "app.env.tpl"), "w") as f:
-            f.write("API_TOKEN=op://AI-Claude/item/token\n# GH_REPO はここでは触らない\n")
+            f.write("GH_TOKEN=op://AI-Claude/item/token\n# GH_REPO はここでは触らない\n")
+        with open(os.path.join(mine, "custom.env"), "w") as f:
+            f.write("API_TOKEN=op://AI-Claude/item/token\n")
         with open(os.path.join(mine, "risky.env"), "w") as f:
             f.write("export GH_REPO=other/theirs\n")
 

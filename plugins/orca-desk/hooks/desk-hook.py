@@ -103,7 +103,7 @@ def run(args, cwd, timeout=10):
     return r.stdout.strip() if r.returncode == 0 else None
 
 
-def segments(command, names=None):
+def segments(command, names=None, scoped=False):
     """コマンドを ; && | 改行 などで区切り、各区切りの語の列を返す。読めなければ None。
 
     # はコメントとして扱わない(コメントの中に隠した操作も見るため、断る側に倒す)。
@@ -119,10 +119,11 @@ def segments(command, names=None):
         tokens = list(lex)
     except ValueError:
         return None
-    out, seg = [], []
+    out, seg, redirects = [], [], []
     skip = False
     for tok in tokens + [";"]:
         if skip:  # リダイレクトの行き先
+            redirects.append(tok)
             skip = False
             continue
         if tok and set(tok) <= set("<>&|") and set(tok) & set("<>"):
@@ -132,10 +133,17 @@ def segments(command, names=None):
             skip = True
             continue
         if tok and set(tok) <= set(";&|()\n"):
-            words = strip_wrappers(seg, names)
+            prefixes = {}
+            words = strip_wrappers(seg, names, prefixes)
+            if names is not None and (not scoped or not words or runs_git_gh(words)):
+                names.update(n for n, v in prefixes.items()
+                             if not scoped or not (words and n in EDITOR_ENV and v in ("true", ":", "cat")))
+            if not words and any(map(metadata_path, redirects)):
+                words = Words(["__redirect__"])
             if words:
+                words.redirects = redirects
                 out.append(words)
-            seg = []
+            seg, redirects = [], []
         else:
             seg.append(tok)
     return out
@@ -143,7 +151,7 @@ def segments(command, names=None):
 
 # 先頭に付いて、そのあとのコマンドを流すだけのもの。(名前, 値を取るオプション, 先頭の位置引数の数)
 WRAPPERS = {
-    "env": ({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}, 0),
+    "env": ({"-u", "--unset"}, 0),
     "timeout": ({"-s", "--signal", "-k", "--kill-after"}, 1),
     "nice": ({"-n", "--adjustment"}, 0),
     "ionice": ({"-c", "-n", "-p"}, 0),
@@ -354,8 +362,19 @@ def file_names(mark, cwd, moved):
     except (OSError, UnicodeDecodeError):
         return {UNKNOWN_ENV}
     if kind == SOURCED:
-        return {n for n in RISKY_ENV + GH_EDITOR_ENV if re.search(r"\b" + n + r"\b", text)}
-    return {m.group(1) for m in (re.match(r"\s*(?:export\s+)?(\w+)\s*=", line) for line in text.splitlines()) if m}
+        env = env_words(text)
+        if env is None:
+            return {UNKNOWN_ENV}
+        # 変数への代入を伴う展開も拾う。読み取るだけの $NAME や ${NAME:-…} は拾わない。
+        return env[0] | set(re.findall(r"\$\{([A-Za-z_]\w*):?=", text))
+    names = set()
+    for line in text.splitlines():
+        m = re.match(r"\s*(?:export\s+)?([A-Za-z_]\w*)\s*=", line)
+        if m:
+            names.add(m[1])
+        elif "=" in line and not line.lstrip().startswith("#"):
+            names.add(UNKNOWN_ENV)
+    return names
 
 
 # ghtkn(0.4.3)のオプション。大域のもの(サブコマンドの前でも後でもよい)と、exec のもの。
@@ -494,19 +513,25 @@ def unwrap_launcher(words, names):
 # 区切りの頭に来るシェルの予約語。外して、そのあとのコマンドを見る。
 RESERVED = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "case", "esac",
             "{", "}", "!", "select", "function"}
-# 出し先や作業場所を変える環境変数。コマンドの語で名前を触り(前置きの `VAR=`・env の引数・export などの組み込み・
-# for の変数)、かつ git・gh を流すなら上げる。引用符の中・heredoc の本文・ほかのコマンドの引数に名前が出るだけなら見ない。
-# GH_BROWSER・BROWSER は gh が流すランチャー(`gh browse` などが、端末でなくても流す)を変えうる(gh config set browser と同じ)
-RISKY_ENV = ("GH_ENTERPRISE_TOKEN", "GH_HOST", "GH_REPO", "GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_WORK_TREE")
-# gh が流すランチャーと editor を変える変数(`gh pr comment --editor` は端末が無くても editor を流す。gh は GH_EDITOR が
-# 無ければ GIT_EDITOR・VISUAL・EDITOR の順に見る)。git だけの使い方(`GIT_EDITOR=true git rebase --continue`、
-# .env の `BROWSER=none` を source して git push)は止めないように、gh を流すときだけ当てる
-GH_EDITOR_ENV = ("BROWSER", "GH_BROWSER", "GH_EDITOR", "GIT_EDITOR", "VISUAL", "EDITOR")
+SAFE_ENV = set("""
+    GH_TOKEN GITHUB_TOKEN GH_PROMPT_DISABLED GH_NO_UPDATE_NOTIFIER
+    GH_NO_EXTENSION_UPDATE_NOTIFIER GH_SPINNER_DISABLED GH_FORCE_TTY
+    NO_COLOR CLICOLOR CLICOLOR_FORCE TERM COLUMNS LANG LANGUAGE LC_ALL TZ CI
+    GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE GIT_COMMITTER_NAME
+    GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE GIT_TERMINAL_PROMPT GIT_OPTIONAL_LOCKS
+    GIT_ADVICE GIT_FLUSH GIT_PROGRESS_DELAY NODE_ENV DEBUG
+""".split())
+EDITOR_ENV = {"GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "EDITOR", "VISUAL"}
+
+
+def safe_env_name(name):
+    return name != UNKNOWN_ENV and (name in SAFE_ENV or bool(re.fullmatch(r"[a-z_][a-z0-9_]*|LC_[A-Za-z0-9_]+", name)))
+
+
 # 引数の名前の変数を触る組み込み(export -n・unset・read・printf -v なども、効き方は見分けずに上げる)。
 SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "unset", "read", "printf", "mapfile", "readarray",
              "getopts", "let"}
 # コマンドの語としての git・gh(x.git や github のような語の一部には当てない)。
-GH_RE = re.compile(r"(?:^|[\s;&|(`/'\"])(?:gh-upstream|gh)(?=$|[\s;&|)`'\"])")
 GIT_GH_RE = re.compile(r"(?:^|[\s;&|(`/'\"])(?:gh-upstream|gh|git)(?=$|[\s;&|)`'\"])")
 # gh と同じ判定にかける別名(dotfiles の gh-upstream は、gh の OAuth のログインで流す gh)。
 GH_ALIASES = {"gh-upstream"}
@@ -516,6 +541,7 @@ class Words(list):
     """区切りの語の列。via に、外した前置きのうち使うトークンを変えうるもの(ghtkn exec・op run などの包みと
     そのオプション、gh-upstream)を控える。控えとの照合で、承認したトークンと違うもので流すのを別と見るため。"""
     via = ()
+    redirects = ()
 
 
 def with_via(words, via):
@@ -525,17 +551,26 @@ def with_via(words, via):
     return out
 
 
-def strip_wrappers(words, names=None):
-    """前置き・予約語・env などを外す。names に集合を渡すと、外した `VAR=` と env -u の名前、for の変数を足す。"""
+ENV_FLAGS = {"-", "-i", "--ignore-environment", "-0", "--null", "-v", "--debug", "--"}
+
+
+def strip_wrappers(words, names=None, prefixes=None):
+    """前置き・予約語・包みを外す。シェルの前置き代入は prefixes、ほかの環境変数の名前は names に足す。"""
     names = set() if names is None else names
+    prefixes = {} if prefixes is None else prefixes
     words = list(words)
     via = []
     changed = True
+    in_env = False
     while words and changed:
         changed = False
-        m = re.fullmatch(r"(\w+)(?:\[[^\]]*\])?\+?=.*", words[0], re.S)
+        m = re.fullmatch(r"(\w+)((?:\[[^\]]*\])?\+?)=(.*)", words[0], re.S)
         if m:
-            names.add(m.group(1))
+            name, modifier, value = m.groups()
+            if in_env:
+                names.add(name)
+            else:
+                prefixes[name] = value if not modifier else None
             words = words[1:]
             changed = True
             continue
@@ -556,6 +591,7 @@ def strip_wrappers(words, names=None):
             changed = words[0] != "__wrapped__"
             continue
         if re.match(r"[^/=]+=", words[0]):
+            names.add(UNKNOWN_ENV)
             return with_via(["__unreadable__"], via)  # 名前が \w+ でない代入(シェルや env は代入かコマンドかを別に読む)
         head = os.path.basename(words[0])
         if head in WRAPPERS:
@@ -563,18 +599,35 @@ def strip_wrappers(words, names=None):
             words = words[1:]
             while words and words[0].startswith("-"):
                 opt = words.pop(0)
+                if head == "env" and opt not in ENV_FLAGS and not (
+                        opt in ("-u", "--unset", "-S", "--split-string")
+                        or opt.startswith(("-u", "-S", "--unset=", "--split-string="))):
+                    return with_via(wrapped(["env", opt] + words), via)
+                if opt == "--":
+                    break
                 if head == "env" and (opt in ("-S", "--split-string") or opt.startswith(("-S", "--split-string="))):
-                    value = opt.split("=", 1)[1] if "=" in opt else (opt[2:] if len(opt) > 2 and not opt.startswith("--") else (words.pop(0) if words else ""))
+                    if opt.startswith("--split-string="):
+                        value = opt.partition("=")[2]
+                    elif opt not in ("-S", "--split-string"):
+                        value = opt[2:]
+                    else:
+                        value = words.pop(0) if words else ""
                     try:
                         words = shlex.split(value) + words  # -S の値はコマンドそのもの
                     except ValueError:
                         return with_via(["__unreadable__"], via)
                     continue
                 if head == "env" and (opt in ("-u", "--unset") or opt.startswith(("-u", "--unset="))):
-                    names.add(words[0] if opt in ("-u", "--unset") and words else
-                              opt.split("=", 1)[1] if "=" in opt else opt[2:])
+                    if opt.startswith("--unset="):
+                        name = opt.partition("=")[2]
+                    elif opt not in ("-u", "--unset"):
+                        name = opt[2:]
+                    else:
+                        name = words[0] if words else ""
+                    names.add(name if re.fullmatch(r"[A-Za-z_]\w*", name) else UNKNOWN_ENV)
                 if opt in takes and words:
                     words.pop(0)
+            in_env = head == "env"
             for _ in range(npos):
                 if words:
                     words.pop(0)
@@ -585,28 +638,187 @@ def strip_wrappers(words, names=None):
     return with_via(words, via)
 
 
-# 次の語を値に取る git の大域オプション(`--git-dir=x` のように `=` で書く形は1語)
-GIT_VALUE_GLOBALS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix",
-                     "--attr-source")
-# 値を取らない git の長い大域オプション。表に無い長いオプションは、値を取るかが分からないので、push があれば上げる
-GIT_FLAG_GLOBALS = ("--version", "--help", "--paginate", "--no-pager", "--no-replace-objects", "--no-lazy-fetch",
-                    "--no-optional-locks", "--no-advice", "--bare", "--literal-pathspecs", "--glob-pathspecs",
-                    "--noglob-pathspecs", "--icase-pathspecs", "--exec-path", "--html-path", "--man-path", "--info-path")
+GIT_VALUE_GLOBALS = {"-C", "-c"}
+GIT_GLOBAL_FLAGS = {
+    "--no-pager", "-P", "-p", "--paginate", "--no-optional-locks", "--no-advice",
+    "--literal-pathspecs", "--no-replace-objects", "--version", "--help", "-h",
+}
+SAFE_CONFIG_KEYS = set("""
+    color.* color.*.* column.* advice.* user.name user.email user.signingkey
+    core.quotepath core.autocrlf core.filemode core.safecrlf init.defaultbranch
+    commit.gpgsign tag.gpgsign commit.verbose log.* diff.renames diff.noprefix
+    diff.algorithm diff.colormoved merge.conflictstyle pull.rebase pull.ff
+    rebase.autostash rebase.autosquash rebase.updaterefs fetch.prune
+    push.autosetupremote status.* i18n.* gc.auto safe.directory maintenance.auto
+""".split())
+GIT_SUBCOMMANDS = set("""
+    add am apply archive bisect blame branch bundle cat-file check-attr check-ignore
+    check-mailmap checkout cherry cherry-pick clean clone commit commit-tree config
+    count-objects describe diff diff-files diff-index diff-tree fetch for-each-ref
+    format-patch fsck gc grep hash-object help init log ls-files ls-remote ls-tree
+    merge merge-base merge-file merge-tree mv name-rev notes pull push range-diff
+    read-tree rebase reflog remote repack request-pull reset restore rev-list rev-parse
+    revert rm shortlog show show-branch show-ref sparse-checkout stash status stripspace
+    submodule switch symbolic-ref tag update-index update-ref var verify-commit
+    verify-tag version whatchanged worktree write-tree
+""".split())
+
+
+def safe_config_key(key):
+    parts = key.lower().split(".")
+    return key.lower() in SAFE_CONFIG_KEYS or (
+        len(parts) > 1 and all(parts) and ".".join([parts[0]] + ["*"] * (len(parts) - 1)) in SAFE_CONFIG_KEYS)
+
+
+def safe_config_assignment(value):
+    key, eq, _ = value.partition("=")
+    return bool(eq) and safe_config_key(key)
 
 
 def git_args(words, cwd):
-    """git の大域オプション(-C dir、-c k=v、--git-dir dir など)を外し、(作業ディレクトリ, サブコマンド以降)を返す。"""
+    """安全と分かる大域オプションを読み、(作業ディレクトリ, サブコマンド以降) を返す。"""
     i = 1
     while i < len(words) and words[i].startswith("-"):
-        if words[i].startswith("--") and "=" not in words[i] and words[i] not in GIT_VALUE_GLOBALS + GIT_FLAG_GLOBALS:
-            return cwd, ["__unknown_global__"] + words[i:]  # 値を取るかが分からない(`--attr-source HEAD`)
-        if words[i] in GIT_VALUE_GLOBALS and i + 1 < len(words):
-            if words[i] == "-C":
-                cwd = os.path.join(cwd, os.path.expanduser(words[i + 1]))
-            i += 2
-        else:
+        w = words[i]
+        if w in GIT_GLOBAL_FLAGS:
             i += 1
+            continue
+        if w not in GIT_VALUE_GLOBALS or i + 1 == len(words):
+            return cwd, None
+        value = words[i + 1]
+        if w == "-C":
+            cwd = os.path.join(cwd or os.getcwd(), value) if value else cwd
+        elif not safe_config_assignment(value):
+            return cwd, None
+        i += 2
     return cwd, words[i:]
+
+
+CONFIG_READ_FLAGS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list", "--get-color", "--get-colorbool"}
+CONFIG_READ_COMMANDS = {"get", "list", "get-color", "get-colorbool"}
+CONFIG_WRITE_FLAGS = {"--add", "--unset", "--unset-all", "--replace-all", "--rename-section", "--remove-section"}
+CONFIG_WRITE_COMMANDS = {"set", "unset", "rename-section", "remove-section"}
+CONFIG_VALUE_FLAGS = {"-f", "--file", "--blob", "--type", "--default", "--comment", "--value", "--url"}
+CONFIG_MODIFIERS = {"--fixed-value", "--global", "--system", "--local", "--worktree", "--includes", "--no-includes",
+                    "--null", "-z", "--name-only", "--show-origin", "--show-scope", "--all", "--regexp",
+                    "--bool", "--int", "--bool-or-int", "--bool-or-str", "--path", "--expiry-date", "-h", "--help"}
+
+
+def git_config_action(args):
+    """git config の操作と書き込み先のキーを返す。操作が分からない形には None を返す。"""
+    pos, actions, i = [], [], 0
+    while i < len(args):
+        w = args[i]
+        if w == "--":
+            pos.extend(args[i + 1:])
+            break
+        name, eq, _ = w.partition("=")
+        if name in CONFIG_VALUE_FLAGS or w.startswith("-f") and len(w) > 2:
+            if name in CONFIG_VALUE_FLAGS and not eq:
+                i += 1
+                if i == len(args):
+                    return None, []
+        elif w in CONFIG_READ_FLAGS | CONFIG_WRITE_FLAGS | {"--edit", "-e"}:
+            actions.append(w)
+        elif w.startswith("-") and w not in CONFIG_MODIFIERS:
+            return None, []
+        elif not w.startswith("-"):
+            pos.append(w)
+        i += 1
+    if len(actions) > 1:
+        return None, []
+    if not actions and pos and pos[0] in CONFIG_READ_COMMANDS | CONFIG_WRITE_COMMANDS | {"edit"}:
+        actions.append(pos.pop(0))
+    if not actions:
+        return ("write" if len(pos) >= 2 else "read"), pos[:1]
+    action = actions[0]
+    if action in CONFIG_READ_FLAGS | CONFIG_READ_COMMANDS:
+        return "read", []
+    if action in ("--edit", "-e", "edit"):
+        return "edit", []
+    if action in ("--rename-section", "rename-section"):
+        return "write", pos if len(pos) == 2 else []
+    return "write", pos[:1]
+
+
+GIT_EXEC_OPTIONS = {
+    "rebase": ("x", ("exec",)),
+    "grep": ("O", ("open-files-in-pager",)),
+    "fetch": ("", ("upload-pack",)),
+    "pull": ("", ("upload-pack",)),
+    "ls-remote": ("u", ("upload-pack",)),
+    "clone": ("u", ("upload-pack", "template")),
+    "init": ("", ("template",)),
+    "archive": ("", ("remote", "exec")),
+}
+
+
+def git_option_matches(word, shorts, longs):
+    if word.startswith("--"):
+        name = word[2:].partition("=")[0]
+        return bool(name) and any(option.startswith(name) for option in longs)
+    return word.startswith("-") and any(letter in shorts for letter in word[1:])
+
+
+def clone_options_safe(args):
+    i = 0
+    while i < len(args):
+        w = args[i]
+        if w == "--":
+            break
+        if w.startswith("--"):
+            if git_option_matches(w, "", GIT_EXEC_OPTIONS["clone"][1]):
+                return False
+            config = git_option_matches(w, "", ("config",))
+            _, eq, value = w.partition("=")
+        else:
+            # 軽い旗に続く短いオプションのうち、値を取る最初の字までを読む。
+            takes_value = re.search(r"[bcjou]", w[1:]) if w.startswith("-") else None
+            opt = takes_value[0] if takes_value else ""
+            if opt == "u":
+                return False
+            config = opt == "c"
+            value = w[takes_value.end() + 1:] if takes_value else ""
+            eq = bool(value)
+            if takes_value and not config and not eq:
+                i += 1
+        if config:
+            if not eq:
+                i += 1
+                value = args[i] if i < len(args) else ""
+            if not safe_config_assignment(value):
+                return False
+        i += 1
+    return True
+
+
+def git_verdict(words, cwd):
+    cwd, rest = git_args(words, cwd)
+    if rest is None:
+        return "ask-up", "git の前置きの大域オプション(--git-dir など)または -c の設定キーが表にない"
+    if not rest:
+        return "ok", ""
+    sub, *args = rest
+    if sub not in GIT_SUBCOMMANDS:
+        return "ask-up", f"git {sub} はサブコマンドの表にない"
+    if sub == "push":
+        ok, why = check_push(rest, cwd)
+        return ("ok" if ok else "ask-up"), why
+    if sub == "config":
+        action, keys = git_config_action(args)
+        if action != "read" and not (action == "write" and keys and all(map(safe_config_key, keys))):
+            return "ask-up", "git config の操作・書き込む設定キーを安全と確かめられない"
+    options = args[:args.index("--")] if "--" in args else args
+    runs = (
+        sub == "clone" and not clone_options_safe(args)
+        or sub in GIT_EXEC_OPTIONS and sub != "clone"
+        and any(git_option_matches(w, *GIT_EXEC_OPTIONS[sub]) for w in options)
+        or sub == "bisect" and next((w for w in options if not w.startswith("-")), "") == "run"
+        or sub == "submodule" and next((w for w in options if not w.startswith("-")), "") == "foreach"
+    )
+    if runs:
+        return "ask-up", f"git {sub} の引数に流すコマンド・テンプレート・表に無い設定キーがあり確かめられない"
+    return "ok", ""
 
 
 def repo_of_url(url):
@@ -646,17 +858,41 @@ def own_repo(owner_repo):
     return info[1]
 
 
+PUSH_FLAGS = {
+    "--set-upstream", "--verbose", "--quiet", "--dry-run", "--no-verify", "--verify",
+    "--porcelain", "--progress", "--no-progress", "--atomic", "--no-atomic", "--signed",
+    "--no-signed", "--no-thin", "--thin", "--ipv4", "--ipv6",
+}
+
+
+def push_positionals(args):
+    pos, i = [], 0
+    while i < len(args):
+        w = args[i]
+        if w == "--":
+            return pos + args[i + 1:]
+        if w in ("-o", "--push-option"):
+            i += 1
+            if i == len(args):
+                return None
+        elif w in PUSH_FLAGS or re.fullmatch(r"-[uvqn46]+", w) or w.startswith(("--push-option=", "-o")):
+            pass
+        elif w.startswith("-"):
+            return None
+        else:
+            pos.append(w)
+        i += 1
+    return pos
+
+
 def check_push(rest, cwd):
     """git push が前もって OK の範囲か。(True/False, 理由)"""
-    args = rest[1:]
-    risky = ("--force", "--mirror", "--delete", "--all", "--branches", "--prune", "--tags", "--follow-tags")
-    short_risky = lambda a: bool(re.fullmatch(r"-[A-Za-z]+", a)) and bool(set(a[1:]) & set("fd"))
-    if any(a in risky or a.startswith("--force") or short_risky(a) for a in args):
-        return False, "force push・削除・一括の push は前もって OK の範囲の外"
-    pos = [a for a in args if not a.startswith("-")]
+    pos = push_positionals(rest[1:])
+    if pos is None:
+        return False, "git push のオプションが表にないか値を読めない(force push・削除・一括の push など)"
     current = run(["git", "branch", "--show-current"], cwd) or ""
     remote = pos[0] if pos else (run(["git", "config", f"branch.{current}.remote"], cwd) or "origin")
-    target = repo_of_url(run(["git", "remote", "get-url", "--push", remote], cwd))
+    target = repo_of_url(run(["git", "remote", "get-url", "--push", "--", remote], cwd))
     base = own_repo(target)
     if not base:
         return False, f"push 先 {remote} が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
@@ -839,7 +1075,7 @@ GH_API_VALUES = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", 
 GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b")
 GRAPHQL_FENCED = re.compile(r"\b(?:updateRefs?|createRef|deleteRef|createCommitOnBranch|addLabelsToLabelable"
                             r"|createPullRequest|revertPullRequest|createLinkedBranch|cloneTemplateRepository|startRepositoryMigration|startOrganizationMigration|createDeployment|replaceActorsForAssignable|addAssigneesToAssignable"
-                            r"|assigneeIds|labelIds|updatePullRequestBranch|createLabel|updateLabel)\b")
+                            r"|assigneeIds|labelIds|updatePullRequestBranch|createLabel|updateLabel|reopenPullRequest|reopenIssue)\b")
 
 
 # gh api のオプションのうち値を取らないもの。表のどちらにも無いオプションや、まとめた短いオプション(`-iq .x`)は、
@@ -911,6 +1147,8 @@ def api_endpoint(words):
     i = gh_sub_at(words)[0] + 1
     while i < len(words):
         w = words[i]
+        if w == "--":
+            return words[i + 1] if i + 1 < len(words) else ""
         if not w.startswith("-") or w == "-":
             return w
         attached = ("=" in w) if w.startswith("--") else len(w) > 2
@@ -920,56 +1158,66 @@ def api_endpoint(words):
 
 
 def hidden_body(words):
-    """gh api の本文を、ファイルや標準入力から読むか(--input、-F key=@file)。"""
-    for i, w in enumerate(words):
-        if w == "--input" or w.startswith("--input="):
-            return True
-        value = None
-        if w in ("-F", "--field") and i + 1 < len(words):
-            value = words[i + 1]
-        elif w.startswith("--field="):
-            value = w.split("=", 1)[1]
-        elif w.startswith("-F") and len(w) > 2:
-            value = short_value(w)
-        if value is not None and re.match(r"[^=]*=@", value):
-            return True
-    return False
+    """gh api が本文をファイルや標準入力から読むか(--input、-F key=@file)。"""
+    return any(name == "--input" or (name in ("-F", "--field") and re.match(r"[^=]*=@", value))
+               for name, value in api_options(words))
 
 
 def opaque_query(words):
-    """graphql の query の値に、本文そのもの(`{` を含む)が見えないか(`-f query="$Q"` など)。"""
-    for i, w in enumerate(words):
-        value = None
-        if w in ("-f", "-F", "--field", "--raw-field") and i + 1 < len(words):
-            value = words[i + 1]
-        elif w.startswith(("--field=", "--raw-field=")):
-            value = w.split("=", 1)[1]
-        elif re.fullmatch(r"-[fF].+", w, re.S):
-            value = short_value(w)
-        if value is not None and value.startswith("query=") and "{" not in value:
-            return True
-    return False
+    """graphql の query の値に、本文そのもの(波括弧)が見えないか。"""
+    return any(name in ("-f", "-F", "--field", "--raw-field") and value.startswith("query=") and "{" not in value
+               for name, value in api_options(words))
 
 
 MERGE_NEVER = "エージェントはマージしない。マージ予約からの自動マージに任せる"
 MERGE_LABEL_WHY = f"{MERGE_LABEL} のラベルを付けるのは、マージと同じくそのたびに OK が要る(付けるラベルを確かめられないときも)"
 
 
-def check_api(words, cwd):
-    """gh api の判定。マージ、既定ブランチやほかの ref・ファイルの書き換え、他人のリポジトリへの
-    PR、マージ予約のラベルだけを止め、ほかの書き込み(issue・コメントなど)は通す。(判定, 理由)"""
+GRAPHQL_REVIEW = re.compile(r"\b(?:addPullRequestReview|submitPullRequestReview)\b")
+REST_REVIEW = re.compile(r"/pulls/[^/]+/reviews(?:/[^/]+/events)?")
+REST_REOPEN = re.compile(r"/(?:pulls|issues)/[^/]+")
+
+
+def api_repos(owner, repo, cwd):
+    if (owner, repo) == ("{owner}", "{repo}"):
+        return default_repos(cwd)
+    if "{" in owner + repo or "$" in owner + repo or chr(96) in owner + repo:
+        return (None,)  # ID・置き換えと実名を混ぜたもの・展開は読めない
+    return ((owner, repo),)
+
+
+def approving_api(words):
     text = " ".join(words)
-    if api_unreadable(words):
-        return "ask-up", "gh api の引数を読み違えうる(表に無いオプション、まとめた短いオプション、-X が2つ以上)"
+    return bool(re.search(r"\bAPPROVE\b", text, re.I)) or hidden_body(words) or hidden_keys(words) or any(
+        name in ("-f", "-F", "--field", "--raw-field") and value.startswith("event=")
+        and ("$" in value or chr(96) in value) for name, value in api_options(words))
+
+
+def check_api(words, cwd, gh_target_env=frozenset()):
+    """gh api の端点・HTTP メソッド・本文から、(判定, 理由)を返す。"""
+    text = " ".join(words)
     endpoint = api_endpoint(words)
     method = api_method(words)
     # 叩く先は、前の / と https://api.github.com/ を外し、? のあとを落として読む(大文字・小文字は gh のとおり区別しない)
     ep = re.sub(r"^https://api\.github\.com/", "", endpoint, flags=re.I).lstrip("/")
     other_host = "://" in ep
     ep = re.sub(r"/+", "/", re.split(r"[?#]", ep, maxsplit=1)[0]).rstrip("/")  # ?・# のあとは先に入らない
-    # gh は叩く先と -F の値の {branch}・:branch を、今のブランチの名前で埋める。ブランチの名前は / を含めて自由に
-    # 付けられる(`me/mine/pulls/3`・`マージ予約`)ので、書き込みなら確かめられない(gh の \b は ASCII で見るので、`:branch予約` も埋まる)
     graphql = ep.lower() == "graphql"
+    hosts = [v for n, v in api_options(words) if n == "--hostname"]
+    # 承認は出し先を読めない場合も never。ホスト・オプションなどの一般判定より先に見る。
+    if (graphql or re.search(r"(?:^|/)graphql$", ep, re.I)) and GRAPHQL_REVIEW.search(text) and (
+            approving_api(words) or opaque_query(words)):
+        return "never", APPROVE_NEVER
+    repo_path = re.sub(r"^repositories/(\d+)", r"repos/{id}/\1", ep, flags=re.I)
+    repo_match = re.fullmatch(r"(?:[a-z]+://[^/]+/)?repos/([^/]+)/([^/]+)(/.*)?", repo_path, re.I)
+    if method == "POST" and repo_match and REST_REVIEW.fullmatch((repo_match[3] or "").lower()) and approving_api(words):
+        if (other_host or any(v.lower() != "github.com" for v in hosts) or "GH_HOST" in gh_target_env
+                or ("GH_REPO" in gh_target_env and (repo_match[1], repo_match[2]) == ("{owner}", "{repo}"))
+                or not all_own(api_repos(repo_match[1], repo_match[2], cwd))):
+            return "never", APPROVE_NEVER
+    if api_unreadable(words):
+        return "ask-up", "gh api の引数を読み違えうる(表に無いオプション、まとめた短いオプション、-X が2つ以上)"
+    # gh は叩く先と -F の値の {branch}・:branch を今のブランチ名で埋める。
     if not graphql and re.search(r"(?:^|/)(?:graphql|repos|repositories)(?![A-Za-z0-9])", ep.lower()) \
             and not re.match(r"(?:repos|repositories)/", ep.lower()):
         # `graphql.json`・`graphql_`・`v3/graphql`・`api/graphql`・`v3/repos/…` は、サーバーが同じ端点と読むかを確かめられない
@@ -988,13 +1236,12 @@ def check_api(words, cwd):
         return "ok", ""
     if method == "GET":
         return "ok", ""
-    hosts = [v for n, v in api_options(words) if n == "--hostname"]
     if any((v or "").lower() != "github.com" for v in hosts):
         return "ask-up", "gh api の --hostname がほかのホストを指すので、書き込み先のリポジトリを確かめられない"
     if "$" in endpoint or "`" in endpoint or other_host or re.search(r"%|\.\.|\\|\s|[*?\[]", endpoint):
         return "ask-up", "gh api の書き込み先を確かめられない(変数・ほかのホスト・エンコードや .. を含む先)"
     # repositories/<id>/… は repos/<o>/<r>/… と同じ先(owner/repo は ID からは確かめられない)。パスの語は大文字・小文字をそろえる
-    ep = re.sub(r"^repositories/(\d+)", r"repos/{id}/\1", ep, flags=re.I)
+    ep = repo_path
     m = re.fullmatch(r"repos/([^/]+)/([^/]+)(/.*)?", ep, re.I)
     if m:
         m = re.fullmatch(r"repos/([^/]+)/([^/]+)(/.*)?", "repos/" + m.group(1) + "/" + m.group(2) + (m.group(3) or "").lower())
@@ -1019,15 +1266,12 @@ def check_api(words, cwd):
         return "ask-up", "gh api の deployments は、既定の auto_merge で既定ブランチを頼んだ ref にマージしてコミットする(update-branch と同じ)"
     if re.fullmatch(r"/pulls/[^/]+/update-branch", tail):
         return "ask-up", "gh api の update-branch は PR の head のブランチ(他人のフォークのこともある)に書き込む(push と同じ)"
-    if tail == "/pulls" and method == "POST":
-        if (owner, repo) == ("{owner}", "{repo}"):
-            repos = list(default_repos(cwd))
-        elif "{" in owner + repo:
-            repos = [None]  # {id}、または置き換えと実名を混ぜたもの(repos/{owner}/forked)は確かめられない
-        else:
-            repos = [(owner, repo)]
-        if not all_own(repos):
-            return "ask-up", "PR の出し先が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
+    if method in ("PATCH", "POST") and REST_REOPEN.fullmatch(tail) and (
+            re.search(r"\bstate\b", text, re.I) or hidden_keys(words) or hidden_body(words)):
+        if not all_own(api_repos(owner, repo, cwd)):
+            return "ask-up", REOPEN_WHY
+    if tail == "/pulls" and method == "POST" and not all_own(api_repos(owner, repo, cwd)):
+        return "ask-up", "PR の出し先が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
     if tail.startswith("/labels") and (MERGE_LABEL in text or "$" in text or "`" in text or hidden_body(words)):
         return "ask-up", f"{MERGE_LABEL} という名前のラベルを作る・名前を変えると、そのラベルの PR が自動マージに乗る"
     labels = re.fullmatch(r"/issues/[^/]+/labels(?:/.*)?", tail)
@@ -1088,14 +1332,62 @@ GH_COMMANDS = {
     "help", "issue", "label", "licenses", "org", "pr", "preview", "project", "release", "repo", "ruleset", "rs",
     "run", "search", "secret", "ssh-key", "status", "variable", "version", "workflow",
 }
+# gh 2.106.0 のヘルプに載っている組み込みサブコマンド。
+GH_SUBCOMMANDS = {cmd: set(subs.split()) for cmd, subs in {
+    "agent-task": "create list view",
+    "alias": "delete import list set",
+    "attestation": "download trusted-root verify",
+    "auth": "login logout refresh setup-git status switch token",
+    "cache": "delete list",
+    "codespace": "code cp create delete edit jupyter list logs ports rebuild ssh stop view",
+    "config": "clear-cache get list set",
+    "extension": "browse create exec install list remove search upgrade",
+    "gist": "clone create delete edit list rename view",
+    "gpg-key": "add delete list",
+    "issue": "create list status artifact close comment delete develop edit lock pin reopen transfer unlock unpin view",
+    "label": "clone create delete edit list",
+    "org": "list",
+    "pr": "create list status checkout checks close comment diff edit lock merge ready reopen revert review unlock update-branch view",
+    "preview": "prompter",
+    "project": "close copy create delete edit field-create field-delete field-list item-add item-archive "
+               "item-create item-delete item-edit item-list link list mark-template unlink view",
+    "release": "create list delete delete-asset download edit upload verify verify-asset view",
+    "repo": "create list archive autolink clone delete deploy-key edit fork gitignore license read-dir read-file "
+            "rename set-default sync unarchive view",
+    "ruleset": "check list view",
+    "run": "cancel delete download list rerun view watch",
+    "search": "code commits issues prs repos",
+    "secret": "delete list set",
+    "ssh-key": "add delete list",
+    "variable": "delete get list set",
+    "workflow": "disable enable list run view",
+}.items()}
+GH_GROUP_ALIASES = {"a11y": "accessibility", "cs": "codespace", "ext": "extension", "extensions": "extension", "rs": "ruleset"}
+GH_SUB_ALIASES = {
+    **{(cmd, "ls"): (cmd, "list") for cmd in (
+        "alias", "cache", "codespace", "config", "extension", "gist", "gpg-key", "issue", "label",
+        "org", "pr", "project", "release", "repo", "ruleset", "run", "secret", "ssh-key", "variable", "workflow")},
+    **{(cmd, "new"): (cmd, "create") for cmd in ("gist", "issue", "pr", "release", "repo")},
+    **{(cmd, "remove"): (cmd, "delete") for cmd in ("secret", "variable")},
+    ("extension", "uninstall"): ("extension", "remove"),
+    ("pr", "co"): ("pr", "checkout"),
+}
+
+
+def canonical_gh(sub):
+    if not sub:
+        return sub
+    sub = (GH_GROUP_ALIASES.get(sub[0], sub[0]),) + sub[1:]
+    return GH_SUB_ALIASES.get(sub, sub)
+
+
 # 取り返しのつかない gh のサブコマンド(マージのほか)。
 GH_FENCED = {
     ("repo", "sync"): "gh repo sync は既定ブランチを書き換える(既定ブランチへの push と同じ)",
     ("config", "set"): "gh config set は gh が流すコマンド(browser・editor・pager など)を変えうる",
     ("alias", "set"): "gh alias set は gh のコマンドの意味を変える(別名で gh pr merge を流せる)",
     ("alias", "import"): "gh alias import は gh のコマンドの意味を変える(別名で gh pr merge を流せる)",
-    **{(ext, "exec"): "gh extension exec は拡張を流すので、流すコマンドを確かめられない"
-       for ext in ("extension", "extensions", "ext")},
+    ("extension", "exec"): "gh extension exec は拡張を流すので、流すコマンドを確かめられない",
     # PR の head のブランチ(他人のフォークのこともある)にマージコミットを書く。head のリポジトリはコマンドから分からない
     ("pr", "update-branch"): "gh pr update-branch は PR の head のブランチ(他人のフォークのこともある)に書き込む(push と同じ)",
     # PR を立てる先を、元の PR(番号・URL・ブランチ)のリポジトリから決めるので、pr create のようには確かめない
@@ -1113,6 +1405,12 @@ RUNS_STRINGS = SHELL_NAMES + ("eval", "ssh", "watch")
 SHELLS = SHELL_NAMES + ("eval", "xargs", "sudo", "exec", "watch", "parallel", "ssh", "source", ".")
 
 
+def runs_git_gh(words):
+    head = os.path.basename(words[0])
+    return head in {"git", "gh", "__wrapped__"} or (
+        head in SHELLS and bool(GIT_GH_RE.search(" ".join(words[1:]))))
+
+
 def gh_sub_at(words):
     """gh の大域オプション(-R など)を外して、サブコマンドの2語の位置(words の添字)を返す。"""
     out = []
@@ -1123,6 +1421,8 @@ def gh_sub_at(words):
             continue
         if words[i] and not words[i].startswith("-"):  # cobra は空の語を飛ばす(`gh pr "" merge` は pr merge)
             out.append(i)
+            if len(out) == 1 and GH_GROUP_ALIASES.get(words[i], words[i]) not in GH_SUBCOMMANDS:
+                break
         i += 1
     return out
 
@@ -1131,8 +1431,6 @@ def gh_sub_unreadable(words):
     """サブコマンドの2語の前に、-R/--repo のほかのオプションがあるか。cobra は知らないオプションの次の語を値として
     飛ばすので(`gh pr -b x merge 3` は pr merge)、hook の読む2語と gh の流すコマンドがずれうる。"""
     sub = gh_sub_at(words)
-    if sub and words[sub[0]] in ("api", "help", "version", "status", "browse"):
-        sub = sub[:1]  # 1語のコマンド。2語目は引数
     end = sub[-1] if sub else len(words)
     i = 1
     while i < end:
@@ -1147,35 +1445,117 @@ def gh_sub_unreadable(words):
     return False
 
 
-# gh のサブコマンドの別名(cobra の Aliases)。字面で比べる判定の前に、元の名前にそろえる。
-GH_SUB_ALIASES = {("pr", "new"): ("pr", "create"), ("issue", "new"): ("issue", "create"), ("ext", "exec"): ("extension", "exec"),
-                  ("extensions", "exec"): ("extension", "exec"), ("repo", "new"): ("repo", "create")}
-
-
 def gh_sub(words):
-    """サブコマンドの2語を返す(別名は元の名前にそろえる)。"""
-    sub = tuple(words[i] for i in gh_sub_at(words))
-    return GH_SUB_ALIASES.get(sub, sub)
+    return canonical_gh(tuple(words[i] for i in gh_sub_at(words)))
 
 
-def classify(words, cwd):
+REOPEN_SUBS = {("pr", "reopen"), ("issue", "reopen")}
+REOPEN_WHY = "再開する PR・issue の出し先が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
+APPROVE_NEVER = "他人のリポジトリの PR への承認は、マージと同じくエージェントはしない(控えがあっても通さない)"
+REVIEW_FLAGS = {"a", "c", "r", "h"}
+REVIEW_VALUES = {"b", "F", "R"}
+REVIEW_LONG_FLAGS = {"--approve": "a", "--comment": "c", "--request-changes": "r", "--help": "h"}
+REVIEW_LONG_VALUES = {"--body": "b", "--body-file": "F", "--repo": "R"}
+PFLAG_TRUE = {"1", "t", "T", "true", "TRUE", "True"}
+PFLAG_FALSE = {"0", "f", "F", "false", "FALSE", "False"}
+
+
+def selector_repos(args):
+    """PR・issue の URL 引数から出し先を取る。読めない URL や、展開で URL になりうる語も拾う。"""
+    repos = []
+    for arg in args:
+        if "://" in arg:
+            match = re.fullmatch(r"https?://github\.com/([^/]+)/([^/]+)/(?:pull|issues)/[0-9]+/?(?:[?#][^\s]*)?", arg, re.I)
+            repos.append(match.groups() if match else None)
+        elif arg.startswith(("$", chr(96))):
+            repos.append(None)
+    return repos
+
+
+def check_reopen(words, cwd):
+    rest = words[gh_sub_at(words)[-1] + 1:]
+    return all_own(flag_repos(words) + selector_repos(rest) + list(default_repos(cwd)))
+
+
+def review_options(words):
+    """review の pflag を前から読む。値の中にある -a や URL を承認フラグ・PR 番号として扱わない。"""
+    sub_at = gh_sub_at(words)
+    args = words[1:sub_at[0]] + words[sub_at[0] + 1:sub_at[1]] + words[sub_at[1] + 1:]
+    approve, unreadable, repos, pos, i = False, False, [], [], 0
+    while i < len(args):
+        w = args[i]
+        i += 1
+        if w == "--":
+            pos.extend(args[i:])
+            break
+        if not w.startswith("-") or w == "-":
+            pos.append(w)
+            continue
+        if w.startswith("--"):
+            name, eq, value = w.partition("=")
+            if name in REVIEW_LONG_FLAGS:
+                if eq and value not in PFLAG_TRUE | PFLAG_FALSE:
+                    unreadable = True
+                if name == "--approve":
+                    approve = not eq or value not in PFLAG_FALSE
+                continue
+            opt = REVIEW_LONG_VALUES.get(name)
+        else:
+            opt, eq, value = None, "", ""
+            for j, letter in enumerate(w[1:], 1):
+                if letter in REVIEW_VALUES:
+                    opt, value = letter, w[j + 1:]
+                    eq = bool(value)
+                    value = value.removeprefix("=")
+                    break
+                if letter not in REVIEW_FLAGS:
+                    unreadable = True
+                if letter == "a":
+                    if w[j + 1:j + 2] == "=":
+                        value = w[j + 2:]
+                        unreadable |= value not in PFLAG_TRUE | PFLAG_FALSE
+                        approve = value not in PFLAG_FALSE
+                    else:
+                        approve = True
+                if w[j + 1:j + 2] == "=":
+                    break
+            if opt is None:
+                continue
+        if opt is None:
+            unreadable = True
+            continue
+        if not eq:
+            if i == len(args):
+                unreadable = True
+                value = ""
+            else:
+                value = args[i]
+                i += 1
+        if opt == "R":
+            repos.append(repo_of_flag(value))
+    return approve, unreadable, repos + selector_repos(pos)
+
+
+def check_review(words, cwd, gh_target_env):
+    approve, unreadable, repos = review_options(words)
+    if approve and (gh_target_env or not all_own(repos + list(default_repos(cwd)))):
+        return "never", APPROVE_NEVER
+    if unreadable:
+        return "ask-up", "gh pr review のオプションが表に無いか、値を確かめられない"
+    return "ok", ""
+
+
+def classify(words, cwd, gh_target_env=frozenset()):
     """区切り1つの判定。("ok"|"ask-up"|"never", 理由)。"""
     head = os.path.basename(words[0])
     if head == "__unreadable__":
         return "ask-up", "コマンドを読めなかった"
     if head == "__wrapped__":
         return "ask-up", "nix・npx などの包み越しの git・gh は、流すコマンドを確かめられない"
-    if head in SHELLS and re.search(r"\bgit\b[^\n]*\bpush\b|\bgh\b", " ".join(words[1:])):
-        return "ask-up", "シェルや xargs などに包まれた git push・gh は中身を確かめられない"
+    if head in SHELLS and GIT_GH_RE.search(" ".join(words[1:])):
+        return "ask-up", "シェルや xargs などに包まれた git・gh は中身を確かめられない"
     if head == "git":
-        wcwd, rest = git_args(words, cwd)
-        if "push" in words and (rest[:1] == ["__unknown_global__"] or any(
-                w.split("=", 1)[0] in ("--git-dir", "--work-tree") for w in words[:len(words) - len(rest)])):
-            return "ask-up", "git の前置きのオプション(--git-dir・--work-tree・表に無いもの)があり、push の先を確かめられない"
-        if rest[:1] == ["push"]:
-            ok, why = check_push(rest, wcwd)
-            if not ok:
-                return "ask-up", why
+        return git_verdict(words, cwd)
     elif head == "gh":
         sub = gh_sub(words)
         if sub == ("pr", "merge"):
@@ -1184,6 +1564,12 @@ def classify(words, cwd):
             return "ask-up", "gh のサブコマンドの前にオプションがあり、どのコマンドが流れるか確かめられない"
         if sub[:1] and sub[0] not in GH_COMMANDS:
             return "ask-up", f"gh {sub[0]} は gh の別名か拡張なので、流すコマンドを確かめられない"
+        if len(sub) == 2 and sub[1] not in GH_SUBCOMMANDS[sub[0]]:
+            return "ask-up", f"gh {' '.join(sub)} はサブコマンドの表にない"
+        if sub in REOPEN_SUBS and not check_reopen(words, cwd):
+            return "ask-up", REOPEN_WHY
+        if sub == ("pr", "review"):
+            return check_review(words, cwd, gh_target_env)
         if sub in GH_FENCED:
             return "ask-up", GH_FENCED[sub]
         if sub[:1] == ("copilot",):
@@ -1218,7 +1604,7 @@ def classify(words, cwd):
         if sub in GH_LABELS and adds_merge_label(words):
             return "ask-up", MERGE_LABEL_WHY
         if sub[:1] == ("api",):
-            return check_api(words, cwd)
+            return check_api(words, cwd, gh_target_env)
     return "ok", ""
 
 
@@ -1334,7 +1720,7 @@ def substitutions(command, quotes=True):
     return out
 
 
-def judged(command, cwd):
+def judged(command, cwd, gh_target_env=frozenset()):
     """区切りごとの (語の列, 判定, 理由) を返す。cd は追い、コマンド置換の中も見る。読めなければ None。"""
     command, bodies = strip_heredocs(command)
     segs = segments(command)
@@ -1343,12 +1729,12 @@ def judged(command, cwd):
         return None
     out = []
     for body in bodies:
-        inner = judged(body, cwd)
+        inner = judged(body, cwd, gh_target_env)
         if inner is None:
             return None
         out.extend(inner)
     for body in subs:
-        inner = judged(body, cwd)
+        inner = judged(body, cwd, gh_target_env)
         if inner is None:
             return None
         out.extend(inner)
@@ -1356,13 +1742,17 @@ def judged(command, cwd):
         head = os.path.basename(words[0])
         if head in ("cd", "pushd"):
             cwd = os.path.join(cwd, os.path.expanduser(words[1])) if len(words) > 1 else os.path.expanduser("~")
+            if any(map(metadata_path, words.redirects)):
+                out.append((words, "ok", ""))
             continue
-        verdict, why = classify(words, cwd)
+        verdict, why = classify(words, cwd, gh_target_env)
         via = ["__via__:" + v for v in getattr(words, "via", ())]  # 控えとの照合で、使うトークンの違いも比べる
-        out.append((via + [head] + words[1:], verdict, why))
+        part = Words(via + [head] + words[1:])
+        part.redirects = words.redirects
+        out.append((part, verdict, why))
         if head in RUNS_STRINGS:  # bash -c '…' の中の gh pr merge などを、そのまま断る
             for a in words[1:]:
-                inner = judged(a, cwd) if not a.startswith("-") else []
+                inner = judged(a, cwd, gh_target_env) if not a.startswith("-") else []
                 out.extend(inner or [])
     return out
 
@@ -1378,21 +1768,19 @@ def stdin_shell(command, cwd=None):
                for w in segments(strip_heredocs(command)[0]) or []) and bool(GIT_GH_RE.search(command))
 
 
-def env_words(command):
-    """コマンドの語から、(触る環境変数の名前の集合, git・gh を流すか, cd するか, gh を流すか) を返す。読めなければ None。
+def env_words(command, scoped=False):
+    """(触る環境変数の名前, git・gh を流すか, cd するか)。読めなければ None。
 
-    名前は、区切りの前置き(`VAR=`・env の引数)、for の変数、export などの組み込みの引数から取る。
-    包みの --env-file と source するファイルは、印(ENV_FILE・SOURCED)とパスで返す(開くのは risky_env)。
-    git・gh は、区切りの頭の語か、シェルや xargs などに渡した引数の中から探す。コマンド置換の中と、
-    シェルに読ませる heredoc の本文も同じように見る。ほかの heredoc の本文と、引用符の中の文字は見ない。
+    scoped ではシェルの前置き代入の効く区切りだけを見る。控えとの照合では全区切りの名前を見る。
+    ENV_FILE・SOURCED は印とパスを返す。コマンド置換やシェルが読む文字列も調べる。
     """
     command, bodies = strip_heredocs(command)
     names = set()
-    segs = segments(command, names)
+    segs = segments(command, names, scoped)
     subs = substitutions(command)
     if segs is None or subs is None:
         return None
-    runs = moved = runs_gh = False
+    runs = moved = False
     for words in segs:
         head = os.path.basename(words[0])
         if head == "printf":  # printf は -v の値だけが変数
@@ -1404,34 +1792,26 @@ def env_words(command):
             if any(re.match(r"[^=]*[$`{*?\[]", a) for a in words[1:] if not a.startswith("-")) \
                     or any(re.match(r"-\w*n", a) for a in words[1:]):
                 names.add(UNKNOWN_ENV)  # 名前が展開・ブレース・グロブ(`export $n=…`・`export GH_{REPO,X}=…`)、名前の参照(`declare -n`)
-        if head in ("git", "gh") or (head in SHELLS and (
-                any(os.path.basename(a) in {"git", "gh"} | GH_ALIASES for a in words[1:])
-                or GIT_GH_RE.search(" ".join(words[1:])))):
-            runs = True
-        if head in {"gh"} | GH_ALIASES or (head in SHELLS and (
-                any(os.path.basename(a) in {"gh"} | GH_ALIASES for a in words[1:]) or GH_RE.search(" ".join(words[1:])))):
-            runs = runs_gh = True
+        runs = runs or runs_git_gh(words)
         if head in ("source", ".") and len(words) > 1:
             names.add(SOURCED + words[1])
         if head in ("cd", "pushd"):
             moved = True
         if head in RUNS_STRINGS:  # bash -c '…'・eval などに渡した文字列も、コマンドとして見る
             for a in words[1:]:
-                inner = env_words(a) if not a.startswith("-") else None
+                inner = env_words(a, scoped) if not a.startswith("-") else None
                 if inner:
                     names |= inner[0]
                     runs = runs or inner[1]
                     moved = moved or inner[2]
-                    runs_gh = runs_gh or inner[3]
     for body in bodies + subs:
-        inner = env_words(body)
+        inner = env_words(body, scoped)
         if inner is None:
             return None
         names |= inner[0]
         runs = runs or inner[1]
         moved = moved or inner[2]
-        runs_gh = runs_gh or inner[3]
-    return names, runs, moved, runs_gh
+    return names, runs, moved
 
 
 def risky_env(command, cwd=None):
@@ -1440,13 +1820,13 @@ def risky_env(command, cwd=None):
     包みの --env-file と source するファイルは、作業場所から開いて名前を見る。読めないコマンドは judged が先に
     断るので、ここでは当てない。
     """
-    got = env_words(command)
+    got = env_words(command, scoped=True)
     if not got or not got[1]:
-        return False
+        return set()
     names = set()
     for n in got[0]:
         names |= file_names(n, cwd, got[2]) if n.startswith((ENV_FILE, SOURCED)) else {n}
-    return bool(names & (set(RISKY_ENV) | {UNKNOWN_ENV} | (set(GH_EDITOR_ENV) if got[3] else set())))
+    return {n for n in names if not safe_env_name(n)}
 
 
 def shell_expands(command):
@@ -1818,6 +2198,10 @@ def splits_words(text):
     return bool(re.search(r"\$\{?[@*=~^]|\[[@*]\]|\$\{[!(]|\$\w+\[", "".join(out)))
 
 
+FENCED_GIT_ARGS = set(GIT_EXEC_OPTIONS) | {"config", "bisect", "submodule", "branch", "remote",
+                                         "symbolic-ref", "update-ref", "worktree"}
+
+
 def expands_risky(command, cwd=None):
     """gh・git push の区切りで、シェルの展開がサブコマンドやオプションを変えうるか。
 
@@ -1870,6 +2254,12 @@ def expands_risky(command, cwd=None):
             # サブコマンドの位置とその前(前置きのオプションの値も。`git -c "$@"`)の展開
             if any(w[1] or w[2] for w in rest[:k2 + 1]):
                 return True  # `P=push; git "$P" --force origin main`
+            if k2 < len(rest) and rest[k2][0] in FENCED_GIT_ARGS:
+                for w, unquoted, quoted, starts in rest[k2 + 1:]:
+                    if w == "--":
+                        break
+                    if unquoted or (quoted and (starts or w.startswith("-") or splits_words(w))):
+                        return True
             continue
         pos, j = [], 0
         while j < len(rest) and len(pos) < 2:
@@ -1879,12 +2269,12 @@ def expands_risky(command, cwd=None):
             if rest[j][1] or rest[j][2] or (rest[j][0] and not rest[j][0].startswith("-")):
                 pos.append(j)  # 空の語は cobra と同じく飛ばす
             j += 1
-        if pos and rest[pos[0]][0] in ("api", "help", "version", "status", "browse"):
-            pos = pos[:1]  # 1語のコマンド。2語目は引数(api の叩く先の変数は check_api が見る)
+        if pos and canonical_gh((rest[pos[0]][0],))[0] not in GH_SUBCOMMANDS:
+            pos = pos[:1]  # 1語のコマンド。2語目は引数
         last = pos[-1] if pos else len(rest) - 1
         if any(w[1] or w[2] for w in rest[:last + 1]):
             return True  # サブコマンドの2語とその前(`gh -R "$@"` の値も)の展開
-        sub = tuple(rest[p][0] for p in pos)
+        sub = canonical_gh(tuple(rest[p][0] for p in pos))
         if sub in GH_READ_SUBS:
             continue  # 読むだけのサブコマンドは、あとの語が分かれたりグロブになったりしても読むだけのまま
         if any(w[1] for w in rest[last + 1:]):
@@ -1923,62 +2313,104 @@ def expands_risky(command, cwd=None):
     return False
 
 
-# コマンド全体を見る判定。区切りごとの判定では見えないもの。(控えで比べるときの印, 当たるか, 理由)
-# push の先(追跡ブランチ・remote・置き場所のリポジトリ)を変える gh のサブコマンド。check_push は流す前の状態で
-# push の先を読む。set-default は位置引数があるときだけ(`--view`・`--unset` は変えない)
-GH_RETARGETS = {("pr", "checkout"), ("pr", "co"), ("repo", "fork"), ("repo", "set-default"), ("repo", "clone")}
+GH_RETARGETS = {("pr", "checkout"), ("repo", "fork"), ("repo", "set-default"), ("repo", "clone"), ("repo", "create")}
+STATE_CHANGERS = {"switch", "checkout", "clone", "init"}
+BRANCH_CHANGERS = ("set-upstream-to", "unset-upstream", "move", "copy", "track")
+SUBMODULE_CHANGERS = {"add", "update", "init", "set-url", "set-branch", "sync"}
+
+
+def changes_git_state(sub, args):
+    options = args[:args.index("--")] if "--" in args else args
+    pos = [w for w in args if not w.startswith("-")]
+    if sub in STATE_CHANGERS:
+        return True
+    if sub == "branch":
+        return any(git_option_matches(w, "umMcCt", BRANCH_CHANGERS) for w in options)
+    if sub == "remote":
+        rest = [w for w in args if w != "-v"]
+        return bool(rest) and rest[0] not in {"show", "get-url", "list"}
+    if sub == "config":
+        return git_config_action(args)[0] == "write"
+    if sub == "symbolic-ref":
+        i, count = 0, 0
+        while i < len(args):
+            if args[i] == "--":
+                count += len(args) - i - 1
+                break
+            if not args[i].startswith("-"):
+                count += 1
+            i += 2 if args[i] == "-m" else 1
+        return count >= 2
+    if sub == "worktree":
+        return pos[:1] == ["add"]
+    if sub == "submodule":
+        return bool(pos) and pos[0] in SUBMODULE_CHANGERS
+    return sub == "update-ref" and "HEAD" in args
+
+
+def metadata_path(word):
+    return word.startswith(".git/") or "/.git/" in word or word.endswith((".git/config", ".gitmodules"))
 
 
 def retargets_push(command, cwd=None):
-    """同じコマンドの中に、push・PR の先を変えるもの(`gh pr checkout`・`gh repo fork`・`gh repo create`・
-    `git clone`・`git submodule add`・`git worktree add` など)と、流す前の状態で出し先を読む書き込み(`git push`・
-    `gh pr create`・`{owner}/{repo}` を使う `gh api`)の両方があるか。ループ・関数・コマンド置換で流す順が
-    変わるので、字面の順は見ない。"""
+    """出し先を読む書き込みと、そこから読む状態を変える区切りの両方があるか。字面の順は見ない。"""
     moved = writes = False
     for words, _, _ in judged(command, cwd) or []:
-        inner = strip_wrappers([w for w in words if not w.startswith("__via__:")]) or words
-        head = os.path.basename(inner[0]) if inner else ""
-        if head in {"gh"} | GH_ALIASES:
+        inner = [w for w in words if not w.startswith("__via__:")]
+        head = inner[0]
+        if head != "git":
+            moved |= any(metadata_path(w) for w in inner + list(words.redirects))
+        if head == "gh":
             sub = gh_sub(inner)
-            at = gh_sub_at(inner)
-            rest = inner[at[-1] + 1:] if at else []
-            if (sub in GH_RETARGETS and (sub != ("repo", "set-default") or any(not w.startswith("-") for w in rest))) \
-                    or sub == ("repo", "create"):  # --clone・--source・--remote で remote を足しうる(オプションの形は見分けない)
+            rest = inner[gh_sub_at(inner)[-1] + 1:] if sub else []
+            if sub in GH_RETARGETS and (sub != ("repo", "set-default") or "--unset" in rest
+                                        or any(not w.startswith("-") for w in rest)):
                 moved = True
-            elif sub == ("pr", "create") or (sub[:1] == ("api",) and any("{owner}" in w or "{repo}" in w for w in rest)):
+            if sub in REOPEN_SUBS | {("pr", "create"), ("pr", "review")} or (
+                    sub == ("api",) and api_method(inner) != "GET"
+                    and any("{owner}" in w or "{repo}" in w for w in rest)):
                 writes = True
         elif head == "git":
-            rest = git_args(inner, cwd)[1]  # サブコマンドの位置で見る(`git commit -m clone` は数えない)
-            if rest[:1] == ["clone"] or rest[:2] in (["submodule", "add"], ["submodule", "update"], ["submodule", "init"],
-                                                     ["worktree", "add"]):
-                moved = True
-            elif rest[:1] == ["push"]:
-                writes = True
+            _, rest = git_args(inner, cwd)
+            if rest:
+                sub, *args = rest
+                moved |= changes_git_state(sub, args)
+                writes |= sub == "push"
     return moved and writes
 
 
 WHOLE_CHECKS = (
     ("__stdin_shell__", stdin_shell, "パイプなどでシェルの標準入力に流した git・gh は中身を確かめられない"),
-    ("__risky_env__", risky_env, f"{'・'.join(RISKY_ENV)} を触るコマンドの git・gh と、{'・'.join(GH_EDITOR_ENV)} を触るコマンドの gh は、出し先や gh が流すコマンドを確かめられない"),
+    ("__risky_env__", risky_env, "許可表に無い環境変数を触るため、git・gh の出し先や流すコマンドを確かめられない"),
     ("__expands__", expands_risky, "gh・git push のサブコマンドやオプションが、シェルの展開(変数・コマンド置換・グロブ)で変わりうるので確かめられない"),
     ("__graphql_expands__", graphql_expands, "gh api graphql の本文に、シェルが展開する変数・コマンド置換が入りうるので中身を確かめられない"),
-    ("__retargets_push__", retargets_push, "gh pr checkout・gh repo fork・gh repo set-default・gh repo clone・gh repo create・git clone などと同じコマンドの git push・gh pr create・{owner}/{repo} の gh api は、流す前の状態で出し先を確かめられない"),
+    ("__retargets_push__", retargets_push, "同じコマンドにブランチや設定の変更(gh repo create など)があるため、git push・gh pr create・PR の再開や承認などの出し先を流す前に確かめられない"),
 )
 
 
 def task_bash(command, cwd):
-    parts = judged(command, cwd)
+    env_names = risky_env(command, cwd)
+    # このコマンド内で gh の環境から出し先を変えられるなら、承認に事前のリポジトリを使わない。
+    parts = judged(command, cwd, env_names & {"GH_HOST", "GH_REPO"})
     if parts is None:
         return "ask-up", "コマンドを読めなかった"
     for _, verdict, why in parts:
         if verdict == "never":
             return verdict, why
-    for _, hit, why in WHOLE_CHECKS:
-        if hit(command, cwd):
-            return "ask-up", why
-    for _, verdict, why in parts:
-        if verdict != "ok":
-            return verdict, why
+    reasons = []
+    for tag, hit, why in WHOLE_CHECKS:
+        result = env_names if tag == "__risky_env__" else hit(command, cwd)
+        if not result:
+            continue
+        if tag == "__risky_env__":
+            names = set(result) - {UNKNOWN_ENV}
+            if UNKNOWN_ENV in result:
+                names.add("名前や設定ファイルを読めないもの")
+            why += f"({'・'.join(sorted(names))})"
+        reasons.append(why)
+    reasons += [why for _, verdict, why in parts if verdict == "ask-up"]
+    if reasons:
+        return "ask-up", "。".join(dict.fromkeys(reasons))
     return "ok", ""
 
 

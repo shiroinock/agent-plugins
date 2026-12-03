@@ -16,7 +16,6 @@ PASS = [
     "ghtkn exec -e GH_TOKEN:shiroinock/write -- gh pr create --title x --body y",
     "ghtkn exec --env=GITHUB_TOKEN -- git push origin feature",
     "ghtkn exec -eGH_TOKEN -m 1h -- gh pr edit 3 --title x",
-    "ghtkn exec -e PINACT_GITHUB_TOKEN:a/read -e GH_TOKEN:a/write --continue-on-error -- gh pr checks 3",
     "ghtkn -c ghtkn.yaml exec -e GH_TOKEN -- gh pr view 3",
     "ghtkn --log-level debug exec --min-expiration=30m -- gh issue list",
     "nix run nixpkgs#ghtkn -- exec -e GH_TOKEN -- gh pr view 3",
@@ -32,13 +31,15 @@ PASS = [
     "ghtkn agent start",
     "ghtkn agent stop",
     "ghtkn git-credential get",
-    "git -c credential.helper='!ghtkn git-credential' push origin feature",
     "ghtkn info",
     "ghtkn docs list",
     "ghtkn version",
 ]
 
 REFUSE = [
+    # #40 では表に無い変数と、コマンドを流せる設定キーは上げる。
+    ("ghtkn exec -e PINACT_GITHUB_TOKEN:a/read -e GH_TOKEN:a/write --continue-on-error -- gh pr checks 3", "PINACT_GITHUB_TOKEN"),
+    ("git -c credential.helper='!ghtkn git-credential' push origin feature", "大域オプション"),
     # 素通りしていた形の回帰
     ("ghtkn exec -e GH_TOKEN:write -- gh pr merge 1", "マージしない"),
     ("ghtkn exec -- gh pr merge 1", "マージしない"),
@@ -56,9 +57,9 @@ REFUSE = [
     ("ghtkn exec -- npx gh repo sync me/mine", "gh repo sync"),
     # 出し先を変える環境変数を -e で入れる
     ("ghtkn exec -e GH_REPO -- gh pr view 3", "GH_REPO"),
-    ("ghtkn exec -e GH_HOST:app -- gh pr view 3", "GH_REPO"),
-    ("ghtkn exec --env=GH_ENTERPRISE_TOKEN -- gh pr view 3", "GH_REPO"),
-    ("ghtkn exec -eGIT_DIR -- git push origin feature", "GH_REPO"),
+    ("ghtkn exec -e GH_HOST:app -- gh pr view 3", "GH_HOST"),
+    ("ghtkn exec --env=GH_ENTERPRISE_TOKEN -- gh pr view 3", "GH_ENTERPRISE_TOKEN"),
+    ("ghtkn exec -eGIT_DIR -- git push origin feature", "GIT_DIR"),
     ("GH_REPO=other/theirs ghtkn exec -- gh pr view 3", "GH_REPO"),
     # 中身を確かめられない形
     ("ghtkn exec gh pr merge 1", "包み"),

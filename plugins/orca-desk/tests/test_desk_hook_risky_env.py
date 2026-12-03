@@ -11,6 +11,13 @@ from test_desk_hook_pr_edit import HookCase
 
 # 止まり続けるもの(0.3.8 の判定が拾っていた形)。どれも理由の文に環境変数の名前が入る。
 REFUSE = [
+    # #40 では git と gh で同じ許可表を使う。表に無い名前や editor の値は上げる。
+    "MY_GH_REPO=x gh pr view 3",
+    "GH_REPOSITORY=x gh pr view 3",
+    "source plain.sh && gh pr view 3",  # PATH を書き換える
+    "source browser.env && git push origin feature",
+    "BROWSER=none git push origin feature",
+    "GH_EDITOR=vim git commit",
     # 前置き
     "GH_REPO=other/theirs gh pr edit 3 -t x",
     "GH_HOST=ghe.example.com gh pr view 3",
@@ -105,7 +112,6 @@ PASS = [
     'gh pr view 3 -R "$GH_REPO_NAME"',
     "export GIT_DIR=/tmp/x.git; make test",
     "GH_REPO=x orca orchestration send --body 'gh pr view'",
-    "MY_GH_REPO=x gh pr view 3",
     # シングルクォートの中のコマンド置換は展開されない
     "orca orchestration send --body '例: $(GH_REPO=other/theirs gh pr view 3) は止まる'",
     "printf '%s\\n' GH_REPO; git status",
@@ -113,12 +119,6 @@ PASS = [
     # 引用符の無い heredoc の本文で、エスケープした $( と ` は展開されない
     "gh pr edit 3 --body-file - <<EOF\n\\`code\nEOF",
     "gh pr edit 3 --body-file - <<EOF\n\\$(GH_REPO=other/theirs gh pr view 3)\nEOF",
-    "GH_REPOSITORY=x gh pr view 3",
-    "source plain.sh && gh pr view 3",  # 出し先を変える環境変数を触らないファイル
-    # gh だけが見る変数(BROWSER・GH_EDITOR など)は、git だけを流すなら通す(#45 のレビュー(bf7ab12))
-    "source browser.env && git push origin feature",
-    "BROWSER=none git push origin feature",
-    "GH_EDITOR=vim git commit",
 ]
 
 
@@ -139,7 +139,7 @@ class RiskyEnvTest(HookCase):
             with self.subTest(command=command):
                 why = self.hook(command, "mine")
                 self.assertIsNotNone(why)
-                self.assertIn("GH_REPO", why)
+                self.assertIn("環境変数", why)
 
     def test_refuse_other(self):
         for command in REFUSE_OTHER:
