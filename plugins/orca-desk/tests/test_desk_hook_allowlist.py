@@ -690,12 +690,23 @@ class AllowlistTest(HookCase):
                 why = self.hook(command + " && git push origin feature", "mine") or ""
                 self.assertIn("ブランチや設定の変更", why)
 
-    def test_git_expands_only_command_and_push(self):
+    def test_git_expands_in_command_and_risky_options(self):
         for command in ('git branch -D "$B"', 'git worktree remove "$WT"',
-                        'git fetch origin "$BR"', 'git fetch origin "$BR" push'):
+                        'git commit -m "$(cat message.txt)"', 'git grep needle -- "$FILE"'):
             with self.subTest(command=command):
                 self.assertIsNone(self.hook(command, "mine"))
-        for command in ('git "$CMD" origin feature', 'git -C "$DIR" status', 'git push origin "$BR"'):
+        for command in (
+            'git "$CMD" origin feature', 'git -C "$DIR" status', 'git push origin "$BR"',
+            # 引用しても、展開結果が --upload-pack=… なら Git がオプションとして読む。
+            'git fetch origin "$BR"', 'git fetch origin "$BR" push',
+            """o=--exec; git rebase "$o" 'gh pr merge 1' HEAD~1""",
+            """o=--upload-pack='gh pr merge 1'; git fetch "$o" origin""",
+            """git rebase "$(printf -- --exec)" 'gh pr merge 1' HEAD~1""",
+            """git bisect "$(echo run)" gh pr merge 1""",
+            'git grep "`printf %s -O`" needle', 'git pull "$OPT"', 'git ls-remote "$OPT"',
+            'git clone "$OPT"', 'git init "$OPT"', 'git archive "$OPT"',
+            'git submodule "$ACTION"', 'git config "$OPT"',
+        ):
             with self.subTest(command=command):
                 self.assertIn("シェルの展開", self.hook(command, "mine") or "")
 
@@ -710,6 +721,34 @@ class AllowlistTest(HookCase):
                 self.assertIn("ブランチや設定の変更", self.hook(command, "forked") or "")
         self.assertIsNone(self.hook("cd ../mine && gh pr create -t x -b y", "forked"))
         self.assertIsNone(self.hook("(cd ../mine); git status", "forked"))
+
+    def test_shell_jobs_and_directory_stack(self):
+        for command in (
+            "cd ../mine | git push origin feature",
+            "cd ../mine |& git push origin feature",
+            "cd ../mine & git push origin feature",
+            "cd ../mine && true & git push origin feature",
+            "printf x |\n pushd ../mine; git push origin feature",
+        ):
+            with self.subTest(command=command):
+                why = self.hook(command, "forked") or ""
+                self.assertIn("ブランチや設定の変更", why)
+                self.assertIn("push 先 origin", why)
+        for command in ("popd; git push origin feature", "popd; gh pr create --title t --body b"):
+            with self.subTest(command=command):
+                self.assertIn("ブランチや設定の変更", self.hook(command, "mine") or "")
+        self.assertIsNone(self.hook("cd ../mine && git push origin feature", "forked"))
+        self.assertIsNone(self.hook("printf x & cd ../mine && git push origin feature", "forked"))
+        self.assertIsNone(self.hook("popd; git status", "mine"))
+
+    def test_git_internal_executable(self):
+        for command in ("git-push origin HEAD:main", "git-core/git-push origin HEAD:main",
+                        "/usr/libexec/git-core/git-push origin HEAD:main",
+                        "command /usr/libexec/git-core/git-push origin HEAD:main"):
+            with self.subTest(command=command):
+                self.assertIn("直接実行は git コマンドの表にない", self.hook(command, "mine") or "")
+        self.assertIsNone(self.hook("/usr/bin/git status", "mine"))
+        self.assertIsNone(self.hook("gh-upstream pr view 3", "mine"))
 
     def test_zsh_equals_and_opaque_merge(self):
         for command in (

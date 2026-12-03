@@ -130,6 +130,9 @@ def segments(command, names=None, scoped=False):
     out, seg, redirects = [], [], []
     redirect = None
     depth = 0
+    from_pipe = False
+    job_start = 0
+    continued = False
     functions = {left or right for left, right in SHELL_FUNCTION.findall(command)} if scoped else set()
     for tok in tokens + [";"]:
         if redirect is not None:  # リダイレクトの行き先
@@ -143,6 +146,8 @@ def segments(command, names=None, scoped=False):
             redirect = tok
             continue
         if tok and set(tok) <= set(";&|()\n"):
+            separators = re.findall(r"\|\||&&|\|&|[;&|()\n]", tok)
+            ends_job = separators[0] in {"|", "|&", "&"}
             prefixes = {}
             words = strip_wrappers(seg, names, prefixes, scoped=scoped)
             if names is not None and prefixes:
@@ -154,10 +159,24 @@ def segments(command, names=None, scoped=False):
                 words = Words(["__redirect__"])
             if words:
                 words.redirects = redirects
-                words.in_subshell = depth > 0
+                words.in_subshell = depth > 0 or from_pipe or ends_job
                 out.append(words)
-            for char in tok:
-                depth = max(0, depth + {"(": 1, ")": -1}.get(char, 0))
+            if seg or tok.strip():
+                from_pipe = tok.rstrip().endswith(("|", "|&")) and not tok.rstrip().endswith("||")
+            if seg:
+                continued = False
+            for sep in separators:
+                depth = max(0, depth + {"(": 1, ")": -1}.get(sep, 0))
+                if depth:
+                    continue
+                if sep == "&":
+                    # & は直前のコマンドだけでなく、&& や || でつながったジョブ全体にかかる。
+                    for part in out[job_start:]:
+                        part.in_subshell = True
+                if sep in {";", "&"} or (sep == "\n" and not continued):
+                    job_start = len(out)
+                if sep != "\n":
+                    continued = sep in {"&&", "||", "|", "|&"}
             seg, redirects = [], []
         else:
             seg.append(tok)
@@ -870,11 +889,13 @@ def git_verdict(words, cwd):
     if sub == "push":
         ok, why = check_push(rest, cwd)
         return ("ok" if ok else "ask-up"), why
+    options = args[:args.index("--")] if "--" in args else args
+    if (sub in GIT_EXEC_OPTIONS or sub in {"bisect", "submodule", "config"}) and any(map(has_expansion, options)):
+        return "ask-up", f"git {sub} のシェルの展開で流すコマンドや設定が変わりうる"
     if sub == "config":
         action, keys = git_config_action(args)
         if action != "read" and not (action == "write" and keys and all(map(safe_config_key, keys))):
             return "ask-up", "git config の操作・書き込む設定キーを安全と確かめられない"
-    options = args[:args.index("--")] if "--" in args else args
     runs = (
         sub == "clone" and not clone_options_safe(args)
         or sub in GIT_EXEC_OPTIONS and sub != "clone"
@@ -1866,6 +1887,8 @@ def classify(words, cwd, unsafe_env=False):
         return "ask-up", "シェルや xargs などに包まれた git・gh は中身を確かめられない"
     if head == "git":
         return git_verdict(words, cwd)
+    elif head.startswith("git-"):
+        return "ask-up", f"{head} の直接実行は git コマンドの表にない"
     elif head == "gh":
         sub = gh_sub(words)
         if sub == ("pr", "merge"):
@@ -2050,9 +2073,14 @@ def judged(command, cwd, unsafe_env=False):
         out.extend(inner)
     for words in segs:
         head = os.path.basename(words[0])
-        if head in ("cd", "pushd"):
+        if head in ("cd", "pushd", "popd"):
             if not words.in_subshell:
-                cwd = os.path.join(cwd, os.path.expanduser(words[1])) if len(words) > 1 else os.path.expanduser("~")
+                if head == "popd":
+                    cwd = None  # ディレクトリスタックに積まれた場所は確かめられない。
+                else:
+                    path = os.path.expanduser(words[1] if len(words) > 1 else "~")
+                    if cwd is not None or os.path.isabs(path):
+                        cwd = os.path.join(cwd or "", path)
             verdict, why = "ok", ""
         else:
             verdict, why = classify(words, cwd, unsafe_env)
@@ -2130,7 +2158,7 @@ def env_words(command, scoped=False):
         runs = runs or runs_git_gh(words)
         if head in ("source", ".") and len(words) > 1:
             names.add(SOURCED + words[1])
-        if head in ("cd", "pushd"):
+        if head in ("cd", "pushd", "popd"):
             moved = True
         for payload in shell_payloads(words):
             inner = env_words(payload, scoped)
@@ -2990,6 +3018,8 @@ def retargets_push(command, cwd=None):
                     explicit_upstream_push |= sets_upstream and not implicit
                 else:
                     implicit_state_change |= changes_implicit_push_state(sub, args)
+        elif head == "popd":
+            moved = True
         elif head in ("cd", "pushd"):
             moved |= words.in_subshell or any(has_expansion(word) or metadata_path(word) for word in inner[1:])
         elif not shell_has_command(inner) and not reads_or_reports(head, inner[1:]):
