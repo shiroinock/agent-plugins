@@ -677,10 +677,11 @@ class ApprovalTest(HookCase):
         self.assertIsNotNone(self.hook(command, "mine"))  # 控えは1回で消える
 
     def test_merge_never(self):
-        for command in ("gh pr merge 3", "gh api -X PUT repos/me/mine/pulls/3/merge"):
+        for command in ("gh pr merge 3", "gh api -X PUT repos/me/mine/pulls/3/merge",
+                        "sudo gh pr merge 3", "echo 'gh pr merge 3' | bash -"):
             with self.subTest(command=command):
                 self.approve(command)
-                self.assertIsNotNone(self.hook(command, "mine"))
+                self.assertIn("マージしない", self.hook(command, "mine") or "")
                 os.remove(os.path.join(self.state, "approvals", "a.json"))
 
 

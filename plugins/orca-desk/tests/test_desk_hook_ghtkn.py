@@ -62,20 +62,20 @@ REFUSE = [
     ("ghtkn exec -eGIT_DIR -- git push origin feature", "GIT_DIR"),
     ("GH_REPO=other/theirs ghtkn exec -- gh pr view 3", "GH_REPO"),
     # 中身を確かめられない形
-    ("ghtkn exec gh pr merge 1", "包み"),
+    ("ghtkn exec gh pr merge 1", "マージしない"),
     ("ghtkn exec -e GH_TOKEN gh pr view 3", "包み"),
     ("ghtkn exec --some-new-option x -- gh pr view 3", "包み"),
     ("ghtkn --some-new-option x exec -- gh pr view 3", "包み"),
     ("ghtkn exec -hv -- gh pr view 3", "包み"),
     # code-review:1つのダッシュの長い名前・名前として読めない -e・表に無いサブコマンド
-    ("ghtkn -config x exec -- gh pr merge 1", "包み"),
+    ("ghtkn -config x exec -- gh pr merge 1", "マージしない"),
     ("ghtkn exec -env=GH_REPO -- gh pr view 3", "包み"),
     ("ghtkn exec -e -- gh pr view 3", "包み"),
-    ("ghtkn future-run -- gh pr merge 1", "包み"),
+    ("ghtkn future-run -- gh pr merge 1", "マージしない"),
     # #39 のレビュー:表にあるサブコマンドの名前が -config の値かもしれない形、- で始まるコマンド
-    ("ghtkn -config get exec -- gh pr merge 1", "包み"),
-    ("ghtkn -cx.yaml exec -- gh pr merge 1", "包み"),
-    ("ghtkn exec -env -- -- gh pr merge 1", "包み"),
+    ("ghtkn -config get exec -- gh pr merge 1", "マージしない"),
+    ("ghtkn -cx.yaml exec -- gh pr merge 1", "マージしない"),
+    ("ghtkn exec -env -- -- gh pr merge 1", "マージしない"),
     # ghtkn get の値を流す形でも、外の gh はふだんどおり
     ("GH_TOKEN=$(ghtkn get) gh pr merge 3", "マージしない"),
     ("GH_TOKEN=$(ghtkn get) gh repo sync me/mine", "gh repo sync"),

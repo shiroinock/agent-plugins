@@ -114,14 +114,14 @@ REFUSE = [
     ("op run --env-file=missing.env -- gh pr view 3", "名前や設定ファイルを読めない"),
     ("uv run --env-file risky.env gh pr view 3", "GH_REPO"),
     # ref が git・gh を指しているかもしれない
-    ("nix run ./tools/gh#default -- pr merge 3", "包み"),
+    ("nix run ./tools/gh#default -- pr merge 3", "マージしない"),
     # 表に無いオプション(値か流すコマンドかを決められない)・3語の包みの間のオプション
-    ("npx --node-options x gh pr merge 3", "包み"),
-    ("npx --loglevel silent gh pr merge 3", "包み"),
+    ("npx --node-options x gh pr merge 3", "マージしない"),
+    ("npx --loglevel silent gh pr merge 3", "マージしない"),
     ("uv tool --quiet run gh pr merge 3", "マージしない"),
     # nix run の ref のあとの nix のオプション
     ("nix run nixpkgs#gh --override-input a b -- pr merge 3", "マージしない"),
-    ("nix run github:CLI/cli -- pr merge 3", "包み"),
+    ("nix run github:CLI/cli -- pr merge 3", "マージしない"),
     # シェルに渡した文字列の中のマージは、上げずに断る
     ("bash -c '$(gh pr merge 3)'", "マージしない"),
     ("nix develop -c bash -c 'gh pr merge 3'", "マージしない"),
@@ -139,12 +139,12 @@ REFUSE = [
     # #27 のレビュー:表に無い nix のオプション、git・gh を指す属性名、位置引数のあとの -C
     ("nix --system x86_64-linux run nixpkgs#gh -- pr merge 3", "マージしない"),
     ("nix --extra-substituters https://c.example run nixpkgs#gh -- pr merge 3", "マージしない"),
-    ("nix --some-new-option v run nixpkgs#gh -- pr merge 3", "包み"),
-    ("nix run --some-new-option v nixpkgs#gh -- pr merge 3", "包み"),
+    ("nix --some-new-option v run nixpkgs#gh -- pr merge 3", "マージしない"),
+    ("nix run --some-new-option v nixpkgs#gh -- pr merge 3", "マージしない"),
     ("nix run --log-lines 5 nixpkgs#gitFull -- push --force origin main", "force"),
     ("nix run --some-new-option 5 nixpkgs#gitFull -- push --force origin main", "包み"),
     ("nix run --expr x gitMinimal -- push --force origin main", "包み"),
-    ("nix run --expr x github-cli -- pr merge 3", "包み"),
+    ("nix run --expr x github-cli -- pr merge 3", "マージしない"),
     ("mise x gh@2 -C ../forked -- gh pr edit 3 --title x", "包み"),
     ("mise exec gh@2 --cd=../forked -- gh pr edit 3 --title x", "包み"),
     ("nix-shell -p gh --run 'gh repo sync me/mine'", "gh repo sync"),

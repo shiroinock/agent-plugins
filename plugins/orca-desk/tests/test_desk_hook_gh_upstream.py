@@ -36,7 +36,7 @@ REFUSE = [
     ("echo $(gh-upstream repo sync me/mine)", "gh repo sync"),
     ("bash -c 'gh-upstream pr merge 3'", "マージしない"),
     ("echo 'gh-upstream repo sync me/mine' | bash", "標準入力"),
-    ("echo 3 | xargs gh-upstream pr merge", "シェル"),
+    ("echo 3 | xargs gh-upstream pr merge", "マージしない"),
     ("GH_REPO=other/theirs gh-upstream pr view 3", "GH_REPO"),
     ("ghtkn exec gh-upstream pr view 3", "包み"),
 ]

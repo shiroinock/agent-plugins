@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from test_desk_hook_pr_edit import HookCase
 
-APPROVAL = "他人のリポジトリの PR への承認は、マージと同じくエージェントはしない(控えがあっても通さない)"
+APPROVAL = "PR への承認の出し先を確かめられないか、他人のリポジトリなので、マージと同じく通さない(控えがあっても通さない)"
 GRAPHQL_UNKNOWN = "gh api graphql の本文を確かめられないので、マージ・承認でないと言い切れない"
 
 REFUSE = [
@@ -649,6 +649,72 @@ class AllowlistTest(HookCase):
                 self.assertIn(GRAPHQL_UNKNOWN, why)
                 self.assertNotIn(APPROVAL, why)
 
+    def test_persistent_prefixes(self):
+        for builtin in (":", "exec", "set", "trap", "unset", "times", "f"):
+            definition = "f() { :; }; " if builtin == "f" else ""
+            with self.subTest(builtin=builtin):
+                command = f"sh -c '{definition}GIT_DIR=/tmp/x {builtin}; git push origin feature'"
+                self.assertIn("GIT_DIR", self.hook(command, "mine") or "")
+        why = self.hook("sh -c 'GH_REPO=other/theirs :; gh pr review 3 --approve'", "mine")
+        self.assertIn(APPROVAL, why or "")
+        self.assertIsNone(self.hook("sh -c 'GIT_DIR=/tmp/x npm test; git push origin feature'", "mine"))
+
+    def test_git_message_options_and_path_arguments(self):
+        for command in (
+            'git commit -am "why?"', 'git commit -qm .git/config', 'git commit -sm .git/config',
+            'git commit -m.git/config', 'git commit -aF .git/message', 'git commit -F.git/message',
+            'git commit --message .git/config', 'git commit --file=.git/message',
+            'git commit -C ".git/config"', 'git commit -ac ".git/config"',
+            'git commit -am "--output=.git/config"', 'git tag -am .git/config v1',
+            'git notes add -m .git/config', 'git merge -m .git/config origin/main',
+            'git revert -m 1 HEAD', 'git cherry-pick HEAD', 'git stash push -m .git/config',
+            'git add docs/*.md && git commit -m x', 'git add ./docs/*.md',
+            'rm -rf "$BUILD"', 'builder "$OUT"',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(command + " && git push origin feature", "mine"))
+        for command in ('git commit -am "why?" -- .git/config', 'cp e .git*/config', 'cp e "$CFG"'):
+            with self.subTest(command=command):
+                why = self.hook(command + " && git push origin feature", "mine") or ""
+                self.assertIn("ブランチや設定の変更", why)
+
+    def test_git_expands_only_command_and_push(self):
+        for command in ('git branch -D "$B"', 'git worktree remove "$WT"',
+                        'git fetch origin "$BR"', 'git fetch origin "$BR" push'):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(command, "mine"))
+        for command in ('git "$CMD" origin feature', 'git -C "$DIR" status', 'git push origin "$BR"'):
+            with self.subTest(command=command):
+                self.assertIn("シェルの展開", self.hook(command, "mine") or "")
+
+    def test_subshell_cd(self):
+        for command in (
+            "(cd ../mine); gh pr create -t x -b y",
+            "(cd ../mine && git push origin feature)",
+            "((cd ../mine)); gh pr create -t x -b y",
+            "(pushd ../mine); gh pr create -t x -b y",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("ブランチや設定の変更", self.hook(command, "forked") or "")
+        self.assertIsNone(self.hook("cd ../mine && gh pr create -t x -b y", "forked"))
+        self.assertIsNone(self.hook("(cd ../mine); git status", "forked"))
+
+    def test_zsh_equals_and_opaque_merge(self):
+        for command in (
+            "=gh pr merge 3", "sudo =gh pr merge 3", "sudo gh -R other/theirs pr merge 3",
+            "xargs gh api -X PUT repos/me/mine/pulls/3/merge",
+            "sudo gh api repos/me/mine/merges -f base=main",
+            "echo 'gh pr merge 3' | bash -",
+            "echo 'gh api graphql -f query=mergeBranch' | sh",
+            """bash -c 'echo "gh pr merge 3" | sh -'""",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("マージしない", self.hook(command, "mine") or "")
+        self.assertIn("既定ブランチ", self.hook("=git push origin main", "mine") or "")
+        self.assertIsNone(self.hook("=git push origin feature && =gh pr view 3", "mine"))
+        self.assertIsNone(self.hook("echo 'gh pr merge 3'", "mine"))
+        self.assertNotIn("マージしない", self.hook("sudo gh pr view 3", "mine") or "")
+
     def test_shell_command_options(self):
         for prefix in ("bash -c --", "bash +x -c", "bash -ce -o errexit --", "bash -co errexit --",
                        "bash -O extglob -c", "bash -cO extglob --", "bash +O extglob -c",
@@ -660,8 +726,7 @@ class AllowlistTest(HookCase):
         for prefix in ("bash --unknown -c", "bash -o -c", "bash -O -c"):
             with self.subTest(prefix=prefix):
                 why = self.hook(f"{prefix} 'gh pr merge 1'", "mine") or ""
-                self.assertIn("包まれた git・gh", why)
-                self.assertNotIn("マージしない", why)
+                self.assertIn("マージしない", why)
 
     def test_git_chdir_expands_home(self):
         with patch.dict(os.environ, HOME=self.ws):
