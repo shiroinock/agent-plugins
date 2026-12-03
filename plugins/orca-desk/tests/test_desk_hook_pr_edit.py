@@ -79,7 +79,7 @@ REFUSE = [
     ("set -a; GH_REPO=other/theirs; gh pr edit 3 -t x", "mine", "GH_REPO"),
     ("GIT_DIR=/tmp/x.git git push origin feature", "mine", "GIT_DIR"),
     # これまでどおりのもの
-    ("echo 'gh pr edit 3 --add-label x' | bash", "mine", "標準入力"),
+    ("echo 'gh pr edit 3 --add-label マージ予約' | bash", "mine", "マージ予約"),
     ("gh pr merge 3", "mine", "マージしない"),
 ]
 

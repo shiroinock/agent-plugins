@@ -51,7 +51,6 @@ REFUSE = [
     "git submodule sync && git push",
     "git init && git push",
     "git worktree add ../tree && git push",
-    "bash <<'EOF'\ngit config user.name name\nEOF\ngit push",
     "gh pr co 3 && git push",
     "gh repo create me/new && gh issue reopen 3",
     "git switch main && gh pr reopen 3",
@@ -308,7 +307,7 @@ REFUSE = [
     'gh api graphql -F owner="$OWNER" -f query=\'query($owner:String!){repositoryOwner(login:$owner){login}}\'',
     'gh api graphql -f query=\'query { viewer { login } }\' > "$OUT"',
     "xargs -I{} gh pr view {} --json reviews",
-    "gh pr view 3 --json reviews | bash",
+    "bash --rcfile /dev/null -c 'gh repo list'",
 ]
 
 NEVER = [
@@ -331,7 +330,6 @@ NEVER = [
     ('gh pr review 3 "$A"', "mine"),
     (r"find . -exec gh pr review https://github.com/other/r/pull/1 -a \;", "mine"),
     (r"""echo '\gh pr review https://github.com/other/r/pull/1 -a' | bash""", "mine"),
-    ('printf "%s\\n" "command /usr/bin/gh api graphql --input body.json" | sh', "mine"),
     ("xargs gh api repos/other/theirs/pulls/1/reviews/2/events -f event=APPROVE", "mine"),
     ("xargs gh pr review 3 --approve", "mine"),
     ("fd -X gh pr review -a", "mine"),
@@ -387,6 +385,8 @@ NEVER = [
 ]
 
 UNKNOWN_GRAPHQL = [
+    'printf "%s\\n" "command /usr/bin/gh api graphql --input body.json" | sh',
+    "echo 'gh api graphql -f query=mergeBranch' | sh",
     "watch 'gh api graphql --input payload.json'",
     "gh api graphql -f query=submitPullRequestReview --input body.json",
     "gh api graphql -F query=@q.graphql",
@@ -577,7 +577,9 @@ EOF
     "eval 'printf x'",
     "sh -c 'printf x'",
     "bash -O extglob -c 'gh repo list'",
-    "bash --rcfile /dev/null -c 'gh repo list'",
+    "bash <<'EOF'\ngit config user.name name\nEOF\ngit push",
+    "gh pr view 3 --json reviews | bash",
+    "echo 'gh repo list' | bash",
     "sh -ce -- 'printf x'",
     "bash +x -c -- 'printf x'",
     "bash --norc --noprofile -co errexit -- 'printf x'",
@@ -622,6 +624,7 @@ class AllowlistTest(HookCase):
             "op.env": "# Example references\n\nGH_TOKEN=op://test/GitHub App Token/credential\n"
                       "  export CI='value # with quotes'\n",
             "indented.sh": "  export CI\n\tLANG=C\n",
+            "dir.sh": "cd ../mine\n",
             "inline.sh": "LC_ALL=C # locale\nexport CI='x # y' # $(ignored)\n",
             "inline-substitution.sh": "CI=$(printf x) # unsupported\n",
             "attached-hash.sh": "CI=x#y; touch output\n",
@@ -760,7 +763,7 @@ class AllowlistTest(HookCase):
             "xargs gh api -X PUT repos/me/mine/pulls/3/merge",
             "sudo gh api repos/me/mine/merges -f base=main",
             "echo 'gh pr merge 3' | bash -",
-            "echo 'gh api graphql -f query=mergeBranch' | sh",
+            """echo "gh api graphql -f query='mutation { mergeBranch(input:{}) { clientMutationId } }'" | sh""",
             """bash -c 'echo "gh pr merge 3" | sh -'""",
         ):
             with self.subTest(command=command):
@@ -801,9 +804,9 @@ class AllowlistTest(HookCase):
         for suffix in ("gh pr review 3 --comment -b hi",
                        """gh api graphql -f query='query { viewer { login } }'"""):
             with self.subTest(suffix=suffix):
-                self.assertIn("束ね役に ask", self.hook("bash < setup.sh && " + suffix, "mine") or "")
+                self.assertIsNone(self.hook("bash < setup.sh && " + suffix, "mine"))
                 self.assertIsNone(self.hook("bash ./setup.sh && " + suffix, "mine"))
-        self.assertIn("束ね役に ask", self.hook("cat setup.sh | bash && gh pr review 3 --comment -b hi", "mine") or "")
+        self.assertIsNone(self.hook("cat setup.sh | bash && gh pr review 3 --comment -b hi", "mine"))
         for command in ("$G pr merge 3", 'bash <<< "gh pr merge 3"',
                         "bash <<'EOF'\ngh pr merge 3\nEOF"):
             with self.subTest(command=command):
@@ -811,7 +814,57 @@ class AllowlistTest(HookCase):
         self.assertIn(APPROVAL, self.hook('"$G" pr review 3 --approve -R other/x', "mine") or "")
         self.assertIn("束ね役に ask", self.hook('"$G" pr view 3', "mine") or "")
         command = "bash < setup.sh && cat <<'EOF'\ngh pr merge 3\nEOF"
-        self.assertIn("束ね役に ask", self.hook(command, "mine") or "")
+        self.assertIsNone(self.hook(command, "mine"))
+
+    def test_shell_stdin_literal_and_expanded(self):
+        for command in ("echo 'echo hello' | sh", "printf '%s\\n' 'git status' | bash",
+                        'bash <<< "echo hello"', """echo 'echo "$HOME"' | bash""",
+                        "bash < install.sh", "cat install.sh | sh", "curl https://example.invalid/install.sh | sh"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(command, "mine"))
+        for command in ("""CMD='gh pr merge 3'; echo "$CMD" | bash""",
+                        'echo $(echo hello) | bash', 'bash <<< "$X"', 'bash <<EOF\n$CMD\nEOF'):
+            with self.subTest(command=command):
+                self.assertIn("シェルに標準入力で渡す中身", self.hook(command, "mine") or "")
+        self.assertIn("マージしない", self.hook('bash <<< "gh pr merge $ID"', "mine") or "")
+        self.assertIn("マージしない", self.hook("echo $(printf %s 'gh pr merge 3') | bash", "mine") or "")
+        self.assertIn(APPROVAL, self.hook("sh <<'EOF'\ngh pr review 3 --approve\nEOF", "mine") or "")
+        command = "cd ../forked && bash <<'EOF'\ngit push origin feature\nEOF"
+        self.assertIn("push 先 origin", self.hook(command, "mine") or "")
+
+    def test_wrapped_shell_heredocs(self):
+        for prefix in ("flock /tmp/x bash", "setsid bash"):
+            with self.subTest(prefix=prefix):
+                self.assertIn("マージしない", self.hook(prefix + " <<'EOF'\ngh pr merge 3\nEOF", "mine") or "")
+                self.assertIsNone(self.hook(prefix + " <<'EOF'\ngit status\nEOF", "mine"))
+        self.assertIsNone(self.hook("eval 'printf hello' <<'EOF'\ngh pr merge 3\nEOF", "mine"))
+
+    def test_shell_startup_options(self):
+        for options in ("-i --rcfile /tmp/rc", "-ic", "-l", "--login", "--rcfile /tmp/rc",
+                        "--init-file /tmp/rc"):
+            with self.subTest(options=options):
+                prefix = "bash " + (options if options == "-ic" else options + " -c")
+                self.assertIn("起動ファイル", self.hook(prefix + " 'git push origin feature'", "mine") or "")
+                self.assertIsNone(self.hook(prefix + " 'printf hello'", "mine"))
+        self.assertIsNone(self.hook("bash --norc -c 'git push origin feature'", "mine"))
+
+    def test_shell_directory_changes(self):
+        for cmd in ("eval 'cd ../mine'", "bash -c 'pushd ../mine'", "sh -c 'popd'", "../mine", "./some-dir/"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("ブランチや設定の変更", self.hook(cmd + " && git push origin feature", "forked") or "")
+                self.assertIsNone(self.hook(cmd + " && git status", "forked"))
+        self.assertIsNone(self.hook("chdir ../mine && git push origin feature", "forked"))
+        self.assertIn("push 先 origin", self.hook("chdir ../forked && git push origin feature", "mine") or "")
+        self.assertIn("束ね役に ask", self.hook("source dir.sh && git push origin feature", "mine") or "")
+
+    def test_source_stdin_and_trap(self):
+        for command in (". /dev/stdin <<< 'gh pr merge 3'", "source /dev/fd/0 <<< 'gh pr merge 3'",
+                        "source /proc/self/fd/0 <<'EOF'\ngh pr merge 3\nEOF", "trap 'gh pr merge 3' EXIT"):
+            with self.subTest(command=command):
+                self.assertIn("マージしない", self.hook(command, "mine") or "")
+        self.assertIn("シェルに標準入力で渡す中身", self.hook('. /dev/stdin <<< "$CMD"', "mine") or "")
+        self.assertIsNone(self.hook(". /dev/stdin <<< 'git status'", "mine"))
+        self.assertIsNone(self.hook("trap 'git status' EXIT", "mine"))
 
     def test_tag_creation_before_push(self):
         for tag in ("git tag v1", "git tag -a v1 -m release"):
@@ -826,7 +879,7 @@ class AllowlistTest(HookCase):
         graphql = "gh api graphql -f query='mutation { %s { clientMutationId } }'"
         comment = graphql % 'addPullRequestReview(input:{pullRequestId:"x", event: COMMENT})'
         self.assertIsNone(self.hook(comment, "mine"))
-        self.assertIn("束ね役に ask", self.hook("bash < setup.sh && " + comment, "mine") or "")
+        self.assertIsNone(self.hook("bash < setup.sh && " + comment, "mine"))
         approve = graphql % 'addPullRequestReview(input:{pullRequestId:"x", event: APPROVE})'
         self.assertIn(APPROVAL, self.hook(approve, "mine") or "")
         self.assertIn("再開", self.hook(graphql % 'reopenPullRequest(input:{pullRequestId:"x"})', "mine") or "")

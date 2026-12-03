@@ -367,7 +367,6 @@ REFUSE = [
     ("gh api graphql -f query='mutation { updatePullRequestBranch(input: {pullRequestId: \"x\", updateMethod: REBASE}) { clientMutationId } }'", "graphql"),
     # 中身を確かめられない包み
     ("echo 3 | xargs gh pr view", "シェル"),
-    ("echo 'gh repo list' | bash", "標準入力"),
     ("GH_REPO=other/theirs gh issue list", "GH_REPO"),
     ("gh my-alias 3", "別名"),
     ("gh co-merge 3", "別名"),
