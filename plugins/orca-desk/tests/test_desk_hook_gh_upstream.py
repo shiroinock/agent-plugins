@@ -89,6 +89,8 @@ class ApprovalTokenTest(HookCase):
             ("gh repo sync me/mine --force", "op run -- gh repo sync me/mine --force"),
             ("op run --env-file=a.env -- gh repo sync me/mine --force", "op run --env-file=b.env -- gh repo sync me/mine --force"),
             ("gh repo sync me/mine --force", "mise x -- gh repo sync me/mine --force"),
+            ("gh repo sync me/mine --force", "bash -O extglob -c 'gh repo sync me/mine --force'"),
+            ("bash -c 'gh repo sync me/mine --force'", "bash --rcfile /dev/null -c 'gh repo sync me/mine --force'"),
         ]
         for approved, command in cases:
             with self.subTest(approved=approved, command=command):

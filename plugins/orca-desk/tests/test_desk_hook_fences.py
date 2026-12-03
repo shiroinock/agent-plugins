@@ -54,6 +54,7 @@ PASS = [
     "gh pr ready 3 --undo",
     "gh pr close 3",
     "gh pr review 3 --comment -b x",
+    "bash -c 'gh repo list'",
     "gh run rerun 123",
     "gh run rerun 123 --failed",
     "gh workflow run ci.yml",
@@ -365,7 +366,6 @@ REFUSE = [
     ("gh pr update-branch 3 --rebase", "update-branch"),
     ("gh api graphql -f query='mutation { updatePullRequestBranch(input: {pullRequestId: \"x\", updateMethod: REBASE}) { clientMutationId } }'", "graphql"),
     # 中身を確かめられない包み
-    ("bash -c 'gh repo list'", "シェル"),
     ("echo 3 | xargs gh pr view", "シェル"),
     ("echo 'gh repo list' | bash", "標準入力"),
     ("GH_REPO=other/theirs gh issue list", "GH_REPO"),

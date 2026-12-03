@@ -984,7 +984,8 @@ def check_push(rest, cwd):
         if (group == f"remote.{remote}" and name not in REMOTE_SETTINGS
                 or key.startswith("push.") and key not in PUSH_SETTINGS):
             return False, f"git push の設定 {key} が許可表にない"
-    if settings.get("push.default", []) not in ([], ["simple"], ["current"]):
+    # --get と同じく、設定の優先順に並んだ最後の値が効く。
+    if settings.get("push.default", [None])[-1] not in (None, "simple", "current"):
         return False, "git push の push.default が許可表にないか読めない"
     urls = (run(["git", "remote", "get-url", "--push", "--all", "--", remote], cwd) or "").splitlines()
     if len(urls) > 1:
@@ -1577,6 +1578,7 @@ COMMAND_RUNNERS = set(SHELLS) | set(WRAPPERS) | {launcher[0] for launcher in LAU
     arch ionice taskset chrt systemd-run xvfb-run watchexec busybox toybox
 """.split())
 SHELL_LONG_FLAGS = {"--norc", "--noprofile", "--login", "--posix", "--noediting"}
+SHELL_LONG_VALUES = {"--rcfile", "--init-file"}
 
 
 def shell_invocation(args):
@@ -1591,6 +1593,11 @@ def shell_invocation(args):
         if arg in SHELL_LONG_FLAGS:
             i += 1
             continue
+        if arg in SHELL_LONG_VALUES:
+            if i + 1 >= len(args) or not args[i + 1]:
+                return "unknown", None
+            i += 2
+            continue
         if arg == "-" or not arg.startswith(("-", "+")):
             break
         if not re.fullmatch(r"[-+][A-Za-z]+", arg):
@@ -1599,7 +1606,7 @@ def shell_invocation(args):
         command |= "c" in flags
         if "s" in flags:
             stdin = arg.startswith("-")
-        for _ in range(flags.count("o")):
+        for _ in range(flags.count("o") + flags.count("O")):
             i += 1
             if i >= len(args) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", args[i]):
                 return "unknown", None
@@ -1622,6 +1629,10 @@ def shell_payloads(words):
         if mode == "command":
             return [payload]
     return []
+
+
+def shell_has_command(words):
+    return os.path.basename(words[0]) in SHELL_NAMES and shell_invocation(words[1:])[0] == "command"
 
 
 def uncertain_shell_payload(text):
@@ -1815,6 +1826,8 @@ def classify(words, cwd, unsafe_env=False):
         return "ask-up", "nix・npx などの包み越しの git・gh は、流すコマンドを確かめられない"
     if uncertain_command_name(words[0]) or any(uncertain_shell_payload(text) for text in shell_payloads(words)):
         return "ask-up", "コマンド名かシェルに渡す文字列が展開されるため、中身を確かめられない"
+    if shell_has_command(words):
+        return "ok", ""  # 読めた -c の文字列は judged で判定する。
     if opaque_git_gh(words):
         return "ask-up", "シェルや xargs などに包まれた git・gh は中身を確かめられない"
     if head == "git":
@@ -2017,14 +2030,22 @@ def judged(command, cwd, unsafe_env=False):
             part.query_expanded = query_expands(command, words[1:])
         out.append((part, verdict, why))
         for payload in shell_payloads(words):  # bash -c '…' の中の gh pr merge などを、そのまま断る
-            out.extend(judged(payload, cwd, unsafe_env) or [])
+            inner = judged(payload, cwd, unsafe_env)
+            if shell_has_command(words):
+                if inner is None:
+                    return None
+                # 内側の判定を使っても、控えとの照合にはシェル自身とそのオプションを残す。
+                context = "__via__:shell " + json.dumps(part, ensure_ascii=False)
+                for child, _, _ in inner:
+                    child.insert(0, context)
+            out.extend(inner or [])
     return out
 
 
 def reads_stdin(words):
-    """シェルが、-c もスクリプトも無しに標準入力のコマンドを流すか。"""
+    """オプションを読めないシェルも、標準入力を実行しうるものとして扱う。"""
     mode, _ = shell_invocation(words[1:])
-    return mode == "stdin"
+    return mode in {"stdin", "unknown"}
 
 
 def stdin_shell(command, cwd=None):
@@ -2723,7 +2744,10 @@ def changes_implicit_push_state(sub, args):
         return next((word for word in args if not word.startswith("-")), "") == "branch"
     if sub in GIT_BRANCH_STABLE:
         return False
-    if sub in {"config", "remote"}:
+    if sub == "config":
+        action, keys = git_config_action(args)
+        return action != "read" and not (action == "write" and keys and all(map(safe_config_key, keys)))
+    if sub == "remote":
         return changes_git_state(sub, args)
     if sub == "checkout":
         return changes_branch(sub, args)
@@ -2832,6 +2856,7 @@ def gh_has_metadata_args(words, sub):
 def retargets_push(command, cwd=None):
     """出し先を読む書き込みと、そこから読む状態を変える区切りの両方があるか。字面の順は見ない。"""
     moved = writes = branch_moved = reads_branch = False
+    config_changed = gh_writes = False
     implicit_pushes = 0
     implicit_state_change = upstream_push = explicit_upstream_push = False
     for words, _, _ in judged(command, cwd) or []:
@@ -2849,12 +2874,18 @@ def retargets_push(command, cwd=None):
                     sub == ("api",) and api_method(inner) != "GET"
                     and any("{owner}" in w or "{repo}" in w for w in rest)):
                 writes = True
+                gh_writes = True
                 reads_branch |= sub != ("pr", "create")
         elif head == "git":
             _, rest = git_args(inner, cwd)
             if rest:
                 sub, *args = rest
-                moved |= changes_git_state(sub, args) or git_writes_metadata(sub, args) or any(
+                if sub == "config":
+                    config_changed |= changes_git_state(sub, args)
+                    moved |= changes_implicit_push_state(sub, args)
+                else:
+                    moved |= changes_git_state(sub, args)
+                moved |= git_writes_metadata(sub, args) or any(
                     metadata_path(arg) for arg in args if not arg.startswith("-"))
                 branch_moved |= changes_branch(sub, args)
                 if sub == "push":
@@ -2869,11 +2900,11 @@ def retargets_push(command, cwd=None):
                     implicit_state_change |= changes_implicit_push_state(sub, args)
         elif head in ("cd", "pushd"):
             moved |= any(has_expansion(word) or ".git" in word.split("/") for word in inner[1:])
-        elif not reads_or_reports(head, inner[1:]):
+        elif not shell_has_command(inner) and not reads_or_reports(head, inner[1:]):
             moved |= any(metadata_path(word) or (head not in {"mkdir", "touch"} and has_expansion(word))
                          for word in inner[1:])
     # -u の push 自身は、別の暗黙の push があるときだけ出し先に影響しうる。
-    return ((moved and writes) or (branch_moved and reads_branch)
+    return ((moved and writes) or (config_changed and gh_writes) or (branch_moved and reads_branch)
             or (implicit_pushes > 0 and (implicit_state_change or explicit_upstream_push))
             or (implicit_pushes > 1 and upstream_push))
 
@@ -2890,7 +2921,7 @@ WHOLE_CHECKS = (
 def approval_reason(part):
     words = [word for word in part if not word.startswith("__via__:")]
     head = words[0]
-    if opaque_git_gh(words):
+    if not shell_has_command(words) and opaque_git_gh(words):
         return APPROVE_NEVER if mentions_approval(" ".join(words[1:])) else ""
     if head != "gh":
         return ""

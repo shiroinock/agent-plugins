@@ -42,7 +42,6 @@ REFUSE = [
     "git branch --cop elsewhere && git push",
     "git branch --track feature && git push",
     "git branch --unset-u && git push",
-    "git config user.email x && git push",
     "git config set user.email x && gh pr create -t x -b y",
     "git config --comment x branch.feature.remote upstream",
     "git symbolic-ref -m reason HEAD refs/heads/main && git push",
@@ -52,7 +51,6 @@ REFUSE = [
     "git submodule sync && git push",
     "git init && git push",
     "git worktree add ../tree && git push",
-    "echo $(git config user.name name) && git push",
     "bash <<'EOF'\ngit config user.name name\nEOF\ngit push",
     "gh pr co 3 && git push",
     "gh repo create me/new && gh issue reopen 3",
@@ -257,6 +255,9 @@ REFUSE = [
     '''gh api graphql -f query='mutation { reopenIssue(input:{issueId:"x"}) { clientMutationId } }' '''.strip(),
     'CMD="gh pr merge 3"; eval "$CMD"',
     'bash -c "$CMD"',
+    "echo 'gh pr merge 1' | bash -O extglob",
+    "echo 'gh pr merge 1' | bash --rcfile /dev/null",
+    "echo 'gh pr merge 1' | bash --unknown",
     "sudo bash -c -- 'gh pr merge 1'",
     "xargs bash -c -- 'gh pr merge 1'",
     "su -c 'gh pr merge 1'",
@@ -289,6 +290,9 @@ REFUSE = [
 ]
 
 NEVER = [
+    ("echo 'gh pr review --approve -R other/theirs 1' | bash -O extglob", "mine"),
+    ("echo 'gh pr review --approve -R other/theirs 1' | bash --unknown", "mine"),
+    ("bash --unknown -c 'gh pr review --approve -R other/theirs 1'", "mine"),
     ("su -c 'gh pr review 1 --approve'", "mine"),
     ("busybox sh -c 'gh pr review 1 --approve'", "mine"),
     ("gh pr review 3 --approve -R other/theirs", "mine"),
@@ -416,6 +420,10 @@ EOF
     "git clone --config color.ui=never url",
     "git clone -cuser.name=x url",
     "git config user.email x",
+    "git config user.name x && git push",
+    "git config user.email x && git push",
+    "git config set user.email x && git push",
+    "echo $(git config user.name name) && git push",
     "git config --get remote.origin.url",
     "git config --file alias.tmp --type string --get remote.origin.url",
     "git config --comment z set user.name x",
@@ -534,6 +542,8 @@ EOF
     'op run --env-file=inline.sh -- git status',
     "eval 'printf x'",
     "sh -c 'printf x'",
+    "bash -O extglob -c 'gh repo list'",
+    "bash --rcfile /dev/null -c 'gh repo list'",
     "sh -ce -- 'printf x'",
     "bash +x -c -- 'printf x'",
     "bash --norc --noprofile -co errexit -- 'printf x'",
@@ -610,12 +620,14 @@ class AllowlistTest(HookCase):
                 self.assertNotIn(APPROVAL, why)
 
     def test_shell_command_options(self):
-        for prefix in ("bash -c --", "bash +x -c", "bash -ce -o errexit --", "bash -co errexit --"):
+        for prefix in ("bash -c --", "bash +x -c", "bash -ce -o errexit --", "bash -co errexit --",
+                       "bash -O extglob -c", "bash -cO extglob --", "bash +O extglob -c",
+                       "bash --rcfile /dev/null -c", "bash --init-file /dev/null -c"):
             with self.subTest(prefix=prefix):
                 why = self.hook(f"{prefix} 'gh pr merge 1'", "mine") or ""
                 self.assertIn("マージしない", why)
         self.assertIn("既定ブランチ", self.hook("sh -ce -- 'git push origin main'", "mine") or "")
-        for prefix in ("bash --rcfile rc -c", "bash --unknown -c", "bash -o -c"):
+        for prefix in ("bash --unknown -c", "bash -o -c", "bash -O -c"):
             with self.subTest(prefix=prefix):
                 why = self.hook(f"{prefix} 'gh pr merge 1'", "mine") or ""
                 self.assertIn("包まれた git・gh", why)
@@ -674,3 +686,22 @@ class AllowlistTest(HookCase):
         self.assertIn("名前や設定ファイルを読めないもの", why)
         self.assertNotIn("__file__", why)
         self.assertNotIn("missing.sh", why)
+
+    def test_effective_push_default(self):
+        with tempfile.TemporaryDirectory(dir=self.ws) as repo:
+            subprocess.run(["git", "init", "-q", "-b", "feature", repo], check=True)
+            subprocess.run(["git", "-C", repo, "config", "--local", "remote.origin.url",
+                            "https://github.com/me/mine"], check=True)
+            global_config = os.path.join(repo, "global.gitconfig")
+            with patch.dict(os.environ, GIT_CONFIG_GLOBAL=global_config, GIT_CONFIG_NOSYSTEM="1"):
+                for global_value, local_value in (("matching", "simple"), ("current", "matching")):
+                    with self.subTest(global_value=global_value, local_value=local_value):
+                        subprocess.run(["git", "config", "--file", global_config, "push.default", global_value],
+                                       check=True)
+                        subprocess.run(["git", "-C", repo, "config", "--local", "push.default", local_value],
+                                       check=True)
+                        why = self.hook("git push", repo)
+                        if local_value == "simple":
+                            self.assertIsNone(why)
+                        else:
+                            self.assertIn("push.default", why or "")
