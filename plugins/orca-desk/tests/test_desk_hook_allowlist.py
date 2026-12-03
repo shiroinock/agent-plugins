@@ -710,16 +710,20 @@ class AllowlistTest(HookCase):
             'git "$CMD" origin feature', 'git -C "$DIR" status', 'git push origin "$BR"',
             # 引用しても、展開結果が --upload-pack=… なら Git がオプションとして読む。
             'git fetch origin "$BR"', 'git fetch origin "$BR" push',
-            """o=--exec; git rebase "$o" 'gh pr merge 1' HEAD~1""",
-            """o=--upload-pack='gh pr merge 1'; git fetch "$o" origin""",
-            """git rebase "$(printf -- --exec)" 'gh pr merge 1' HEAD~1""",
-            """git bisect "$(echo run)" gh pr merge 1""",
             'git grep "`printf %s -O`" needle', 'git pull "$OPT"', 'git ls-remote "$OPT"',
             'git clone "$OPT"', 'git init "$OPT"', 'git archive "$OPT"',
             'git submodule "$ACTION"', 'git config "$OPT"',
         ):
             with self.subTest(command=command):
                 self.assertIn("シェルの展開", self.hook(command, "mine") or "")
+        for command in (
+            """o=--exec; git rebase "$o" 'gh pr merge 1' HEAD~1""",
+            """o=--upload-pack='gh pr merge 1'; git fetch "$o" origin""",
+            """git rebase "$(printf -- --exec)" 'gh pr merge 1' HEAD~1""",
+            """git bisect "$(echo run)" gh pr merge 1""",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("マージしない", self.hook(command, "mine") or "")
 
     def test_subshell_cd(self):
         for command in (
@@ -787,6 +791,54 @@ class AllowlistTest(HookCase):
                 self.assertIn("束ね役に ask", self.hook(command, "mine") or "")
         self.assertIsNone(self.hook("git push origin fix/merge", "mine"))
 
+    def test_output_process_substitution(self):
+        for command in ("echo 'gh pr review 3 -a -R other/theirs' > >(sh)",
+                        "echo 'gh pr review 3 -a' | tee >(sh)"):
+            with self.subTest(command=command):
+                self.assertIn(APPROVAL, self.hook(command, "mine") or "")
+        self.assertIn("マージしない", self.hook("echo 'gh pr merge 3' > >(sh)", "mine") or "")
+        self.assertIn("シェルに標準入力で渡す中身",
+                      self.hook("echo 'git push origin main' > >(bash)", "mine") or "")
+        for command in ("echo hello > >(sh)", "echo 'gh pr merge 3' > >(cat)",
+                        "echo 'gh pr merge 3' < <(sh)", """echo ">(sh) gh pr merge 3" """):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(command, "mine"))
+
+    def test_opaque_operations_use_whole_command(self):
+        for command in (
+            """sh -c "$(printf 'gh pr review 3 -a -R other/theirs')" """,
+            "$(echo gh pr review 3 -a -R other/theirs)",
+            "bash <<< $'gh pr review 3 -a -R other/theirs'",
+            r"echo $'it\'s'; gh pr review 3 -a -R other/theirs",
+        ):
+            with self.subTest(command=command):
+                self.assertIn(APPROVAL, self.hook(command, "mine") or "")
+        for command in (r"echo $'it\'s'; gh pr merge 3", """sh -c "$(printf 'gh pr merge 3')" """):
+            with self.subTest(command=command):
+                self.assertIn("マージしない", self.hook(command, "mine") or "")
+        self.assertIn("コマンドを読めなかった", self.hook(r"echo $'it\'s'", "mine") or "")
+        self.assertIsNone(self.hook("echo 'gh pr review 3 -a -R other/theirs'", "mine"))
+
+    def test_review_and_reopen_with_explicit_repository(self):
+        for command in (
+            "gh pr review 3 -a -R me/mine",
+            "gh pr review https://github.com/me/mine/pull/3 -a",
+            "gh pr reopen 3 -R me/mine",
+            "gh pr reopen https://github.com/me/mine/pull/3",
+            "gh issue reopen https://github.com/me/mine/issues/3",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(command, "multi"))
+        for command in ("gh pr review 3 -a", "gh pr review 3 -a -R other/theirs",
+                        "gh pr review https://github.com/other/theirs/pull/3 -a",
+                        "GH_REPO=other/theirs gh pr review 3 -a -R me/mine"):
+            with self.subTest(command=command):
+                self.assertIn(APPROVAL, self.hook(command, "multi") or "")
+        for command in ("gh pr reopen 3", "gh pr reopen 3 -R other/theirs",
+                        "gh issue reopen https://github.com/other/theirs/issues/3"):
+            with self.subTest(command=command):
+                self.assertIn("再開", self.hook(command, "multi") or "")
+
     def test_wrapped_read_only_search(self):
         for command in (
             'git ls-files | xargs grep -n "gh pr merge"',
@@ -800,7 +852,7 @@ class AllowlistTest(HookCase):
         ):
             with self.subTest(command=command):
                 self.assertIsNone(self.hook(command, "mine"))
-        self.assertIn("束ね役に ask", self.hook("xargs grep -n gh pr merge", "mine") or "")
+        self.assertIn("マージしない", self.hook("xargs grep -n gh pr merge", "mine") or "")
         command = r"find . -exec grep 'gh pr review' {} \; -exec gh pr merge 3 \;"
         self.assertIn("マージしない", self.hook(command, "mine") or "")
 
@@ -891,6 +943,13 @@ class AllowlistTest(HookCase):
         self.assertIsNone(self.hook("chdir ../mine && git push origin feature", "forked"))
         self.assertIn("push 先 origin", self.hook("chdir ../forked && git push origin feature", "mine") or "")
         self.assertIn("束ね役に ask", self.hook("source dir.sh && git push origin feature", "mine") or "")
+
+    def test_directory_command_options(self):
+        for command in ("cd -P", "cd -L -e -@", "cd --", "pushd -P --"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(command + " ../mine && git push origin feature", "forked"))
+        self.assertIn("ブランチや設定の変更", self.hook("cd - && git push origin feature", "mine") or "")
+        self.assertIsNone(self.hook("cd - && git status", "mine"))
         self.assertIsNone(self.hook("./build.sh && git push origin feature", "mine"))
         self.assertIsNone(self.hook("/usr/bin/true && git push origin feature", "mine"))
 

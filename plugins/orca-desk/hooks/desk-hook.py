@@ -673,7 +673,7 @@ GIT_GH_NAMES = {"git"} | GH_NAMES
 def command_text(text):
     """包みの中で引用符・バックスラッシュ・行継ぎに分かれた語も照合する。"""
     text = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", text)
-    return text.translate(str.maketrans("", "", "\\'\""))
+    return text.replace("$'", "").translate(str.maketrans("", "", "\\'\""))
 
 
 def argument_names(text):
@@ -1961,7 +1961,7 @@ def check_reopen(words, cwd):
     _, unreadable, repos, _ = review_reopen_options(words, reopen=True)
     if unreadable:
         return "ask-up", "gh pr・issue reopen のオプションが表に無いか、値を確かめられない"
-    if not all_own(repos + list(default_repos(cwd))):
+    if not all_own(repos or default_repos(cwd)):
         return "ask-up", REOPEN_WHY
     return "ok", ""
 
@@ -2045,7 +2045,7 @@ def review_reopen_options(words, reopen=False, quoted=frozenset()):
 
 def check_review(words, cwd, unsafe_env):
     modes, unreadable, repos, _ = review_reopen_options(words)
-    if "a" in modes and (unsafe_env or not all_own(repos + list(default_repos(cwd)))):
+    if "a" in modes and (unsafe_env or not all_own(repos or default_repos(cwd))):
         return "never", APPROVE_NEVER
     if unreadable:
         return "ask-up", "gh pr review のオプションが表に無いか、値を確かめられない"
@@ -2237,7 +2237,7 @@ def substitutions(command, quotes=True, spans=None):
             if spans is not None:
                 spans.append((i, j + 1))
             i = j + 1
-        elif command.startswith(("$(", "<(", ">("), i):
+        elif command.startswith(("$(", "<("), i) or (not double and command.startswith(">(", i)):
             depth, j = 1, i + 2
             while j < n and depth:
                 depth += {"(": 1, ")": -1}.get(command[j], 0)
@@ -2253,6 +2253,25 @@ def substitutions(command, quotes=True, spans=None):
     return out
 
 
+def directory_target(words):
+    """cd・pushd の行き先。シェルの履歴やスタックが必要なら None。"""
+    head, *args = words
+    head = os.path.basename(head)
+    if head == "popd":
+        return None
+    i = 0
+    while i < len(args) and re.fullmatch(r"-[PLe@]+", args[i]):
+        i += 1
+    if i < len(args) and args[i] == "--":
+        i += 1
+    if i == len(args):
+        return None if head == "pushd" else "~"
+    target = args[i]
+    if target == "-" or (head == "pushd" and re.fullmatch(r"[+-]\d+", target)):
+        return None
+    return target
+
+
 def judged(command, cwd, unsafe_env=False, whole_command=None):
     """区切りごとの (語の列, 判定, 理由) を返す。cd は追い、コマンド置換の中も見る。読めなければ None。"""
     if whole_command is None:
@@ -2260,7 +2279,8 @@ def judged(command, cwd, unsafe_env=False, whole_command=None):
     shell_inputs = {}
     command, bodies = strip_heredocs(command, shell_inputs)
     segs = segments(command)
-    subs = substitutions(command)
+    spans = []
+    subs = substitutions(command, spans=spans)
     if segs is None or subs is None:
         return None
     out = []
@@ -2271,7 +2291,11 @@ def judged(command, cwd, unsafe_env=False, whole_command=None):
         for part, _, _ in inner:
             part.in_subshell = True
         out.extend(inner)
-    for body in subs:
+    for body, (start, _) in zip(subs, spans):
+        if command.startswith(">(", start) and mentions_git_gh(whole_command):
+            receivers = segments(body)
+            if receivers and stdin_receiver(receivers[0]):
+                out.append(uncertain_stdin(whole_command))
         inner = judged(body, cwd, unsafe_env, whole_command)
         if inner is None:
             return None
@@ -2282,10 +2306,11 @@ def judged(command, cwd, unsafe_env=False, whole_command=None):
         head = os.path.basename(words[0])
         if head in DIRECTORY_COMMANDS:
             if not words.in_subshell:
-                if head == "popd":
+                target = directory_target(words)
+                if target is None:
                     cwd = None  # ディレクトリスタックに積まれた場所は確かめられない。
                 else:
-                    path = os.path.expanduser(words[1] if len(words) > 1 else "~")
+                    path = os.path.expanduser(target)
                     if cwd is not None or os.path.isabs(path):
                         cwd = os.path.join(cwd or "", path)
             verdict, why = "ok", ""
@@ -2368,10 +2393,8 @@ def stdin_payload(words, shell_inputs=None):
 
 def uncertain_stdin(text):
     part = Words(["__stdin_shell__", text])
-    if mentions_gh_operation(text, "merge"):
-        return part, "never", MERGE_NEVER
-    if mentions_gh_operation(text, "review", stdin=True):
-        return part, "never", APPROVE_NEVER
+    if reason := prohibited_operation(text, explicit_review=False):
+        return part, "never", reason
     return part, "ask-up", "シェルに標準入力で渡す中身を確かめられない"
 
 
@@ -3333,10 +3356,9 @@ def retargets_push(command, cwd=None):
                     explicit_upstream_push |= sets_upstream and not implicit
                 else:
                     implicit_state_change |= changes_implicit_push_state(sub, args)
-        elif head == "popd":
-            moved = True
         elif head in DIRECTORY_COMMANDS:
-            moved |= words.in_subshell or any(has_expansion(word) or metadata_path(word) for word in inner[1:])
+            target = directory_target(inner)
+            moved |= words.in_subshell or target is None or has_expansion(target) or metadata_path(target)
         elif words.auto_cd:
             moved = True
         elif not shell_has_command(inner) and not reads_or_reports(head, inner[1:]):
@@ -3389,7 +3411,7 @@ def approval_reason(part, words):
     return ""
 
 
-def mentions_gh_operation(text, operation, stdin=False):
+def mentions_gh_operation(text, operation, stdin=False, explicit_review=False):
     separators = r"[;&|\n`]+" if stdin and operation == "review" else r"[;&|()\n`]+"
     for segment in re.split(separators, command_text(text)):
         if operation == "merge" and GRAPHQL_MERGE.search(segment):
@@ -3404,7 +3426,7 @@ def mentions_gh_operation(text, operation, stdin=False):
                 if gh_sub(gh) == ("pr", operation):
                     if stdin and operation == "review":
                         modes, unreadable, _, expanded = review_reopen_options(gh)
-                        if not (unreadable or expanded or "a" in modes) and modes.intersection({"c", "r"}):
+                        if not (unreadable or "a" in modes or (expanded and not explicit_review)) and modes.intersection({"c", "r"}):
                             continue
                     return True
                 continue
@@ -3413,12 +3435,16 @@ def mentions_gh_operation(text, operation, stdin=False):
                 if re.search(r"/merges?(?:/|$)", route):
                     return True
             else:
-                if re.search(r"/reviews(?:/|$)", route, re.I) and (not stdin or approving_rest(gh, api_endpoint(gh))):
+                review_route = r"/pulls/[^/]+/reviews(?:/|$)" if explicit_review else r"/reviews(?:/|$)"
+                if re.search(review_route, route, re.I) and (not stdin or approving_rest(gh, api_endpoint(gh))):
                     return True
                 if graphql_route(route):
+                    review_mutation = GRAPHQL_REVIEW.search(segment)
+                    if explicit_review and not review_mutation:
+                        continue
                     if not stdin or hidden_body(gh) or has_expansion(segment):
                         return True
-                    if GRAPHQL_REVIEW.search(segment):
+                    if review_mutation:
                         if not re.search(r"\bevent\s*:\s*(?:COMMENT|REQUEST_CHANGES)\b", segment) or re.search(
                                 r"\bAPPROVE\b", segment, re.I):
                             return True
@@ -3429,10 +3455,20 @@ def mentions_gh_operation(text, operation, stdin=False):
     return False
 
 
+def prohibited_operation(command, explicit_review=True):
+    if mentions_gh_operation(command, "merge"):
+        return MERGE_NEVER
+    if mentions_gh_operation(command, "review", stdin=True, explicit_review=explicit_review):
+        return APPROVE_NEVER
+    return ""
+
+
 def task_bash(command, cwd):
     env_names = risky_env(command, cwd)
     parts = judged(command, cwd, bool(env_names))
     if parts is None:
+        if reason := prohibited_operation(command):
+            return "never", reason
         return "ask-up", "コマンドを読めなかった"
     for _, verdict, why in parts:
         if verdict == "never":
@@ -3450,6 +3486,9 @@ def task_bash(command, cwd):
         reasons.append(why)
     reasons += [why for _, verdict, why in parts if verdict == "ask-up"]
     if reasons:
+        whole_reason = prohibited_operation(command)
+        if whole_reason == MERGE_NEVER:
+            return "never", whole_reason
         unwrapped = [[word for word in part if not word.startswith("__via__:")] for part, _, _ in parts]
         opaque = list(filter(None, map(opaque_command_text, unwrapped)))
         if any(mentions_gh_operation(value, "merge") for value in opaque):
@@ -3459,6 +3498,8 @@ def task_bash(command, cwd):
         for (part, _, _), words in zip(parts, unwrapped):
             if reason := approval_reason(part, words):
                 return "never", reason
+        if whole_reason:
+            return "never", whole_reason
         return "ask-up", "。".join(dict.fromkeys(reasons))
     return "ok", ""
 
