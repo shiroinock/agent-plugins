@@ -1574,8 +1574,39 @@ SHELL_NAMES = ("bash", "sh", "zsh", "dash", "ksh", "fish")
 SHELLS = SHELL_NAMES + ("eval", "xargs", "sudo", "exec", "watch", "parallel", "ssh", "source", ".")
 COMMAND_RUNNERS = set(SHELLS) | set(WRAPPERS) | {launcher[0] for launcher in LAUNCHERS} | set("""
     __wrapped__ fd sudo doas su nohup setsid stdbuf unbuffer chronic flock entr script caffeinate
-    arch ionice taskset chrt systemd-run xvfb-run watchexec
+    arch ionice taskset chrt systemd-run xvfb-run watchexec busybox toybox
 """.split())
+SHELL_LONG_FLAGS = {"--norc", "--noprofile", "--login", "--posix", "--noediting"}
+
+
+def shell_invocation(args):
+    """シェルのオプションを前から読み、入力の種類と -c の文字列を返す。"""
+    command = stdin = False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            i += 1
+            break
+        if arg in SHELL_LONG_FLAGS:
+            i += 1
+            continue
+        if arg == "-" or not arg.startswith(("-", "+")):
+            break
+        if not re.fullmatch(r"[-+][A-Za-z]+", arg):
+            return "unknown", None
+        flags = arg[1:]
+        command |= "c" in flags
+        if "s" in flags:
+            stdin = arg.startswith("-")
+        for _ in range(flags.count("o")):
+            i += 1
+            if i >= len(args) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", args[i]):
+                return "unknown", None
+        i += 1
+    if command:
+        return ("command", args[i]) if i < len(args) else ("unknown", None)
+    return ("stdin" if stdin or i == len(args) else "script"), None
 
 
 def shell_payloads(words):
@@ -1587,16 +1618,9 @@ def shell_payloads(words):
     if head in {"ssh", "watch"}:
         return [arg for arg in args if not arg.startswith("-")]
     if head in SHELL_NAMES:
-        tail = iter(args)
-        for arg in tail:
-            if arg == "--" or not arg.startswith("-"):
-                break
-            if arg in {"-o", "-O", "--rcfile", "--init-file"}:
-                next(tail, None)
-            elif re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", arg) or arg == "--command":
-                return [next(tail, "")]
-            elif arg.startswith("--command="):
-                return [arg.partition("=")[2]]
+        mode, payload = shell_invocation(args)
+        if mode == "command":
+            return [payload]
     return []
 
 
@@ -1621,18 +1645,7 @@ def opaque_git_gh(words):
     args = words[1:]
     if head not in COMMAND_RUNNERS and (head not in {"find", "rg"} or reads_or_reports(head, args)):
         return False
-    if any(os.path.basename(arg.lstrip("\\'\"").rstrip("'\"")) in GIT_GH_NAMES for arg in args):
-        return True
-    if head == "rg":
-        return any(arg.startswith("--pre=") and os.path.basename(arg[6:]) in GIT_GH_NAMES for arg in args)
-    # シェルへの文字列は、ふつうの引数とは別に読む(xargs sh -c も含む)。
-    payloads = shell_payloads(words)
-    for i, arg in enumerate(args):
-        if os.path.basename(arg) in SHELL_NAMES:
-            payloads.extend(shell_payloads(args[i:]))
-    if head == "parallel" and ":::" in args:
-        payloads.extend(args[args.index(":::") + 1:])
-    return any(map(mentions_git_gh, payloads))
+    return mentions_git_gh(" ".join(args))
 
 
 def gh_sub_at(words):
@@ -2010,8 +2023,8 @@ def judged(command, cwd, unsafe_env=False):
 
 def reads_stdin(words):
     """シェルが、-c もスクリプトも無しに標準入力のコマンドを流すか。"""
-    args = words[1:]
-    return not any(a == "-c" or (a.startswith("-") and "c" in a[1:] and not a.startswith("--")) or not a.startswith("-") for a in args)
+    mode, _ = shell_invocation(words[1:])
+    return mode == "stdin"
 
 
 def stdin_shell(command, cwd=None):
@@ -2760,8 +2773,10 @@ def changes_git_state(sub, args):
 
 def metadata_path(word):
     path = word.partition("=")[2] if word.startswith("-") and "=" in word else word
+    path = path.rstrip("/")
     parts = path.split("/")
     return (".git" in parts or any(pair == (".config", "gh") for pair in zip(parts[:-1], parts[1:-1]))
+            or tuple(parts[-2:]) in {(".config", "git"), (".config", "gh")}
             or tuple(parts[-2:]) in {("gh", "hosts.yml"), ("gh", "config.yml")}
             or path.endswith((".gitmodules", ".gitconfig"))
             or tuple(parts[-2:]) in {("git", "config"), ("git", "attributes"), ("git", "ignore")})

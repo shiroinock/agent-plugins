@@ -79,7 +79,11 @@ REFUSE = [
     'cp x ~/.config/git/config && git push origin feature',
     'cp x ~/.config/git/attributes && git push origin feature',
     'cp x ~/.config/git/ignore && git push origin feature',
+    'cp ./config ~/.config/git/ && git push origin feature',
+    'cp ./config ~/.config/git && git push origin feature',
     'cp x ~/.config/gh/hosts.yml && gh pr create -t x -b y',
+    'cp ./config ~/.config/gh/ && gh pr create -t x -b y',
+    'cp ./config ~/.config/gh && gh pr create -t x -b y',
     'echo x >> "$(git rev-parse --git-dir)/config" && git push origin feature',
     'git show HEAD:cfg >| "$out" && git push origin feature',
     'git show HEAD:cfg &> .git/config && gh pr create -t x -b y',
@@ -253,6 +257,13 @@ REFUSE = [
     '''gh api graphql -f query='mutation { reopenIssue(input:{issueId:"x"}) { clientMutationId } }' '''.strip(),
     'CMD="gh pr merge 3"; eval "$CMD"',
     'bash -c "$CMD"',
+    "sudo bash -c -- 'gh pr merge 1'",
+    "xargs bash -c -- 'gh pr merge 1'",
+    "su -c 'gh pr merge 1'",
+    "busybox sh -c 'gh pr merge 1'",
+    "toybox sh -c 'gh pr merge 1'",
+    # コマンドを流す包みは、空白を含む引数の中に git・gh の語があれば上げる。
+    'xargs printf "%s" "git and push"',
     r"""echo 1 | xargs sh -c '\gh pr merge "$0"'""",
     r"parallel ::: 'x;\gh pr merge 1'",
     r"find . -maxdepth 0 -exec gh pr merge 1 \;",
@@ -278,6 +289,8 @@ REFUSE = [
 ]
 
 NEVER = [
+    ("su -c 'gh pr review 1 --approve'", "mine"),
+    ("busybox sh -c 'gh pr review 1 --approve'", "mine"),
     ("gh pr review 3 --approve -R other/theirs", "mine"),
     ("gh pr review 3 --alien", "mine"),
     ("gh pr review 3 --approv", "mine"),
@@ -521,13 +534,21 @@ EOF
     'op run --env-file=inline.sh -- git status',
     "eval 'printf x'",
     "sh -c 'printf x'",
+    "sh -ce -- 'printf x'",
+    "bash +x -c -- 'printf x'",
+    "bash --norc --noprofile -co errexit -- 'printf x'",
+    "bash +o xtrace -c -- 'printf x'",
+    "su -c 'printf x'",
+    "busybox sh -c 'printf x'",
+    "toybox sh -c 'printf x'",
+    "cp ./config ~/.config/git-backup/ && git push origin feature",
+    "cp ./config ~/.config/gh-backup/ && gh pr create -t x -b y",
     'bash ./scripts/test.sh "$X"',
     'sh -c "echo $HOME"',
     '"$HOME/.venv/bin/python" -m pytest',
     "brew install gh",
     "man git",
     'python3 -m pytest -k "git and push"',
-    'xargs printf "%s" "git and push"',
     "less -p gh file",
     "mystery command /usr/bin/gh pr merge 1",
     "mystery command /usr/bin/gh pr review 3 -a",
@@ -587,6 +608,18 @@ class AllowlistTest(HookCase):
                 why = self.hook(command, "mine") or ""
                 self.assertIn(GRAPHQL_UNKNOWN, why)
                 self.assertNotIn(APPROVAL, why)
+
+    def test_shell_command_options(self):
+        for prefix in ("bash -c --", "bash +x -c", "bash -ce -o errexit --", "bash -co errexit --"):
+            with self.subTest(prefix=prefix):
+                why = self.hook(f"{prefix} 'gh pr merge 1'", "mine") or ""
+                self.assertIn("マージしない", why)
+        self.assertIn("既定ブランチ", self.hook("sh -ce -- 'git push origin main'", "mine") or "")
+        for prefix in ("bash --rcfile rc -c", "bash --unknown -c", "bash -o -c"):
+            with self.subTest(prefix=prefix):
+                why = self.hook(f"{prefix} 'gh pr merge 1'", "mine") or ""
+                self.assertIn("包まれた git・gh", why)
+                self.assertNotIn("マージしない", why)
 
     def test_git_chdir_expands_home(self):
         with patch.dict(os.environ, HOME=self.ws):
