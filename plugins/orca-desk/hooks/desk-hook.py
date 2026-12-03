@@ -29,6 +29,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 from datetime import datetime
@@ -112,17 +113,19 @@ SHELL_FUNCTION = re.compile(
 DIRECTORY_COMMANDS = {"cd", "chdir", "pushd", "popd"}
 STDIN_LITERAL = str.maketrans("$`*?[{~", "\x01\x02\x03\x04\x05\x06\x07")
 STDIN_RESTORE = str.maketrans("\x01\x02\x03\x04\x05\x06\x07", "$`*?[{~")
+STDIN_ESCAPE = "\x08"
 
 
 def protect_stdin_word(match):
     token = match[0]
     if token in {r"\;", "';'", '";"'}:
-        return "\0"
+        return (STDIN_ESCAPE if token == r"\;" else "") + "\0"
     if token.startswith("'"):
         return token.translate(STDIN_LITERAL)
     if token.startswith('"'):
         return re.sub(r"\\[$`]|[*?\[{~]", lambda m: m[0][-1].translate(STDIN_LITERAL), token)
-    return token[-1].translate(STDIN_LITERAL)
+    escaped = token[-1].translate(STDIN_LITERAL)
+    return STDIN_ESCAPE + (escaped if escaped != token[-1] else token)
 
 
 def expands_stdin_word(word):
@@ -149,13 +152,13 @@ def segments(command, names=None, scoped=False):
             command = command[:start] + marker + command[end:]
 
     def restore(word):
-        word = word.translate(STDIN_RESTORE)
+        word = word.translate(STDIN_RESTORE).replace(STDIN_ESCAPE, "")
         for marker, value in saved.items():
             word = word.replace(marker, value)
         return word
 
     # shlex が find -exec の \; や ';' を区切りと同じ字にする前に、引数として控える。
-    command = re.sub(r"""'[^']*'|"(?:[^"\\]|\\.)*"|(?<!\S)\\;(?=$|[\s;&|)])|\\[$`*?\[{~]""",
+    command = re.sub(r"""(?<!\S)\\;(?=$|[\s;&|)])|\\.|'[^']*'|"(?:[^"\\]|\\.)*["]""",
                      protect_stdin_word, command)
     try:
         lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
@@ -170,6 +173,9 @@ def segments(command, names=None, scoped=False):
     depth = 0
     from_pipe = False
     pipe_input = None
+    pipe_groups = set()
+    group_starts = []
+    closed_shell_group = False
     job_start = 0
     continued = False
     functions = {left or right for left, right in SHELL_FUNCTION.findall(command)} if scoped else set()
@@ -197,20 +203,39 @@ def segments(command, names=None, scoped=False):
                 if not scoped or persistent or runs_git_gh(words):
                     names.update(n for n, v in prefixes.items()
                                  if not scoped or persistent or not safe_command_env(n, v))
-            if not words and changes_metadata(redirects):
+            if not words and (changes_metadata(redirects) or any(op.startswith("<") for op, _ in redirects)):
                 words = Words(["__redirect__"])
+                words.stdin_group = closed_shell_group
             if words:
                 words.redirects = redirects
                 words.in_subshell = depth > 0 or from_pipe or ends_job
                 words.pipe_input = pipe_input if from_pipe else None
+                words.has_pipe = from_pipe or bool(pipe_groups)
+                words.grouped = depth > 0
                 words.here_expanded = here_expanded
                 out.append(words)
             if seg or tok.strip():
-                from_pipe = tok.rstrip().endswith(("|", "|&")) and not tok.rstrip().endswith("||")
-                pipe_input = printed_shell_input(words, any(map(expands_stdin_word, seg))) if words and from_pipe else None
+                last = tok.rstrip(" \t\r\n(")
+                enters_pipe_group = from_pipe and not seg and all(sep in {"(", "\n"} for sep in separators)
+                from_pipe = enters_pipe_group or (last.endswith(("|", "|&")) and not last.endswith("||"))
+                pipe_input = None
+                if words and from_pipe and separators[0] == "|" and ")" not in separators:
+                    pipe_input = printed_shell_input(
+                        words, any(expands_stdin_word(word) or STDIN_ESCAPE in word for word in seg))
             if seg:
                 continued = False
             for sep in separators:
+                if sep == "(":
+                    group_starts.append(len(out))
+                    if from_pipe:
+                        pipe_groups.add(depth + 1)
+                elif sep == ")":
+                    pipe_groups.discard(depth)
+                    if group_starts:
+                        start = group_starts.pop()
+                        closed_shell_group = any(stdin_receiver(member) for member in out[start:])
+                else:
+                    closed_shell_group = False
                 depth = max(0, depth + {"(": 1, ")": -1}.get(sep, 0))
                 if depth:
                     continue
@@ -666,6 +691,10 @@ class Words(list):
     via = ()
     redirects = ()
     pipe_input = None
+    has_pipe = False
+    grouped = False
+    stdin_group = False
+    wrapped = False
     here_expanded = False
     in_subshell = False
     quoted_review_args = frozenset()
@@ -689,6 +718,7 @@ def strip_wrappers(words, names=None, prefixes=None, scoped=False):
     prefixes = {} if prefixes is None else prefixes
     words = list(words)
     via = []
+    wrapped_command = False
     changed = True
     in_env = False
     while words and changed:
@@ -730,6 +760,7 @@ def strip_wrappers(words, names=None, prefixes=None, scoped=False):
             return with_via(["__unreadable__"], via)  # 名前が \w+ でない代入(シェルや env は代入かコマンドかを別に読む)
         head = os.path.basename(words[0])
         if head in WRAPPERS:
+            wrapped_command = True
             takes, npos = WRAPPERS[head]
             words = words[1:]
             while words and words[0].startswith("-"):
@@ -770,7 +801,9 @@ def strip_wrappers(words, names=None, prefixes=None, scoped=False):
     if words and os.path.basename(words[0]) in GH_ALIASES:
         via.append(os.path.basename(words[0]))
         words = ["gh"] + words[1:]  # 包みの中や前置きのあとでも、gh と同じに判定する
-    return with_via(words, via)
+    result = with_via(words, via)
+    result.wrapped = wrapped_command or bool(via)
+    return result
 
 
 GIT_VALUE_GLOBALS = {"-C", "-c"}
@@ -1677,6 +1710,7 @@ COMMAND_RUNNERS = set(SHELLS) | set(WRAPPERS) | {launcher[0] for launcher in LAU
 """.split())
 SHELL_LONG_FLAGS = {"--norc", "--noprofile", "--login", "--posix", "--noediting"}
 SHELL_LONG_VALUES = {"--rcfile", "--init-file"}
+SHELL_SHORT_FLAGS = set("abcefhiklmnoprstuvxBCEHOPT")
 
 
 def shell_invocation(args):
@@ -1703,6 +1737,8 @@ def shell_invocation(args):
         if not re.fullmatch(r"[-+][A-Za-z]+", arg):
             return "unknown", None, startup
         flags = arg[1:]
+        if not set(flags) <= SHELL_SHORT_FLAGS:
+            return "unknown", None, startup
         command |= "c" in flags
         startup |= arg.startswith("-") and any(flag in flags for flag in "il")
         if "s" in flags:
@@ -1717,65 +1753,27 @@ def shell_invocation(args):
     if stdin or i == len(args):
         return "stdin", None, startup
     script = args[i]
-    if (not script or script == "-" or has_expansion(script) or path_pattern(script)
-            or script.startswith("~") or script.lower().startswith(("/dev/", "/proc/"))):
+    if has_expansion(script) or path_pattern(script) or script.startswith("~"):
+        return "unknown", None, startup
+    if not script or script == "-" or script.startswith(("/dev/", "/proc/")):
         return "stdin", None, startup
     return "script", None, startup
 
 
-def print_escapes(text):
-    escapes = dict(zip("abefnrtv\\", "\a\b\x1b\f\n\r\t\v\\"))
-
-    def decoded(match):
-        value = match[0][1:]
-        if value in escapes:
-            return escapes[value]
-        if value[0] in "xuU":
-            code = int(value[1:], 16)
-            return chr(code) if code <= 0x10ffff else match[0]
-        return chr(int(value, 8) % 256)
-
-    return re.sub(r"\\(?:[abefnrtv\\]|x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|0[0-7]{1,3}|[0-7]{1,3})",
-                  decoded, text)
-
-
 def printed_shell_input(words, expanded):
-    """echo・printf の字面で読める出力を返す。展開や読めない書式には印を付ける。"""
+    """表にある echo・printf の出力だけを字面から読む。"""
     head, *args = words
-    head = os.path.basename(head)
-    if head not in {"echo", "printf"}:
+    if expanded or words.wrapped or words.via or words.grouped or words.redirects:
         return None
-    if expanded:
-        return " ".join(args), True
     if head == "echo":
-        decode = True
-        while args and re.fullmatch(r"-[neE]+", args[0]):
-            for flag in args.pop(0)[1:]:
-                if flag in "eE":
-                    decode = flag == "e"
-        text = " ".join(args)
-        return (print_escapes(text) if decode else text), False
-    if args[:1] == ["--"]:
-        args = args[1:]
-    if not args or args[0] == "-v":
-        return None
-    pattern, *values = args
-    pieces = re.split(r"(%%|%s|%b)", pattern)
-    if any("%" in piece for piece in pieces[::2]):
-        return " ".join(args), True
-    conversions = sum(token != "%%" for token in pieces[1::2])
-    remaining = iter(values)
-    output = []
-    for _ in range(max(1, (len(values) + conversions - 1) // conversions) if conversions else 1):
-        for i, piece in enumerate(pieces):
-            if i % 2 == 0:
-                output.append(print_escapes(piece))
-            elif piece == "%%":
-                output.append("%")
-            else:
-                value = next(remaining, "")
-                output.append(print_escapes(value) if piece == "%b" else value)
-    return "".join(output), False
+        while args and re.fullmatch(r"-n+", args[0]):
+            args = args[1:]
+        if (args and re.fullmatch(r"-[neE]+", args[0])) or any("\\" in arg for arg in args):
+            return None
+        return " ".join(args)
+    if head == "printf" and len(args) == 2 and args[0] in {r"%s\n", "%s\n"} and "\\" not in args[1]:
+        return args[1] + "\n"
+    return None
 
 
 def shell_payloads(words):
@@ -1784,8 +1782,9 @@ def shell_payloads(words):
     args = words[1:]
     if head == "eval":
         return [" ".join(args[1:] if args[:1] == ["--"] else args)]
-    if head == "trap" and args and not args[0].startswith("-"):
-        return args[:1]
+    if head == "trap":
+        args = args[1:] if args[:1] == ["--"] else args
+        return args[:1] if args and not args[0].startswith("-") else []
     if head in {"ssh", "watch"}:
         return [arg for arg in args if not arg.startswith("-")]
     if head in SHELL_NAMES:
@@ -2184,26 +2183,27 @@ def strip_heredocs(command, shell_inputs=None):
         for m in heredoc_starts(line, state):
             parts = segments(line[:m.start()]) or []
             words = parts[-1] if parts else []
-            shell_stdin = bool(words and stdin_shell(words))
+            receiver = stdin_receiver(words) if words else None
             marker = None
-            if shell_stdin and shell_inputs is not None:
+            if receiver and shell_inputs is not None:
                 marker = f"__orca_shell_input_{len(texts)}__"
                 while marker in command:
                     marker += "_"
                 replacements.append((m.start(), m.end(), "<<" + marker))
-            texts.append([shell_stdin, "", not m.group(2), marker])
+            texts.append([receiver, "", not m.group(2), marker])
             waiting.append((m.group(1) == "-", m.group(3), len(texts) - 1))
         for start, end, replacement in reversed(replacements):
             line = line[:start] + replacement + line[end:]
         out.append(line)
     bodies = []
-    for shell_stdin, text, expands, marker in texts:
-        expanded_input = shell_stdin and expands and bool(re.search(r"(?<!\\)(?:\\\\)*[$`]", text))
+    for receiver, text, expands, marker in texts:
+        expanded_input = expands and bool(re.search(r"(?<!\\)(?:\\\\)*[$`]", text))
+        literal = receiver == "literal" and not expanded_input
         if marker is not None:
-            shell_inputs[marker] = (text, expanded_input)
-            if not expanded_input:
+            shell_inputs[marker] = (text, not literal)
+            if literal:
                 continue
-        if shell_stdin and not expanded_input:
+        if literal:
             bodies.append(text)
         elif expands:
             subs = substitutions(text, quotes=False)
@@ -2253,8 +2253,10 @@ def substitutions(command, quotes=True, spans=None):
     return out
 
 
-def judged(command, cwd, unsafe_env=False):
+def judged(command, cwd, unsafe_env=False, whole_command=None):
     """区切りごとの (語の列, 判定, 理由) を返す。cd は追い、コマンド置換の中も見る。読めなければ None。"""
+    if whole_command is None:
+        whole_command = command
     shell_inputs = {}
     command, bodies = strip_heredocs(command, shell_inputs)
     segs = segments(command)
@@ -2263,14 +2265,14 @@ def judged(command, cwd, unsafe_env=False):
         return None
     out = []
     for body in bodies:
-        inner = judged(body, cwd, unsafe_env)
+        inner = judged(body, cwd, unsafe_env, whole_command)
         if inner is None:
             return None
         for part, _, _ in inner:
             part.in_subshell = True
         out.extend(inner)
     for body in subs:
-        inner = judged(body, cwd, unsafe_env)
+        inner = judged(body, cwd, unsafe_env, whole_command)
         if inner is None:
             return None
         for part, _, _ in inner:
@@ -2293,7 +2295,7 @@ def judged(command, cwd, unsafe_env=False):
         part = Words(via + [head] + words[1:])
         part.redirects = words.redirects
         part.in_subshell = words.in_subshell
-        part.auto_cd = auto_cd(words)
+        part.auto_cd = auto_cd(words, cwd)
         if head == "gh" and gh_sub(words) == ("pr", "review") and any(map(has_expansion, words[1:])):
             part.quoted_review_args = quoted_review_args(command, words[1:])
         if head == "gh" and gh_sub(words) == ("api",) and graphql_route(api_route(api_endpoint(words))):
@@ -2301,12 +2303,12 @@ def judged(command, cwd, unsafe_env=False):
         out.append((part, verdict, why))
         supplied = stdin_payload(words, shell_inputs)
         if supplied:
-            inner = judged_stdin(supplied, cwd, unsafe_env)
+            inner = judged_stdin(supplied, cwd, unsafe_env, whole_command)
             if inner is None:
                 return None
             out.extend(inner)
         for payload in shell_payloads(words):
-            inner = judged(payload, cwd, unsafe_env)
+            inner = judged(payload, cwd, unsafe_env, whole_command)
             if inner is None:
                 return None
             context = "__via__:shell " + json.dumps(part, ensure_ascii=False)
@@ -2322,44 +2324,64 @@ def source_from_stdin(words):
             and (words[1] == "/dev/stdin" or words[1].startswith(("/dev/fd/", "/proc/"))))
 
 
-def stdin_shell(words):
-    if source_from_stdin(words):
-        return True
+def stdin_receiver(words):
+    """標準入力を読む入口のうち、表のシェルだけを literal とする。"""
+    if words.stdin_group or source_from_stdin(words):
+        return "opaque"
     head = os.path.basename(words[0])
     if head in SHELL_NAMES:
-        return shell_invocation(words[1:])[0] in {"stdin", "unknown"}
-    if head in COMMAND_RUNNERS and not read_only_wrapped(words):
-        for i, word in enumerate(words[1:], 1):
-            if os.path.basename(word) in SHELL_NAMES:
-                return shell_invocation(words[i + 1:])[0] in {"stdin", "unknown"}
-    return False
+        mode, _, startup = shell_invocation(words[1:])
+        if mode == "script":
+            return None
+        if mode == "stdin" and not startup and not words.wrapped and not words.via and not words.grouped:
+            return "literal"
+        return "opaque"
+    if head in {"su", "ssh", "script"}:
+        return "opaque"
+    if head in {"sudo", "doas"} and any(
+            arg in {"--shell", "--login"} or re.fullmatch(r"-[EHknSbis]*[si][EHknSbis]*", arg)
+            for arg in words[1:]):
+        return "opaque"
+    if head in COMMAND_RUNNERS and not read_only_wrapped(words) and any(
+            os.path.basename(word) in SHELL_NAMES for word in words[1:]):
+        return "opaque"
+    return None
 
 
 def stdin_payload(words, shell_inputs=None):
-    if not stdin_shell(words):
-        return None
+    receiver = stdin_receiver(words)
     for op, value in reversed(words.redirects):
-        if op.startswith("<"):
-            if op == "<<<":
-                return value, words.here_expanded
-            return (shell_inputs or {}).get(value) if op == "<<" else None
-    return words.pipe_input
+        if not op.startswith("<"):
+            continue
+        heredoc = (shell_inputs or {}).get(value) if op == "<<" else None
+        if heredoc is not None:
+            return heredoc
+        if receiver:
+            return (value, words.here_expanded or receiver != "literal") if op == "<<<" else ("", True)
+        return None
+    if receiver and words.has_pipe:
+        if receiver == "literal" and words.pipe_input is not None:
+            return words.pipe_input, False
+        return "", True
+    return None
 
 
 def uncertain_stdin(text):
     part = Words(["__stdin_shell__", text])
     if mentions_gh_operation(text, "merge"):
         return part, "never", MERGE_NEVER
-    if mentions_gh_operation(text, "review"):
+    if mentions_gh_operation(text, "review", stdin=True):
         return part, "never", APPROVE_NEVER
     return part, "ask-up", "シェルに標準入力で渡す中身を確かめられない"
 
 
-def judged_stdin(supplied, cwd, unsafe_env):
+def judged_stdin(supplied, cwd, unsafe_env, whole_command):
     text, expanded = supplied
-    if expanded or expands_risky(text):
+    if expanded:
+        return [uncertain_stdin(whole_command)] if mentions_git_gh(whole_command) else []
+    if expands_risky(text):
         return [uncertain_stdin(text)]
-    inner = judged(text, cwd, unsafe_env)
+    inner = judged(text, cwd, unsafe_env, whole_command)
     if inner is None:
         return None
     out = []
@@ -2374,11 +2396,21 @@ def judged_stdin(supplied, cwd, unsafe_env):
     return out
 
 
-def auto_cd(words):
-    return len(words) == 1 and (words[0] == ".." or words[0].startswith(("../", "./", "/", "~/")))
+def auto_cd(words, cwd):
+    if len(words) != 1 or not (words[0] == ".." or words[0].startswith(("../", "./", "/", "~/"))):
+        return False
+    path = os.path.expanduser(words[0])
+    if path.endswith("/") or ((cwd is None or path.startswith("~")) and not os.path.isabs(path)):
+        return True
+    try:
+        return stat.S_ISDIR(os.stat(os.path.join(cwd or "", path)).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
 
 
-def env_words(command, scoped=False):
+def env_words(command, scoped=False, cwd=None):
     """(触る環境変数の名前, git・gh を流すか, cd するか)。読めなければ None。
 
     scoped ではシェルの前置き代入の効く区切りだけを見る。控えとの照合では全区切りの名前を見る。
@@ -2410,20 +2442,20 @@ def env_words(command, scoped=False):
         runs = runs or runs_git_gh(words)
         if head in ("source", ".") and len(words) > 1 and not source_from_stdin(words):
             names.add(SOURCED + words[1])
-        if head in DIRECTORY_COMMANDS or auto_cd(words):
+        if head in DIRECTORY_COMMANDS or auto_cd(words, cwd):
             moved = True
         payloads = shell_payloads(words)
         supplied = stdin_payload(words)
         if supplied and not supplied[1]:
             payloads.append(supplied[0])
         for payload in payloads:
-            inner = env_words(payload, scoped)
+            inner = env_words(payload, scoped, cwd)
             if inner:
                 names |= inner[0]
                 runs = runs or inner[1]
                 moved = moved or inner[2]
     for body in bodies + subs:
-        inner = env_words(body, scoped)
+        inner = env_words(body, scoped, cwd)
         if inner is None:
             return None
         names |= inner[0]
@@ -2438,7 +2470,7 @@ def risky_env(command, cwd=None):
     包みの --env-file と source するファイルは、作業場所から開いて名前を見る。読めないコマンドは judged が先に
     断るので、ここでは当てない。
     """
-    got = env_words(command, scoped=True)
+    got = env_words(command, scoped=True, cwd=cwd)
     if not got or not got[1]:
         return set()
     names = set()
@@ -3357,8 +3389,9 @@ def approval_reason(part, words):
     return ""
 
 
-def mentions_gh_operation(text, operation):
-    for segment in re.split(r"[;&|()\n`]+", command_text(text)):
+def mentions_gh_operation(text, operation, stdin=False):
+    separators = r"[;&|\n`]+" if stdin and operation == "review" else r"[;&|()\n`]+"
+    for segment in re.split(separators, command_text(text)):
         if operation == "merge" and GRAPHQL_MERGE.search(segment):
             return True
         words = segment.split()
@@ -3369,14 +3402,30 @@ def mentions_gh_operation(text, operation):
             gh = ["gh"] + words[i:]
             if word == "pr":
                 if gh_sub(gh) == ("pr", operation):
+                    if stdin and operation == "review":
+                        modes, unreadable, _, expanded = review_reopen_options(gh)
+                        if not (unreadable or expanded or "a" in modes) and modes.intersection({"c", "r"}):
+                            continue
                     return True
                 continue
             route = api_route(api_endpoint(gh))
             if operation == "merge":
                 if re.search(r"/merges?(?:/|$)", route):
                     return True
-            elif re.search(r"/reviews(?:/|$)", route, re.I) or GRAPHQL_REVIEW.search(segment) or graphql_route(route):
-                return True
+            else:
+                if re.search(r"/reviews(?:/|$)", route, re.I) and (not stdin or approving_rest(gh, api_endpoint(gh))):
+                    return True
+                if graphql_route(route):
+                    if not stdin or hidden_body(gh) or has_expansion(segment):
+                        return True
+                    if GRAPHQL_REVIEW.search(segment):
+                        if not re.search(r"\bevent\s*:\s*(?:COMMENT|REQUEST_CHANGES)\b", segment) or re.search(
+                                r"\bAPPROVE\b", segment, re.I):
+                            return True
+                    elif not re.search(r"\bquery=(?:query|mutation)\s*(?:\{|[A-Za-z_(])", segment):
+                        return True
+                elif not stdin and GRAPHQL_REVIEW.search(segment):
+                    return True
     return False
 
 
@@ -3420,7 +3469,7 @@ def outward_parts(command, cwd):
     if parts is None:
         return [["__raw__", command.strip()]]  # 読めないコマンドは、控えと字面で比べる
     out = [w for w, verdict, _ in parts if verdict != "ok"]
-    got = env_words(command)
+    got = env_words(command, cwd=cwd)
     if out and got and got[0]:
         # 環境変数を触るなら、値(GH_TOKEN=$(ghtkn get …) の app、GH_CONFIG_DIR=… の場所)ごと字面で比べる。
         # 承認と違うトークンやログインで流すのを別と見るため

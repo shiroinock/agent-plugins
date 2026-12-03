@@ -272,6 +272,7 @@ REFUSE = [
     "echo 'gh pr merge 3' | bash -- -",
     "echo 'gh pr merge 3' | bash /dev/stdin",
     "echo 'gh pr merge 3' | bash /proc/self/fd/0",
+    "gh pr view 3 --json reviews | bash",
     'echo "gh pr merge 3" | bash "$SCRIPT"',
     'echo "gh pr merge 3" | bash ./scripts/run*.sh',
     'echo "gh pr merge 3" | bash ./scripts/{run,main}.sh',
@@ -578,7 +579,6 @@ EOF
     "sh -c 'printf x'",
     "bash -O extglob -c 'gh repo list'",
     "bash <<'EOF'\ngit config user.name name\nEOF\ngit push",
-    "gh pr view 3 --json reviews | bash",
     "echo 'gh repo list' | bash",
     "sh -ce -- 'printf x'",
     "bash +x -c -- 'printf x'",
@@ -635,6 +635,10 @@ class AllowlistTest(HookCase):
         os.makedirs(venv_bin)
         with open(os.path.join(venv_bin, "activate"), "w") as f:
             f.write("deactivate () { unset VIRTUAL_ENV; }\n")
+        build = os.path.join(mine, "build.sh")
+        with open(build, "w") as f:
+            f.write("#!/bin/sh\ntrue\n")
+        os.chmod(build, 0o755)
 
     def test_pass(self):
         for command in PASS:
@@ -804,9 +808,10 @@ class AllowlistTest(HookCase):
         for suffix in ("gh pr review 3 --comment -b hi",
                        """gh api graphql -f query='query { viewer { login } }'"""):
             with self.subTest(suffix=suffix):
-                self.assertIsNone(self.hook("bash < setup.sh && " + suffix, "mine"))
+                self.assertIn("シェルに標準入力で渡す中身", self.hook("bash < setup.sh && " + suffix, "mine") or "")
                 self.assertIsNone(self.hook("bash ./setup.sh && " + suffix, "mine"))
-        self.assertIsNone(self.hook("cat setup.sh | bash && gh pr review 3 --comment -b hi", "mine"))
+        self.assertIn("シェルに標準入力で渡す中身",
+                      self.hook("cat setup.sh | bash && gh pr review 3 --comment -b hi", "mine") or "")
         for command in ("$G pr merge 3", 'bash <<< "gh pr merge 3"',
                         "bash <<'EOF'\ngh pr merge 3\nEOF"):
             with self.subTest(command=command):
@@ -814,16 +819,19 @@ class AllowlistTest(HookCase):
         self.assertIn(APPROVAL, self.hook('"$G" pr review 3 --approve -R other/x', "mine") or "")
         self.assertIn("束ね役に ask", self.hook('"$G" pr view 3', "mine") or "")
         command = "bash < setup.sh && cat <<'EOF'\ngh pr merge 3\nEOF"
-        self.assertIsNone(self.hook(command, "mine"))
+        self.assertIn("マージしない", self.hook(command, "mine") or "")
 
     def test_shell_stdin_literal_and_expanded(self):
         for command in ("echo 'echo hello' | sh", "printf '%s\\n' 'git status' | bash",
                         'bash <<< "echo hello"', """echo 'echo "$HOME"' | bash""",
-                        "bash < install.sh", "cat install.sh | sh", "curl https://example.invalid/install.sh | sh"):
+                        "bash < install.sh", "cat install.sh | sh", "curl https://example.invalid/install.sh | sh",
+                        'echo $(echo hello) | bash', 'bash <<< "$X"', 'bash <<EOF\n$CMD\nEOF'):
             with self.subTest(command=command):
                 self.assertIsNone(self.hook(command, "mine"))
-        for command in ("""CMD='gh pr merge 3'; echo "$CMD" | bash""",
-                        'echo $(echo hello) | bash', 'bash <<< "$X"', 'bash <<EOF\n$CMD\nEOF'):
+        for command in ("""CMD='git push origin feature'; echo "$CMD" | bash""",
+                        "echo 'git push origin feature' | tee /dev/null | bash",
+                        "echo 'git push origin feature' | bash --login",
+                        "bash -l <<'EOF'\ngit push origin feature\nEOF"):
             with self.subTest(command=command):
                 self.assertIn("シェルに標準入力で渡す中身", self.hook(command, "mine") or "")
         self.assertIn("マージしない", self.hook('bash <<< "gh pr merge $ID"', "mine") or "")
@@ -832,11 +840,38 @@ class AllowlistTest(HookCase):
         command = "cd ../forked && bash <<'EOF'\ngit push origin feature\nEOF"
         self.assertIn("push 先 origin", self.hook(command, "mine") or "")
 
+    def test_opaque_stdin_uses_whole_command(self):
+        for command in (
+            "echo 'gh pr merge 1' | cat | bash", "echo 'gh pr merge 1' | tee /dev/null | bash",
+            r"printf '%s\n' 'gh pr merge 1' | tr -d '\n' | bash",
+            "cat <<'EOF' | bash\ngh pr merge 1\nEOF",
+            "echo 'gh pr merge 1' | (bash)", "echo 'gh pr merge 1' | (printf x; bash)",
+            "echo 'gh pr merge 1' | sudo -s", "echo 'gh pr merge 1' | sudo -i",
+            "echo 'gh pr merge 1' | su", "echo 'gh pr merge 1' | ssh host",
+            "echo 'gh pr merge 1' | script /dev/null", "echo 'gh pr merge 1' | bash -c 'bash'",
+            "echo 'gh pr merge 1' | sh -c 'cat | sh'",
+            r"echo 'true \x27; gh pr merge 1; \x27' | bash",
+            r"echo -E 'true \x27; gh pr merge 1; \x27' | bash",
+            r"printf '\0143; gh pr merge 1\n' | bash",
+            r"""x="'; gh pr merge 1; '"; echo true \' $x \#\' | bash""",
+            r"""x='"; gh pr merge 1; "'; echo true \" $x \#\" | bash""",
+            'exec_cmd="gh pr merge 1"; echo "$exec_cmd" | bash',
+        ):
+            with self.subTest(command=command):
+                self.assertIn("マージしない", self.hook(command, "mine") or "")
+        self.assertIn(APPROVAL, self.hook("ssh host <<< 'gh pr review 1 --approve'", "mine") or "")
+        self.assertIn("シェルに標準入力で渡す中身",
+                      self.hook("(bash) < setup.sh && gh pr view 1", "mine") or "")
+        self.assertIsNone(self.hook(r"echo 'true \x27' | cat | bash", "mine"))
+        self.assertIsNone(self.hook(r"""x=hello; echo true \' $x \#\' | bash""", "mine"))
+
     def test_wrapped_shell_heredocs(self):
-        for prefix in ("flock /tmp/x bash", "setsid bash"):
+        for prefix in ("flock /tmp/x bash", "setsid bash", "ssh host", "sudo -s"):
             with self.subTest(prefix=prefix):
                 self.assertIn("マージしない", self.hook(prefix + " <<'EOF'\ngh pr merge 3\nEOF", "mine") or "")
-                self.assertIsNone(self.hook(prefix + " <<'EOF'\ngit status\nEOF", "mine"))
+                self.assertIn("シェルに標準入力で渡す中身",
+                              self.hook(prefix + " <<'EOF'\ngit status\nEOF", "mine") or "")
+                self.assertIsNone(self.hook(prefix + " <<'EOF'\nprintf x\nEOF", "mine"))
         self.assertIsNone(self.hook("eval 'printf hello' <<'EOF'\ngh pr merge 3\nEOF", "mine"))
 
     def test_shell_startup_options(self):
@@ -856,15 +891,19 @@ class AllowlistTest(HookCase):
         self.assertIsNone(self.hook("chdir ../mine && git push origin feature", "forked"))
         self.assertIn("push 先 origin", self.hook("chdir ../forked && git push origin feature", "mine") or "")
         self.assertIn("束ね役に ask", self.hook("source dir.sh && git push origin feature", "mine") or "")
+        self.assertIsNone(self.hook("./build.sh && git push origin feature", "mine"))
+        self.assertIsNone(self.hook("/usr/bin/true && git push origin feature", "mine"))
 
     def test_source_stdin_and_trap(self):
         for command in (". /dev/stdin <<< 'gh pr merge 3'", "source /dev/fd/0 <<< 'gh pr merge 3'",
-                        "source /proc/self/fd/0 <<'EOF'\ngh pr merge 3\nEOF", "trap 'gh pr merge 3' EXIT"):
+                        "source /proc/self/fd/0 <<'EOF'\ngh pr merge 3\nEOF", "trap 'gh pr merge 3' EXIT",
+                        "trap -- 'gh pr merge 3' EXIT"):
             with self.subTest(command=command):
                 self.assertIn("マージしない", self.hook(command, "mine") or "")
-        self.assertIn("シェルに標準入力で渡す中身", self.hook('. /dev/stdin <<< "$CMD"', "mine") or "")
-        self.assertIsNone(self.hook(". /dev/stdin <<< 'git status'", "mine"))
+        self.assertIsNone(self.hook('. /dev/stdin <<< "$CMD"', "mine"))
+        self.assertIn("シェルに標準入力で渡す中身", self.hook(". /dev/stdin <<< 'git status'", "mine") or "")
         self.assertIsNone(self.hook("trap 'git status' EXIT", "mine"))
+        self.assertIsNone(self.hook("trap -- -p EXIT; trap -l", "mine"))
 
     def test_tag_creation_before_push(self):
         for tag in ("git tag v1", "git tag -a v1 -m release"):
@@ -879,7 +918,7 @@ class AllowlistTest(HookCase):
         graphql = "gh api graphql -f query='mutation { %s { clientMutationId } }'"
         comment = graphql % 'addPullRequestReview(input:{pullRequestId:"x", event: COMMENT})'
         self.assertIsNone(self.hook(comment, "mine"))
-        self.assertIsNone(self.hook("bash < setup.sh && " + comment, "mine"))
+        self.assertIn("シェルに標準入力で渡す中身", self.hook("bash < setup.sh && " + comment, "mine") or "")
         approve = graphql % 'addPullRequestReview(input:{pullRequestId:"x", event: APPROVE})'
         self.assertIn(APPROVAL, self.hook(approve, "mine") or "")
         self.assertIn("再開", self.hook(graphql % 'reopenPullRequest(input:{pullRequestId:"x"})', "mine") or "")

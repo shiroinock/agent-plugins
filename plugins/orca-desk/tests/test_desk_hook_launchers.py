@@ -159,8 +159,8 @@ REFUSE = [
     ("nix run nixpkgs#$PKG -- repo sync me/mine --repo x/gh", "包み"),
     ("mise x gh@2 gh repo sync me/mine", "包み"),
     # 標準入力のコマンドを流す(--command の無い nix shell・nix develop・nix-shell)
-    ("echo 'gh repo sync me/mine' | nix shell nixpkgs#gh", "gh repo sync"),
-    ("echo 'git push origin main' | nix develop", "既定ブランチ"),
+    ("echo 'gh repo sync me/mine' | nix shell nixpkgs#gh", "標準入力"),
+    ("echo 'git push origin main' | nix develop", "標準入力"),
     # 包みと出し先を変える環境変数
     ("GH_REPO=other/theirs nix run nixpkgs#gh -- pr view 3", "GH_REPO"),
     ("nix develop -u GH_REPO -c gh pr view 3", "GH_REPO"),
