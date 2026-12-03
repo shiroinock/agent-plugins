@@ -245,7 +245,7 @@ MENTIONS_GIT_GH = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(sorted(map(re.esc
 
 def wrapped(words):
     """中身を確かめられない包み。git・gh が出てくれば上げる印(__wrapped__)を、出てこなければ包みのまま返す。"""
-    if any(MENTIONS_GIT_GH.search(w) for w in words[1:]):
+    if mentions_git_gh(" ".join(words[1:])) or any(MENTIONS_GIT_GH.search(w) for w in words[1:]):
         return ["__wrapped__"] + words
     return words
 
@@ -359,6 +359,11 @@ def file_names(mark, cwd, moved):
         return {UNKNOWN_ENV}
     names = set()
     for line in lines:
+        # シェルでは引用・エスケープの外で、語の先頭に出た # からがコメント。
+        for token in re.finditer(r"""\\.|'[^']*'|"(?:[^"\\]|\\.)*"|[ \t]+#""", line):
+            if token[0][0] in " \t":
+                line = line[:token.start()]
+                break
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         # 行をまたぐ引用や継続、コマンドとプロセスの置換は評価しない。
@@ -543,10 +548,25 @@ def safe_env_name(name):
 # 引数の名前の変数を触る組み込み(export -n・unset・read・printf -v なども、効き方は見分けずに上げる)。
 SETS_VARS = {"export", "declare", "typeset", "local", "readonly", "unset", "read", "printf", "mapfile", "readarray",
              "getopts", "let"}
-# コマンドの語としての git・gh(x.git や github のような語の一部には当てない)。
-GIT_GH_RE = re.compile(r"(?:^|[\s;&|(`/'\"])(?:gh-upstream|gh|git)(?=$|[\s;&|)`'\"])")
 # gh と同じ判定にかける別名(dotfiles の gh-upstream は、gh の OAuth のログインで流す gh)。
 GH_ALIASES = {"gh-upstream"}
+GH_NAMES = {"gh"} | GH_ALIASES
+GIT_GH_NAMES = {"git"} | GH_NAMES
+
+
+def command_text(text):
+    """包みの中で引用符・バックスラッシュ・行継ぎに分かれた語も照合する。"""
+    text = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", text)
+    return text.translate(str.maketrans("", "", "\\'\""))
+
+
+def argument_names(text):
+    """包みの中の字面を語に分け、パスがあれば末尾だけを見る。"""
+    return {os.path.basename(word) for word in re.split(r"[\s;&|()<>`]+", command_text(text)) if word}
+
+
+def mentions_git_gh(text):
+    return bool(GIT_GH_NAMES & argument_names(text))
 
 
 class Words(list):
@@ -1440,14 +1460,19 @@ GH_LABELS = {("pr", "create"), ("pr", "edit"), ("issue", "create"), ("issue", "e
 SHELL_NAMES = ("bash", "sh", "zsh", "dash", "ksh", "fish")
 # 引数の文字列をコマンドとして読むもの。その文字列も、コマンドとして判定する。
 RUNS_STRINGS = SHELL_NAMES + ("eval", "ssh", "watch")
-# 引数や標準入力をコマンドとして流すもの。
+# heredoc の本文をコマンドとして読める入口。
 SHELLS = SHELL_NAMES + ("eval", "xargs", "sudo", "exec", "watch", "parallel", "ssh", "source", ".")
 
 
 def runs_git_gh(words):
     head = os.path.basename(words[0])
-    return head in {"git", "gh", "__wrapped__"} or (
-        head in SHELLS and bool(GIT_GH_RE.search(" ".join(words[1:]))))
+    return head in GIT_GH_NAMES | {"__wrapped__"} or opaque_git_gh(words)
+
+
+def opaque_git_gh(words):
+    """包みを外したあとにも、実行されうる git・gh が引数に残る区切り。"""
+    head = os.path.basename(words[0])
+    return head not in GIT_GH_NAMES and not reads_or_reports(head, words[1:]) and mentions_git_gh(" ".join(words[1:]))
 
 
 def gh_sub_at(words):
@@ -1513,7 +1538,7 @@ def selector_repos(args):
 
 
 def check_reopen(words, cwd):
-    _, unreadable, repos = review_reopen_options(words, reopen=True)
+    _, unreadable, repos, _ = review_reopen_options(words, reopen=True)
     if unreadable:
         return "ask-up", "gh pr・issue reopen のオプションが表に無いか、値を確かめられない"
     if not all_own(repos + list(default_repos(cwd))):
@@ -1530,18 +1555,22 @@ def review_reopen_options(words, reopen=False):
     long_flags = {"--help"} if reopen else REVIEW_LONG_FLAGS
     long_values = REOPEN_LONG_VALUES if reopen else REVIEW_LONG_VALUES
     modes, unreadable, repos, pos, i = set(), False, [], [], 0
+    expanded = False
     while i < len(args):
         w = args[i]
         i += 1
         if w == "--":
             pos.extend(args[i:])
+            expanded |= any(map(has_expansion, args[i:]))
             break
         if not w.startswith("-") or w == "-":
             pos.append(w)
+            expanded |= has_expansion(w)
             continue
         if w.startswith("--"):
             name, eq, value = w.partition("=")
             if name in long_flags:
+                expanded |= has_expansion(w)
                 if eq and value not in PFLAG_TRUE | PFLAG_FALSE:
                     unreadable = True
                 opt = long_flags[name] if not reopen else "h"
@@ -1578,6 +1607,8 @@ def review_reopen_options(words, reopen=False):
         if opt is None:
             unreadable = True
             continue
+        if opt not in {"b", "F"}:
+            expanded |= has_expansion(w)
         if not eq:
             if i == len(args):
                 unreadable = True
@@ -1587,11 +1618,12 @@ def review_reopen_options(words, reopen=False):
                 i += 1
         if opt == "R":
             repos.append(repo_of_flag(value))
-    return modes, unreadable, repos + selector_repos(pos)
+            expanded |= has_expansion(value)
+    return modes, unreadable, repos + selector_repos(pos), expanded
 
 
 def check_review(words, cwd, unsafe_env):
-    modes, unreadable, repos = review_reopen_options(words)
+    modes, unreadable, repos, _ = review_reopen_options(words)
     if "a" in modes and (unsafe_env or not all_own(repos + list(default_repos(cwd)))):
         return "never", APPROVE_NEVER
     if unreadable:
@@ -1608,7 +1640,7 @@ def classify(words, cwd, unsafe_env=False):
         return "ask-up", "nix・npx などの包み越しの git・gh は、流すコマンドを確かめられない"
     if has_expansion(words[0]) or (head in RUNS_STRINGS and any(map(has_expansion, words[1:]))):
         return "ask-up", "コマンド名かシェルに渡す文字列が展開されるため、中身を確かめられない"
-    if head in SHELLS and GIT_GH_RE.search(" ".join(words[1:])):
+    if opaque_git_gh(words):
         return "ask-up", "シェルや xargs などに包まれた git・gh は中身を確かめられない"
     if head == "git":
         return git_verdict(words, cwd)
@@ -1820,7 +1852,7 @@ def reads_stdin(words):
 
 def stdin_shell(command, cwd=None):
     return any(os.path.basename(w[0]) in SHELL_NAMES and reads_stdin(w)
-               for w in segments(strip_heredocs(command)[0]) or []) and bool(GIT_GH_RE.search(command))
+               for w in segments(strip_heredocs(command)[0]) or []) and mentions_git_gh(command)
 
 
 def env_words(command, scoped=False):
@@ -2239,6 +2271,8 @@ SAFE_VALUE_SUBS = {("pr", "create"), ("pr", "edit"), ("pr", "comment"), ("pr", "
 
 
 def gh_safe_value_opts(sub):
+    if sub == ("pr", "review"):
+        return {"-b", "--body", "-F", "--body-file"}
     if sub in REOPEN_SUBS:
         return {"-c", "--comment"}
     if sub not in SAFE_VALUE_SUBS:
@@ -2248,6 +2282,12 @@ def gh_safe_value_opts(sub):
     if sub in (("pr", "close"), ("issue", "close")):
         return SAFE_VALUE_OPTS - {"--template"}
     return SAFE_VALUE_OPTS - {"--template", "-c"}
+
+
+def gh_value_opts(sub):
+    if sub == ("pr", "review"):
+        return set(REVIEW_LONG_VALUES) | {"-" + letter for letter in REVIEW_VALUES}
+    return GH_VALUE_OPTS | gh_safe_value_opts(sub)
 
 
 def splits_words(text):
@@ -2281,8 +2321,7 @@ def expands_risky(command, cwd=None):
     SAFE_VALUE_OPTS の値でも、読むだけのサブコマンドの引数でもないときに当てる。
     """
     # 入口は、引用符と行の継ぎを外した字面で見る(`g''h`・`g"h"`・`g\<改行>h` も bash は gh と読む)
-    plain = re.sub(r"[\"'\\]", "", re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", command))
-    if not (GIT_GH_RE.search(plain) or MENTIONS_GIT_GH.search(plain)):
+    if not (mentions_git_gh(command) or MENTIONS_GIT_GH.search(command_text(command))):
         return False
     # 引用符の外の字面。空白の無い引用(`'setopt'`・`"set"`)と \ は外して名前として読む
     unquoted = re.sub(r"\\(.)", r"\1", re.sub(r"'([^'\s]*)'|\"([^\"\s]*)\"", r"\1\2", command))
@@ -2360,10 +2399,11 @@ def expands_risky(command, cwd=None):
         # 硬い柵のある repo edit では飛ばさず、--template は値を取る create のときだけ飛ばす
         # そのため、安全な値として飛ばすのは、本文・題・jq を取ると分かっているサブコマンドだけにする。-c は close の --comment だけ
         safe = gh_safe_value_opts(sub)
+        values = gh_value_opts(sub)
         j = last + 1
         while j < len(rest):
             w = rest[j]
-            if w[0] in GH_VALUE_OPTS - safe and not w[2]:
+            if w[0] in values - safe and not w[2]:
                 j += 1  # 次の語はこのオプションの値。値そのものは下の判定にかける(安全なオプションの名前でも)
                 if j < len(rest) and rest[j][2] and (rest[j][3] or rest[j][0].startswith("-")):
                     return True
@@ -2378,6 +2418,11 @@ def expands_risky(command, cwd=None):
             if sub in REOPEN_SUBS and w[0].startswith("-c") and len(w[0]) > 2:
                 j += 1  # `-c"$MSG"`: -c は後続の文字をコメント値にする
                 continue
+            if sub == ("pr", "review"):
+                body = re.fullmatch(r"-[acrh]*[bF](.*)", w[0], re.S)
+                if body:
+                    j += 1 if body[1] else 2
+                    continue
             if w[2] and (w[3] or w[0].startswith("-")):
                 return True
             j += 1
@@ -2391,9 +2436,17 @@ BRANCH_CHANGERS = ("set-upstream-to", "unset-upstream", "move", "copy", "track")
 SUBMODULE_CHANGERS = {"add", "update", "init", "set-url", "set-branch", "sync"}
 READ_ONLY_COMMANDS = set("""
     cat less head tail grep rg ls stat file wc test [ echo printf diff cmp
-    find fd tree du realpath readlink basename dirname
+    find fd tree du realpath readlink basename dirname which type
 """.split())
 FIND_ACTIONS = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
+
+
+def reads_or_reports(head, args):
+    if head == "find":
+        return not FIND_ACTIONS.intersection(args)
+    if head == "orca":
+        return args[:2] in (["orchestration", "ask"], ["orchestration", "send"], ["orchestration", "reply"])
+    return head in READ_ONLY_COMMANDS
 
 
 def changes_git_state(sub, args):
@@ -2447,7 +2500,7 @@ def changes_metadata(redirects):
 def gh_has_metadata_args(words, sub):
     """既知の本文・コメントなどの値を、作業場所やファイルのパスとして見ない。"""
     safe = gh_safe_value_opts(sub)
-    takes_value = GH_VALUE_OPTS | safe
+    takes_value = gh_value_opts(sub)
     args = iter(words[1:])
     for word in args:
         if word == "--":
@@ -2490,8 +2543,8 @@ def retargets_push(command, cwd=None):
                 writes |= sub == "push"
         elif head in ("cd", "pushd"):
             moved |= any(has_expansion(word) or ".git" in word.split("/") for word in inner[1:])
-        elif head not in READ_ONLY_COMMANDS or (head == "find" and FIND_ACTIONS.intersection(inner[1:])):
-            moved |= any(map(metadata_path, inner[1:]))
+        elif not reads_or_reports(head, inner[1:]):
+            moved |= any(metadata_path(word) or has_expansion(word) for word in inner[1:])
     return moved and writes
 
 
@@ -2507,17 +2560,14 @@ WHOLE_CHECKS = (
 def possible_approval(part, graphql_expanded):
     words = [word for word in part if not word.startswith("__via__:")]
     head = words[0]
-    if head in SHELLS or head == "__wrapped__":
-        text = " ".join(words[1:])
-        return bool(re.search(
-            r"(?<![\w-])(?:review|reviews|addPullRequestReview|submitPullRequestReview|graphql)(?![\w-])", text, re.I)
-            and re.search(r"(?<![\w-])gh(?:-upstream)?(?![\w-])", text))
+    if opaque_git_gh(words):
+        return mentions_approval(" ".join(words[1:]))
     if head != "gh":
         return False
     sub = gh_sub(words)
     if sub == ("pr", "review"):
-        modes, unreadable, _ = review_reopen_options(words)
-        return unreadable or "a" in modes or not modes.intersection({"c", "r"}) or any(map(has_expansion, words[1:]))
+        modes, unreadable, _, expanded = review_reopen_options(words)
+        return unreadable or "a" in modes or not modes.intersection({"c", "r"}) or expanded
     if sub == ("api",):
         route = api_route(api_endpoint(words))
         if graphql_route(route):
@@ -2525,6 +2575,12 @@ def possible_approval(part, graphql_expanded):
                     or bool(GRAPHQL_REVIEW.search(" ".join(words))))
         return possible_rest_review(route) and approving_rest(words)
     return False
+
+
+def mentions_approval(text):
+    return bool(argument_names(text) & GH_NAMES and re.search(
+        r"(?<![\w-])(?:review|reviews|addPullRequestReview|submitPullRequestReview|graphql)(?![\w-])",
+        command_text(text), re.I))
 
 
 def task_bash(command, cwd):
@@ -2536,13 +2592,15 @@ def task_bash(command, cwd):
         if verdict == "never":
             return verdict, why
     reasons = []
-    graphql_expanded = False
+    graphql_expanded = stdin_approval = False
     for tag, hit, why in WHOLE_CHECKS:
         result = env_names if tag == "__risky_env__" else hit(command, cwd)
         if not result:
             continue
         if tag == "__graphql_expands__":
             graphql_expanded = True
+        if tag == "__stdin_shell__":
+            stdin_approval = mentions_approval(command)
         if tag == "__risky_env__":
             names = set(result) - {UNKNOWN_ENV}
             if UNKNOWN_ENV in result:
@@ -2551,7 +2609,7 @@ def task_bash(command, cwd):
         reasons.append(why)
     reasons += [why for _, verdict, why in parts if verdict == "ask-up"]
     if reasons:
-        if any(possible_approval(words, graphql_expanded) for words, _, _ in parts):
+        if stdin_approval or any(possible_approval(words, graphql_expanded) for words, _, _ in parts):
             return "never", APPROVE_NEVER
         return "ask-up", "。".join(dict.fromkeys(reasons))
     return "ok", ""
