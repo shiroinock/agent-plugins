@@ -909,24 +909,28 @@ PUSH_FLAGS = {
 }
 
 
-def push_positionals(args):
-    pos, i = [], 0
+def push_arguments(args):
+    pos, i, upstream = [], 0, False
     while i < len(args):
         w = args[i]
         if w == "--":
-            return pos + args[i + 1:]
+            return pos + args[i + 1:], upstream
         if w in ("-o", "--push-option"):
             i += 1
             if i == len(args):
-                return None
-        elif w in PUSH_FLAGS or re.fullmatch(r"-[uvqn46]+", w) or w.startswith(("--push-option=", "-o")):
+                return None, False
+        elif w in PUSH_FLAGS:
+            upstream |= w == "--set-upstream"
+        elif re.fullmatch(r"-[uvqn46]+", w):
+            upstream |= "u" in w
+        elif w.startswith(("--push-option=", "-o")):
             pass
         elif w.startswith("-"):
-            return None
+            return None, False
         else:
             pos.append(w)
         i += 1
-    return pos
+    return pos, upstream
 
 
 def ref_needs_branch(ref):
@@ -959,7 +963,7 @@ PUSH_SETTINGS = {"push.default", "push.autosetupremote", "push.gpgsign"}
 
 def check_push(rest, cwd):
     """git push が前もって OK の範囲か。(True/False, 理由)"""
-    pos = push_positionals(rest[1:])
+    pos, _ = push_arguments(rest[1:])
     if pos is None:
         return False, "git push のオプションが表にないか値を読めない(force push・削除・一括の push など)"
     current = run(["git", "branch", "--show-current"], cwd) or ""
@@ -1242,6 +1246,10 @@ def api_method(words):
     return "POST" if writes else "GET"
 
 
+def possible_review_method(method):
+    return method == "POST" or not re.fullmatch(r"[A-Z]+", method)
+
+
 def api_endpoint(words):
     """gh api の叩く先(api のあとの最初の位置引数)。無ければ空。"""
     i = gh_sub_at(words)[0] + 1
@@ -1325,15 +1333,28 @@ def graphql_route(route):
     return bool(re.search(r"(?:^|/)graphql$", route, re.I))
 
 
+REST_REPO_PATH = re.compile(r"(?:^|/)(repos/[^/]+/[^/]+|repositories/\d+)(/.*)$", re.I)
+
+
+def rest_control_tail(tail):
+    """ファイルや ref の名前を端点の綴りの判定から外す。"""
+    return re.sub(r"^(/contents|/git/refs?)/.*$", r"\1", tail)
+
+
 def unreadable_rest_route(route):
     if re.search(r"%|(?:^|/)\.\.?(?:/|$)", route):
         return True
-    match = re.search(r"(?:^|/)(repos/[^/]+/[^/]+|repositories/\d+)(/.*)$", route, re.I)
-    return bool(match and (match[1].partition("/")[0] not in {"repos", "repositories"}
-                           or match[2] != match[2].lower() or not readable_tail(match[2])))
+    if not (match := REST_REPO_PATH.search(route)):
+        return False
+    tail = rest_control_tail(match[2])
+    return (match[1].partition("/")[0] not in {"repos", "repositories"}
+            or tail != tail.lower() or not readable_tail(tail))
 
 
 def possible_rest_review(route):
+    match = REST_REPO_PATH.search(route)
+    if match and rest_control_tail(match[2]) != match[2]:
+        return has_expansion(route) or unreadable_rest_route(route)
     if re.search(r"(?:^|/)reviews(?:/|$)", route, re.I):
         return True
     # issue・PR の番号だけが動く場合は、後ろの固定された操作(comments など)を読む。
@@ -1363,7 +1384,7 @@ def check_api(words, cwd, unsafe_env=False):
     repo_path = re.sub(r"^repositories/(\d+)", r"repos/{id}/\1", ep, flags=re.I)
     repo_match = re.fullmatch(r"(?:[a-z]+://[^/]+/)?repos/([^/]+)/([^/]+)(/.*)?", repo_path, re.I)
     review_endpoint = repo_match and REST_REVIEW.fullmatch((repo_match[3] or "").lower())
-    if method == "POST" and possible_rest_review(ep) and approving_rest(words, endpoint):
+    if possible_review_method(method) and possible_rest_review(ep) and approving_rest(words, endpoint):
         if (unsafe_env or unknown_endpoint or unreadable_rest_route(ep) or other_host
                 or any(v.lower() != "github.com" for v in hosts)
                 or not review_endpoint or not all_own(api_repos(repo_match[1], repo_match[2], cwd))):
@@ -1449,9 +1470,9 @@ FENCE_SEGMENTS = ("pulls", "merge", "merges", "merge-upstream", "git", "refs", "
 
 
 def readable_tail(tail):
-    """repos/<o>/<r> の後ろの段が、すべて読める形か。段は [A-Za-z0-9_-]+ だけ(ラベルの名前と contents の
-    パスは値なので見ない)、柵の端点の名前で始まる段はその名前ちょうど。"""
-    segs = tail.split("/")[1:]
+    """repos/<o>/<r> の後ろの段が読める形か。ラベル・ファイル・ref の名前は値として扱い、
+    端点の段は [A-Za-z0-9_-]+ に限る。柵の端点の名前で始まる段はその名前ちょうど。"""
+    segs = rest_control_tail(tail).split("/")[1:]
     for i, seg in enumerate(segs):
         if i and segs[i - 1] == "labels":
             continue  # ラベルの名前(`labels/bug.fix`)
@@ -2660,7 +2681,7 @@ def rebase_changes_branch(args):
         if word == "--":
             positions += sum(1 for _ in tail)
             break
-        if not word.startswith("-"):
+        if word == "-" or not word.startswith("-"):
             positions += 1
             continue
         name, eq, _ = word.partition("=")
@@ -2670,12 +2691,11 @@ def rebase_changes_branch(args):
         elif word.startswith("--") and name[2:].removeprefix("no-") in REBASE_FLAGS:
             if name in {"--root", "--no-root"}:
                 root = name == "--root"
-        elif match := re.fullmatch(r"-[qvnmifr]*([sXCxS])?(.*)", word):
+        elif re.fullmatch(r"-[qvnmifr]+", word):
+            continue
+        elif match := re.fullmatch(r"-[qvnmifr]*([sXCxS])(.*)", word):
             flag, attached = match.groups()
-            if flag and flag != "S":
-                if not attached and next(tail, None) is None:
-                    return True
-            elif not flag and attached:
+            if flag != "S" and not attached and next(tail, None) is None:
                 return True
         else:
             return True
@@ -2683,6 +2703,11 @@ def rebase_changes_branch(args):
 
 
 def changes_implicit_push_state(sub, args):
+    if sub in {"fetch", "pull"}:
+        options = args[:args.index("--")] if "--" in args else args
+        return any(git_option_matches(word, "", ("set-upstream",)) for word in options)
+    if sub == "stash":
+        return next((word for word in args if not word.startswith("-")), "") == "branch"
     if sub in GIT_BRANCH_STABLE:
         return False
     if sub in {"config", "remote"}:
@@ -2792,7 +2817,8 @@ def gh_has_metadata_args(words, sub):
 def retargets_push(command, cwd=None):
     """出し先を読む書き込みと、そこから読む状態を変える区切りの両方があるか。字面の順は見ない。"""
     moved = writes = branch_moved = reads_branch = False
-    implicit_push = implicit_state_change = False
+    implicit_pushes = 0
+    implicit_state_change = upstream_push = explicit_upstream_push = False
     for words, _, _ in judged(command, cwd) or []:
         inner = [w for w in words if not w.startswith("__via__:")]
         head = inner[0]
@@ -2818,9 +2844,12 @@ def retargets_push(command, cwd=None):
                 branch_moved |= changes_branch(sub, args)
                 if sub == "push":
                     writes = True
-                    pos = push_positionals(args)
-                    implicit_push |= (not pos or len(pos) < 2 or any(map(has_expansion, pos))
-                                      or any(map(ref_needs_branch, pos[1:])))
+                    pos, sets_upstream = push_arguments(args)
+                    implicit = (not pos or len(pos) < 2 or any(map(has_expansion, pos))
+                                or any(map(ref_needs_branch, pos[1:])))
+                    implicit_pushes += int(implicit)
+                    upstream_push |= sets_upstream
+                    explicit_upstream_push |= sets_upstream and not implicit
                 else:
                     implicit_state_change |= changes_implicit_push_state(sub, args)
         elif head in ("cd", "pushd"):
@@ -2828,7 +2857,10 @@ def retargets_push(command, cwd=None):
         elif not reads_or_reports(head, inner[1:]):
             moved |= any(metadata_path(word) or (head not in {"mkdir", "touch"} and has_expansion(word))
                          for word in inner[1:])
-    return (moved and writes) or (branch_moved and reads_branch) or (implicit_state_change and implicit_push)
+    # -u の push 自身は、別の暗黙の push があるときだけ出し先に影響しうる。
+    return ((moved and writes) or (branch_moved and reads_branch)
+            or (implicit_pushes > 0 and (implicit_state_change or explicit_upstream_push))
+            or (implicit_pushes > 1 and upstream_push))
 
 
 WHOLE_CHECKS = (
@@ -2860,7 +2892,7 @@ def approval_reason(part):
                 return GRAPHQL_UNKNOWN
             if GRAPHQL_REVIEW.search(" ".join(words)):
                 return APPROVE_NEVER
-        elif possible_rest_review(route) and approving_rest(words, endpoint):
+        elif possible_review_method(api_method(words)) and possible_rest_review(route) and approving_rest(words, endpoint):
             return APPROVE_NEVER
     return ""
 
