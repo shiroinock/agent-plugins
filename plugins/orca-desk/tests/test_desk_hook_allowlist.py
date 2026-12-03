@@ -1,6 +1,7 @@
 """git・gh の許可表を、偽の gh と一時リポジトリで PreToolUse から試す。"""
 import os
 import subprocess
+import tempfile
 from unittest.mock import patch
 
 from test_desk_hook_pr_edit import HookCase
@@ -13,6 +14,10 @@ REFUSE = [
     "git branch -u upstream/feature && git push",
     "git checkout --track upstream/feature && git push",
     "git switch main && git push",
+    "git switch -c feature2 && git push -u origin HEAD",
+    "git checkout -b feature2 && git push origin @",
+    "git switch -c feature2 && git push -u origin feature2 && git push",
+    "git branch feature2 && git push",
     "git push origin feature && git branch --set-up upstream/feature",
     "git branch -qu upstream/feature && git push",
     "git branch -M elsewhere && git push",
@@ -44,6 +49,16 @@ REFUSE = [
     'sed -i x ../mine/.git/config && git push',
     'gh pr view 3 >.git/config && git push',
     'git show origin/x:cfg > .git/config && git push origin feature',
+    'git log --output=.git/config && git push origin feature',
+    'git log --output "$path" && git push origin feature',
+    'git format-patch -o .git/hooks HEAD~1 && git push origin feature',
+    'git format-patch -ko.git/hooks HEAD~1 && git push origin feature',
+    'git format-patch --output-directory=.git/hooks HEAD~1 && git push origin feature',
+    'printf x >> ~/.gitconfig && git push origin feature',
+    'cp x ~/.config/git/config && git push origin feature',
+    'cp x ~/.config/git/attributes && git push origin feature',
+    'cp x ~/.config/git/ignore && git push origin feature',
+    'cp x ~/.config/gh/hosts.yml && gh pr create -t x -b y',
     'echo x >> "$(git rev-parse --git-dir)/config" && git push origin feature',
     'git show HEAD:cfg >| "$out" && git push origin feature',
     'git show HEAD:cfg &> .git/config && gh pr create -t x -b y',
@@ -144,7 +159,9 @@ REFUSE = [
     "SSH_ASKPASS=x git fetch",
     "PATH=/tmp git status",
     "EDITOR=vim gh pr create --title x --body y",
-    "env GIT_EDITOR=true git rebase --continue",
+    "env GIT_EDITOR=vim git rebase --continue",
+    "env GH_PAGER=vim gh pr view 3",
+    "GIT_PAGER='less -R' git log",
     "export GIT_EDITOR=true; git rebase --continue",
     "printf -v GIT_CONFIG x; git status",
     "env -C /tmp git push",
@@ -203,8 +220,14 @@ REFUSE = [
     r"""echo 1 | xargs sh -c '\gh pr merge "$0"'""",
     r"parallel ::: 'x;\gh pr merge 1'",
     r"find . -maxdepth 0 -exec gh pr merge 1 \;",
+    "fd . -x gh pr merge 3",
+    "rg --pre=gh pattern",
+    "rg --pre /usr/bin/gh pattern",
+    "rg --pre-glob '*.txt' gh",
+    "less -p gh file",
     "mystery command /usr/bin/gh pr merge 1",
     'sh -c "`printf x`"',
+    "sh -c '$X pr merge'",
     '$CMD 3',
     '"$GH" pr merge 3',
 ]
@@ -223,6 +246,8 @@ NEVER = [
     ("xargs gh api repos/other/theirs/pulls/1/reviews/2/events -f event=APPROVE", "mine"),
     ("mystery command /usr/bin/gh pr review 3 -a", "mine"),
     ("xargs gh pr review 3 --approve", "mine"),
+    ("fd -X gh pr review -a", "mine"),
+    ("gh api -X POST 'repos/other/theirs/pulls/3/reviews?event=APPROVE'", "mine"),
     ("sudo gh-upstream pr review 3 -a", "mine"),
     ("watch 'gh api graphql --input payload.json'", "mine"),
     ("echo $(gh pr review 3 -a) && git switch main", "mine"),
@@ -289,7 +314,15 @@ EOF
     'git checkout HEAD -- README.md && git push',
     'git checkout -q HEAD -- README.md && git push',
     'git restore README.md && git push',
+    'git checkout -b feature2 && git push -u origin feature2',
+    'git switch -c feature2 && git push -u origin feature2',
+    'git branch feature2 && git push origin feature2',
+    'git branch -M feature2 && git push origin feature2',
+    'git switch -c feature2 && gh pr create -t x -b y',
     "git show HEAD > out.txt && git push origin feature 2>&1",
+    "git log --output=out.txt && git push origin feature",
+    "git format-patch -k -o patches HEAD~1 && git push origin feature",
+    "cp x docs/config.yml && gh pr create -t x -b y",
     "git status >/dev/null && git push origin feature",
     "cd ../mine && git push origin feature",
     'git commit -m "$(cat message.txt)" && git push origin feature',
@@ -321,6 +354,11 @@ EOF
     "git stash push -m x",
     "git pull && git push",
     "GIT_EDITOR=true git rebase --continue",
+    "env GIT_EDITOR=true git rebase --continue",
+    "env PAGER=less gh pr view 3",
+    "GIT_PAGER=cat git log",
+    "GH_PAGER=cat gh pr view 3",
+    "PAGER= gh pr view 3",
     "VISUAL=: git commit",
     "GIT_SEQUENCE_EDITOR=cat git rebase --continue",
     "CI=1 npm test && git push origin feature",
@@ -376,6 +414,7 @@ EOF
     "gh pr review 3 -cbx -Rother/theirs",
     "gh pr review 3 --comment --body https://github.com/other/theirs/pull/3",
     "gh api repos/me/mine/pulls/3/reviews -f event=APPROVE",
+    "gh api -X POST 'repos/me/mine/pulls/3/reviews?event=APPROVE'",
     "gh api repos/other/theirs/pulls/3/reviews -f event=COMMENT",
     'gh api repos/other/theirs/pulls/3/reviews -f event=COMMENT -f body="$BODY"',
     'gh api repos/other/theirs/pulls/3/reviews -f event=COMMENT -f body="I approve of the idea"',
@@ -393,6 +432,8 @@ EOF
     'op run --env-file=inline.sh -- git status',
     "eval 'printf x'",
     "sh -c 'printf x'",
+    'bash ./scripts/test.sh "$X"',
+    'sh -c "echo $HOME"',
 ]
 
 
@@ -448,6 +489,39 @@ class AllowlistTest(HookCase):
     def test_git_chdir_expands_home(self):
         with patch.dict(os.environ, HOME=self.ws):
             self.assertIsNone(self.hook("git -C ~/mine push origin feature", "forked"))
+
+    def test_push_settings(self):
+        cases = [
+            ([("push.default", "current")], "git push", None),
+            ([("push.default", "simple"), ("branch.feature.merge", "refs/heads/other")], "git push", None),
+            ([("push.default", "matching")], "git push origin HEAD", "push.default"),
+            ([("push.default", "upstream")], "git push origin", "push.default"),
+            ([("remote.origin.push", "feature:main")], "git push origin", "remote.origin.push"),
+            ([("remote.origin.push", "feature:main")], "git push origin @", "remote.origin.push"),
+            ([("remote.origin.push", "feature:main")], "git push origin feature", None),
+            ([("remote.origin.pushurl", "https://github.com/me/mine"),
+              ("remote.origin.pushurl", "https://github.com/other/theirs")], "git push", "複数の pushurl"),
+            ([("remote.pushDefault", "upstream")], "git push", "push 先 upstream"),
+            ([("remote.pushDefault", "upstream")], "git push origin feature", None),
+            ([("remote.pushDefault", "upstream"), ("branch.feature.pushRemote", "origin")], "git push", None),
+            ([("remote.pushDefault", "origin"), ("branch.feature.pushRemote", "upstream")],
+             "git push", "push 先 upstream"),
+            ([("branch.feature.pushRemote", "missing")], "git push", "push 先 missing"),
+        ]
+        for settings, command, reason in cases:
+            with self.subTest(settings=settings, command=command), tempfile.TemporaryDirectory(dir=self.ws) as repo:
+                subprocess.run(["git", "init", "-q", "-b", "feature", repo], check=True)
+                for key, value in [
+                    ("remote.origin.url", "https://github.com/me/mine"),
+                    ("remote.upstream.url", "https://github.com/other/theirs"),
+                    ("branch.feature.remote", "origin"),
+                ] + settings:
+                    subprocess.run(["git", "-C", repo, "config", "--local", "--add", key, value], check=True)
+                why = self.hook(command, repo)
+                if reason is None:
+                    self.assertIsNone(why)
+                else:
+                    self.assertIn(reason, why or "")
 
     def test_nested_source_is_unknown(self):
         why = self.hook("source nested.sh && git status", "mine") or ""
