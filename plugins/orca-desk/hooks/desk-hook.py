@@ -957,7 +957,7 @@ def ref_needs_branch(ref):
 
 def git_push_settings(cwd):
     """push の出し先を変える設定だけを読む。未設定と読み取りエラーを分ける。"""
-    keys = r"^(push\.|remote\.|branch\..*\.(remote|pushremote)$)"
+    keys = r"^(push\.|remote\.|branch\..*\.(remote|pushremote)$|submodule\.recurse$)"
     try:
         result = subprocess.run(["git", "config", "--null", "--get-regexp", keys],
                                 cwd=cwd, capture_output=True, text=True, timeout=10)
@@ -1005,6 +1005,8 @@ def check_push(rest, cwd):
     # --get と同じく、設定の優先順に並んだ最後の値が効く。
     if settings.get("push.default", [None])[-1] not in (None, "simple", "current"):
         return False, "git push の push.default が許可表にないか読めない"
+    if settings.get("submodule.recurse", ["false"])[-1].lower() not in {"false", "no", "off", "0"}:
+        return False, "push の設定 submodule.recurse が表にない形"
     urls = (run(["git", "remote", "get-url", "--push", "--all", "--", remote], cwd) or "").splitlines()
     if len(urls) > 1:
         return False, f"push 先の URL が1つに決まらない({remote})"

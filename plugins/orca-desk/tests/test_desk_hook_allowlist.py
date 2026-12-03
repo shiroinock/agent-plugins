@@ -734,6 +734,13 @@ class AllowlistTest(HookCase):
 
     def test_push_settings(self):
         cases = [
+            ([], "git push origin feature", None),
+            ([("submodule.recurse", "true")], "git push origin feature",
+             "push の設定 submodule.recurse が表にない形"),
+            ([("submodule.recurse", "invalid")], "git push origin feature",
+             "push の設定 submodule.recurse が表にない形"),
+            *[([("submodule.recurse", value)], "git push origin feature", None)
+              for value in ("false", "no", "off", "0", "FALSE")],
             ([("push.default", "current")], "git push", None),
             ([("push.default", "simple"), ("branch.feature.merge", "refs/heads/other")], "git push", None),
             ([("push.default", "matching")], "git push origin HEAD", "push.default"),
@@ -800,3 +807,17 @@ class AllowlistTest(HookCase):
                             self.assertIsNone(why)
                         else:
                             self.assertIn("push.default", why or "")
+
+    def test_global_submodule_recurse(self):
+        with tempfile.TemporaryDirectory(dir=self.ws) as tmp:
+            global_config = os.path.join(tmp, "global.gitconfig")
+            with patch.dict(os.environ, GIT_CONFIG_GLOBAL=global_config, GIT_CONFIG_NOSYSTEM="1"):
+                for value, reason in (("true", "push の設定 submodule.recurse が表にない形"), ("false", None)):
+                    with self.subTest(value=value):
+                        subprocess.run(["git", "config", "--file", global_config, "submodule.recurse", value],
+                                       check=True)
+                        why = self.hook("git push origin feature", "mine")
+                        if reason is None:
+                            self.assertIsNone(why)
+                        else:
+                            self.assertIn(reason, why or "")
