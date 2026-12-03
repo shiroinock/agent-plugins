@@ -363,7 +363,7 @@ def launcher_start(words, key):
 
 
 def file_names(mark, cwd, moved):
-    """source・環境ファイルから名前を読む。代入と export 以外の形は UNKNOWN_ENV にする。"""
+    """dotenv と source それぞれの構文で、ファイルから名前を読む。"""
     path = os.path.expanduser(mark[len(ENV_FILE):])
     if has_expansion(path) or (not os.path.isabs(path) and moved):
         return {UNKNOWN_ENV}
@@ -374,13 +374,17 @@ def file_names(mark, cwd, moved):
         return {UNKNOWN_ENV}
     names = set()
     for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if mark.startswith(ENV_FILE):
+            match = re.match(r"(?:export[ \t]+)?([A-Za-z_]\w*)=", line)
+            names.add(match[1] if match else UNKNOWN_ENV)
+            continue
         # シェルでは引用・エスケープの外で、語の先頭に出た # からがコメント。
         for token in re.finditer(r"""\\.|'[^']*'|"(?:[^"\\]|\\.)*"|[ \t]+#""", line):
             if token[0][0] in " \t":
                 line = line[:token.start()]
                 break
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
         # 行をまたぐ引用や継続、コマンドとプロセスの置換は評価しない。
         if line.rstrip().endswith("\\") or re.search(r"\$\(|`|[<>]\(|\$\{[^}]*:?=", line):
             names.add(UNKNOWN_ENV)
@@ -2927,14 +2931,14 @@ GIT_READ_ONLY = set("""
 
 
 def git_metadata_args(sub, args):
-    """ローカルパスになりうる位置引数を見る。メッセージと読む操作のパターンは除く。"""
-    patterns = sub not in GIT_READ_ONLY | {"push"} and not (
-        sub in {"config", "remote", "branch"} and not changes_implicit_push_state(sub, args))
+    """設定を書き換える出力先になりうる位置引数を見る。"""
+    if sub != "format-patch" and sub in GIT_BRANCH_STABLE | GIT_READ_ONLY:
+        return False
     tail = git_path_args(sub, args)
     for arg in tail:
         if arg == "--":
-            return any(metadata_path(word, patterns=patterns) for word in tail)
-        if not arg.startswith("-") and metadata_path(arg, patterns=patterns):
+            return sub != "checkout" and any(map(metadata_path, tail))
+        if not arg.startswith("-") and metadata_path(arg):
             return True
     return False
 
@@ -3036,27 +3040,24 @@ def approval_reason(part, words):
 
 def mentions_gh_operation(text, operation):
     for segment in re.split(r"[;&|()\n`]+", command_text(text)):
+        if operation == "merge" and GRAPHQL_MERGE.search(segment):
+            return True
         words = segment.split()
-        if operation == "merge":
-            # 不明な包みでは gh がパッケージ名や展開の先にあり、実行名が字面に出ないこともある。
-            if (GRAPHQL_MERGE.search(segment)
-                    or any(re.search(r"/merges?(?:/|$)", api_route(word)) for word in words)
-                    or any(word == "pr" and gh_sub(["gh"] + words[i:]) == ("pr", "merge")
-                           for i, word in enumerate(words))):
-                return True
-            continue
+        # 不明な包みでは gh がパッケージ名や展開の先にあり、実行名が字面に出ないこともある。
         for i, word in enumerate(words):
-            if os.path.basename(word.removeprefix("=")) not in GH_NAMES:
+            if word not in {"pr", "api"}:
                 continue
-            gh = ["gh"] + words[i + 1:]
-            sub = gh_sub(gh)
-            if sub == ("pr", operation):
-                return True
-            if sub == ("api",):
-                route = api_route(api_endpoint(gh))
-                if (re.search(r"/reviews(?:/|$)", route, re.I) or GRAPHQL_REVIEW.search(segment)
-                        or graphql_route(route)):
+            gh = ["gh"] + words[i:]
+            if word == "pr":
+                if gh_sub(gh) == ("pr", operation):
                     return True
+                continue
+            route = api_route(api_endpoint(gh))
+            if operation == "merge":
+                if re.search(r"/merges?(?:/|$)", route):
+                    return True
+            elif re.search(r"/reviews(?:/|$)", route, re.I) or GRAPHQL_REVIEW.search(segment) or graphql_route(route):
+                return True
     return False
 
 

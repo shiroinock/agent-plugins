@@ -213,7 +213,9 @@ REFUSE = [
     ". aliases.sh && git push origin feature",
     "source substitution.sh && git push origin feature",
     "op run --env-file=invalid.env -- git status",
-    "op run --env-file=backticks.env -- git status",
+    "op run --env-file=safe.sh -- git status",  # dotenv では値のない export は代入ではない。
+    "op run --env-file=unsafe.env -- gh pr view 3",
+    "source backticks.env && git status",
     "source inline-substitution.sh && git status",
     "source attached-hash.sh && git status",
     "path=/tmp/evil; git push origin feature",
@@ -311,6 +313,9 @@ REFUSE = [
 ]
 
 NEVER = [
+    ("nix run github:cli/cli -- pr review 1 --approve -R other/theirs", "mine"),
+    ("nix run github:cli/cli -- api -X POST repos/other/theirs/pulls/1/reviews -f event=APPROVE", "mine"),
+    ("nix run github:cli/cli -- api graphql -f query='mutation { submitPullRequestReview(input: {}) { clientMutationId } }'", "mine"),
     ("echo 'gh pr review --approve -R other/theirs 1' | bash -O extglob", "mine"),
     ("echo 'gh pr review --approve -R other/theirs 1' | bash --unknown", "mine"),
     ("echo 'gh pr review 3 --approve -R other/theirs' | bash -", "mine"),
@@ -566,7 +571,8 @@ EOF
     'gh rs check "$BRANCH"',
     'gh rs ls --repo "$REPO"',
     'source safe.sh && git status',
-    'op run --env-file=safe.sh -- git status',
+    'op run --env-file=op.env -- gh pr view 3',
+    'op run --env-file=backticks.env -- git status',
     'source inline.sh && git status',
     'op run --env-file=inline.sh -- git status',
     "eval 'printf x'",
@@ -612,7 +618,10 @@ class AllowlistTest(HookCase):
             "aliases.sh": "alias git='echo alias'\n",
             "substitution.sh": "CI=$(printf x)\n",
             "invalid.env": "touch output\n",
+            "unsafe.env": "GH_HOST=example.com\n",
             "backticks.env": "CI=`printf x`\n",
+            "op.env": "# Example references\n\nGH_TOKEN=op://test/GitHub App Token/credential\n"
+                      "export CI='value # with quotes'\n",
             "inline.sh": "LC_ALL=C # locale\nexport CI='x # y' # $(ignored)\n",
             "inline-substitution.sh": "CI=$(printf x) # unsupported\n",
             "attached-hash.sh": "CI=x#y; touch output\n",
@@ -666,6 +675,8 @@ class AllowlistTest(HookCase):
             'git commit --message .git/config', 'git commit --file=.git/message',
             'git commit -C ".git/config"', 'git commit -ac ".git/config"',
             'git commit -am "--output=.git/config"', 'git tag -am .git/config v1',
+            'git add home/.gitconfig && git commit -m x', 'git diff .gitmodules',
+            'git commit -am "why?" -- home/.gitconfig', 'git checkout -- .gitmodules',
             'git notes add -m .git/config', 'git merge -m .git/config origin/main',
             'git revert -m 1 HEAD', 'git cherry-pick HEAD', 'git stash push -m .git/config',
             'git add docs/*.md && git commit -m x', 'git add ./docs/*.md',
@@ -673,7 +684,8 @@ class AllowlistTest(HookCase):
         ):
             with self.subTest(command=command):
                 self.assertIsNone(self.hook(command + " && git push origin feature", "mine"))
-        for command in ('git commit -am "why?" -- .git/config', 'cp e .git*/config', 'cp e "$CFG"'):
+        for command in ('git merge-file .git/config a b', 'git bundle create .git/config HEAD',
+                        'cp e .git*/config', 'cp e "$CFG"'):
             with self.subTest(command=command):
                 why = self.hook(command + " && git push origin feature", "mine") or ""
                 self.assertIn("ブランチや設定の変更", why)
@@ -714,6 +726,16 @@ class AllowlistTest(HookCase):
         self.assertIsNone(self.hook("=git push origin feature && =gh pr view 3", "mine"))
         self.assertIsNone(self.hook("echo 'gh pr merge 3'", "mine"))
         self.assertNotIn("マージしない", self.hook("sudo gh pr view 3", "mine") or "")
+
+    def test_opaque_non_merge_paths_and_pr_view(self):
+        for command in (
+            "flock /tmp/l git push origin fix/merge",
+            "sudo gh api -f body=fix/merge repos/me/mine/issues/3/comments",
+            "nix run github:cli/cli -- pr view 1 --json reviews",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("束ね役に ask", self.hook(command, "mine") or "")
+        self.assertIsNone(self.hook("git push origin fix/merge", "mine"))
 
     def test_shell_command_options(self):
         for prefix in ("bash -c --", "bash +x -c", "bash -ce -o errexit --", "bash -co errexit --",
