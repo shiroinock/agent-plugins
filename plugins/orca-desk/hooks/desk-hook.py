@@ -348,48 +348,38 @@ def launcher_start(words, key):
 
 
 def file_names(mark, cwd, moved):
-    """ENV_FILE・SOURCED の印のファイルを開き、出し先を変える環境変数の名前の集合を返す。値は読まない。
-
-    env ファイルは KEY=… の行の名前を、source するファイルはシェルなので名前の語をどこでも拾う。
-    読めない、または相対パスなのに同じコマンドの中で cd している(どこから開くか追えない)なら UNKNOWN_ENV。
-    """
-    pending, seen, names = [(mark, moved)], set(), set()
-    while pending:
-        mark, moved = pending.pop()
-        kind, path = mark[:len(ENV_FILE)], os.path.expanduser(mark[len(ENV_FILE):])
-        if "$" in path or "`" in path or (not os.path.isabs(path) and moved):
+    """source・環境ファイルから名前を読む。代入と export 以外の形は UNKNOWN_ENV にする。"""
+    path = os.path.expanduser(mark[len(ENV_FILE):])
+    if has_expansion(path) or (not os.path.isabs(path) and moved):
+        return {UNKNOWN_ENV}
+    try:
+        with open(os.path.join(cwd or os.getcwd(), path)) as f:
+            lines = f.readlines()
+    except (OSError, UnicodeDecodeError):
+        return {UNKNOWN_ENV}
+    names = set()
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        # 行をまたぐ引用や継続、コマンドとプロセスの置換は評価しない。
+        if line.rstrip().endswith("\\") or re.search(r"\$\(|`|[<>]\(|\$\{[^}]*:?=", line):
             names.add(UNKNOWN_ENV)
             continue
-        path = os.path.realpath(os.path.join(cwd or os.getcwd(), path))
-        key = (kind, path, moved)
-        if key in seen:
-            continue
-        seen.add(key)
         try:
-            with open(path) as f:
-                text = f.read()
-        except (OSError, UnicodeDecodeError):
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|<>()")
+            lexer.whitespace_split = True
+            lexer.commenters = ""
+            fields = list(lexer)
+        except ValueError:
             names.add(UNKNOWN_ENV)
             continue
-        if kind == SOURCED:
-            env = env_words(text)
-            if env is None:
-                names.add(UNKNOWN_ENV)
-                continue
-            for name in env[0]:
-                if name.startswith((ENV_FILE, SOURCED)):
-                    pending.append((name, moved or env[2]))
-                else:
-                    names.add(name)
-            # 変数への代入を伴う展開も拾う。${NAME:-…} は読むだけなので拾わない。
-            names.update(re.findall(r"\$\{([A-Za-z_]\w*):?=", text))
+        if fields[:1] == ["export"] and len(fields) == 2:
+            match = re.fullmatch(r"([A-Za-z_]\w*)(?:=.*)?", fields[1])
+        elif len(fields) == 1:
+            match = re.fullmatch(r"([A-Za-z_]\w*)=.*", fields[0])
         else:
-            for line in text.splitlines():
-                m = re.match(r"\s*(?:export\s+)?([A-Za-z_]\w*)\s*=", line)
-                if m:
-                    names.add(m[1])
-                elif "=" in line and not line.lstrip().startswith("#"):
-                    names.add(UNKNOWN_ENV)
+            match = None
+        names.add(match[1] if match else UNKNOWN_ENV)
     return names
 
 
@@ -538,10 +528,12 @@ SAFE_ENV = set("""
     GIT_ADVICE GIT_FLUSH GIT_PROGRESS_DELAY NODE_ENV DEBUG
 """.split())
 EDITOR_ENV = {"GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "EDITOR", "VISUAL"}
+ZSH_TIED_ENV = {"path", "cdpath", "fpath", "manpath", "module_path", "mailpath", "psvar", "fignore"}
 
 
 def safe_env_name(name):
-    return name != UNKNOWN_ENV and (name in SAFE_ENV or bool(re.fullmatch(r"[a-z_][a-z0-9_]*|LC_[A-Za-z0-9_]+", name)))
+    return name not in ZSH_TIED_ENV and name != UNKNOWN_ENV and (
+        name in SAFE_ENV or bool(re.fullmatch(r"[a-z_][a-z0-9_]*|LC_[A-Za-z0-9_]+", name)))
 
 
 # 引数の名前の変数を触る組み込み(export -n・unset・read・printf -v なども、効き方は見分けずに上げる)。
@@ -1181,7 +1173,8 @@ def hidden_body(words):
 
 def opaque_query(words):
     """graphql の query の値に、本文そのもの(波括弧)が見えないか。"""
-    return any(name in ("-f", "-F", "--field", "--raw-field") and value.startswith("query=") and "{" not in value
+    return any(name in ("-f", "-F", "--field", "--raw-field") and value.startswith("query=")
+               and ("{" not in value or value[6:].lstrip().startswith(("$", "`")))
                for name, value in api_options(words))
 
 
@@ -1217,17 +1210,19 @@ def check_api(words, cwd, unsafe_env=False):
     # 叩く先は、前の / と https://api.github.com/ を外し、? のあとを落として読む(大文字・小文字は gh のとおり区別しない)
     ep = re.sub(r"^https://api\.github\.com/", "", endpoint, flags=re.I).lstrip("/")
     other_host = "://" in ep
+    unknown_endpoint = has_expansion(endpoint) or bool(re.search(r"%|\.\.|\\|\s|[*?\[]", endpoint))
     ep = re.sub(r"/+", "/", re.split(r"[?#]", ep, maxsplit=1)[0]).rstrip("/")  # ?・# のあとは先に入らない
     graphql = ep.lower() == "graphql"
     hosts = [v for n, v in api_options(words) if n == "--hostname"]
     # 承認は出し先を読めない場合も never。ホスト・オプションなどの一般判定より先に見る。
-    if (graphql or re.search(r"(?:^|/)graphql$", ep, re.I)) and GRAPHQL_REVIEW.search(text) and (
-            approving_api(words) or opaque_query(words)):
-        return "never", APPROVE_NEVER
+    if graphql or re.search(r"(?:^|/)graphql$", ep, re.I):
+        if hidden_body(words) or opaque_query(words) or (GRAPHQL_REVIEW.search(text) and approving_api(words)):
+            return "never", f"{APPROVE_NEVER}。gh api graphql の本文から承認を除外できない"
     repo_path = re.sub(r"^repositories/(\d+)", r"repos/{id}/\1", ep, flags=re.I)
     repo_match = re.fullmatch(r"(?:[a-z]+://[^/]+/)?repos/([^/]+)/([^/]+)(/.*)?", repo_path, re.I)
-    if method == "POST" and repo_match and REST_REVIEW.fullmatch((repo_match[3] or "").lower()) and approving_api(words):
-        if (unsafe_env or other_host or any(v.lower() != "github.com" for v in hosts)
+    review_endpoint = repo_match and REST_REVIEW.fullmatch((repo_match[3] or "").lower())
+    if method == "POST" and (unknown_endpoint or review_endpoint) and approving_api(words):
+        if (unsafe_env or unknown_endpoint or other_host or any(v.lower() != "github.com" for v in hosts)
                 or not all_own(api_repos(repo_match[1], repo_match[2], cwd))):
             return "never", APPROVE_NEVER
     if api_unreadable(words):
@@ -1246,14 +1241,12 @@ def check_api(words, cwd, unsafe_env=False):
             return "never", MERGE_NEVER
         if GRAPHQL_FENCED.search(text):
             return "ask-up", "gh api graphql での ref・コミット・ラベルの書き換えは、既定ブランチや force かを確かめられない"
-        if hidden_body(words) or opaque_query(words):
-            return "ask-up", "gh api graphql の本文をファイルや変数から読むと、中身を確かめられない"
         return "ok", ""
     if method == "GET":
         return "ok", ""
     if any((v or "").lower() != "github.com" for v in hosts):
         return "ask-up", "gh api の --hostname がほかのホストを指すので、書き込み先のリポジトリを確かめられない"
-    if "$" in endpoint or "`" in endpoint or other_host or re.search(r"%|\.\.|\\|\s|[*?\[]", endpoint):
+    if unknown_endpoint or other_host:
         return "ask-up", "gh api の書き込み先を確かめられない(変数・ほかのホスト・エンコードや .. を含む先)"
     # repositories/<id>/… は repos/<o>/<r>/… と同じ先(owner/repo は ID からは確かめられない)。パスの語は大文字・小文字をそろえる
     ep = repo_path
@@ -1480,11 +1473,11 @@ def selector_repos(args):
     """PR・issue の URL 引数から出し先を取る。読めない URL や、展開で URL になりうる語も拾う。"""
     repos = []
     for arg in args:
-        if "://" in arg:
+        if has_expansion(arg):
+            repos.append(None)
+        elif "://" in arg:
             match = re.fullmatch(r"https?://github\.com/([^/]+)/([^/]+)/(?:pull|issues)/[0-9]+/?(?:[?#][^\s]*)?", arg, re.I)
             repos.append(match.groups() if match else None)
-        elif arg.startswith(("$", chr(96))):
-            repos.append(None)
     return repos
 
 
@@ -1815,6 +1808,9 @@ def env_words(command, scoped=False):
             if any(re.match(r"[^=]*[$`{*?\[]", a) for a in words[1:] if not a.startswith("-")) \
                     or any(re.match(r"-\w*n", a) for a in words[1:]):
                 names.add(UNKNOWN_ENV)  # 名前が展開・ブレース・グロブ(`export $n=…`・`export GH_{REPO,X}=…`)、名前の参照(`declare -n`)
+            if head in {"typeset", "declare", "local", "readonly"} and any(
+                    re.fullmatch(r"[-+][A-Za-z]*[Tx][A-Za-z]*", arg) for arg in words[1:]):
+                names.add(UNKNOWN_ENV)
         runs = runs or runs_git_gh(words)
         if head in ("source", ".") and len(words) > 1:
             names.add(SOURCED + words[1])
@@ -2348,9 +2344,11 @@ def expands_risky(command, cwd=None):
 
 
 GH_RETARGETS = {("pr", "checkout"), ("repo", "fork"), ("repo", "set-default"), ("repo", "clone"), ("repo", "create")}
-STATE_CHANGERS = {"switch", "checkout", "clone", "init"}
+STATE_CHANGERS = {"switch", "clone", "init"}
+CHECKOUT_PATH_FLAGS = {"-q", "--quiet", "-f", "--force", "--ours", "--theirs", "-m", "--merge", "-p", "--patch"}
 BRANCH_CHANGERS = ("set-upstream-to", "unset-upstream", "move", "copy", "track")
 SUBMODULE_CHANGERS = {"add", "update", "init", "set-url", "set-branch", "sync"}
+READ_ONLY_COMMANDS = set("cat less head tail grep rg ls stat file wc test [ echo printf diff cmp".split())
 
 
 def changes_git_state(sub, args):
@@ -2358,13 +2356,19 @@ def changes_git_state(sub, args):
     pos = [w for w in args if not w.startswith("-")]
     if sub in STATE_CHANGERS:
         return True
+    if sub == "checkout":
+        if len(args) <= len(options) + 1:
+            return True  # パスの前の -- と、その後ろにパスが必要。
+        flags = [word for word in options if word.startswith("-")]
+        return (any(flag not in CHECKOUT_PATH_FLAGS for flag in flags)
+                or any(map(has_expansion, options)) or len(options) - len(flags) > 1)
     if sub == "branch":
         return any(git_option_matches(w, "umMcCt", BRANCH_CHANGERS) for w in options)
     if sub == "remote":
         rest = [w for w in args if w != "-v"]
         return bool(rest) and rest[0] not in {"show", "get-url", "list"}
     if sub == "config":
-        return git_config_action(args)[0] == "write"
+        return git_config_action(args)[0] != "read"
     if sub == "symbolic-ref":
         i, count = 0, 0
         while i < len(args):
@@ -2387,13 +2391,12 @@ def metadata_path(word):
     return ".git" in path.split("/") or path.endswith(".gitmodules")
 
 
-def uncertain_path(word):
-    return metadata_path(word) or "$" in word or "`" in word
+def has_expansion(word):
+    return "$" in word or "`" in word
 
 
-def changes_metadata(redirects, include_inputs=True):
-    return any(uncertain_path(target) if ">" in op else include_inputs and metadata_path(target)
-               for op, target in redirects)
+def changes_metadata(redirects):
+    return any(">" in op and (metadata_path(target) or has_expansion(target)) for op, target in redirects)
 
 
 def gh_has_metadata_args(words, sub):
@@ -2403,7 +2406,7 @@ def gh_has_metadata_args(words, sub):
     args = iter(words[1:])
     for word in args:
         if word == "--":
-            return any(map(uncertain_path, args))
+            return any(map(metadata_path, args))
         name, eq, _ = word.partition("=")
         if name in safe:
             if not eq:
@@ -2411,7 +2414,7 @@ def gh_has_metadata_args(words, sub):
             continue
         if len(word) > 2 and word[:2] in safe and not word.startswith("--"):
             continue
-        if uncertain_path(word) or (word in takes_value and uncertain_path(next(args, ""))):
+        if metadata_path(word) or (word in takes_value and metadata_path(next(args, ""))):
             return True
     return False
 
@@ -2422,7 +2425,7 @@ def retargets_push(command, cwd=None):
     for words, _, _ in judged(command, cwd) or []:
         inner = [w for w in words if not w.startswith("__via__:")]
         head = inner[0]
-        moved |= changes_metadata(words.redirects, include_inputs=head != "git")
+        moved |= changes_metadata(words.redirects)
         if head == "gh":
             sub = gh_sub(inner)
             moved |= gh_has_metadata_args(inner, sub)
@@ -2440,8 +2443,10 @@ def retargets_push(command, cwd=None):
                 sub, *args = rest
                 moved |= changes_git_state(sub, args)
                 writes |= sub == "push"
-        else:
-            moved |= any(map(uncertain_path, inner[1:]))
+        elif head in ("cd", "pushd"):
+            moved |= any(has_expansion(word) or ".git" in word.split("/") for word in inner[1:])
+        elif head not in READ_ONLY_COMMANDS:
+            moved |= any(map(metadata_path, inner[1:]))
     return moved and writes
 
 

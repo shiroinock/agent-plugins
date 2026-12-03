@@ -38,18 +38,22 @@ REFUSE = [
     "git switch main && gh api 'repos/{owner}/{repo}/pulls/3' -f state=open",
     'echo \'[remote "origin"]\' >> .git/config && git push',
     'sed -i x ../mine/.git/config && git push',
-    'cat <.git/HEAD && git push',
     'gh pr view 3 >.git/config && git push',
     'git show origin/x:cfg > .git/config && git push origin feature',
     'echo x >> "$(git rev-parse --git-dir)/config" && git push origin feature',
     'git show HEAD:cfg >| "$out" && git push origin feature',
     'git show HEAD:cfg &> .git/config && gh pr create -t x -b y',
     '> "`git rev-parse --git-dir`/config"; git push',
-    'cp config "$target" && git push',
     'cd .git && git push origin feature',
     'cd "$(git rev-parse --git-dir)" && git push origin feature',
+    # 展開した cd の先は、push の確かめに使う作業場所が変わるので上げる。
+    'cd "$(git rev-parse --show-toplevel)" && git push origin feature',
     'pushd ../mine/.git && git push origin feature',
     'cp x .gitmodules && git push',
+    'tee .git/config </dev/null && git push',
+    'git checkout --detach HEAD -- README.md && git push',
+    'git checkout -B feature -- README.md && git push',
+    'git checkout "$opt" -- README.md && git push',
     # push の安全な旗・値・位置引数。
     "git push --repo=https://github.com/other/theirs",
     "git push --repo other/theirs",
@@ -138,6 +142,16 @@ REFUSE = [
     "env -vC /tmp git push",
     "env --split-s='git status'",
     "source assign.sh && gh pr view 3",
+    "source helper.sh && git push origin feature",
+    ". aliases.sh && git push origin feature",
+    "source substitution.sh && git push origin feature",
+    "op run --env-file=invalid.env -- git status",
+    "op run --env-file=backticks.env -- git status",
+    "path=/tmp/evil; git push origin feature",
+    "export fpath=/tmp/evil; git status",
+    "typeset -gT lower LOWER; git status",
+    "typeset -x lower=x; git status",
+    "declare -gx lower=x; git status",
     "GH_BROWSER=x gh pr view",
     "BROWSER=x gh browse",
     "GH_PAGER=x gh pr view",
@@ -184,6 +198,8 @@ NEVER = [
     ("GH_REPO=other/theirs gh pr review 3 -a", "mine"),
     ("GH_HOST=ghe.example.com gh pr review 3 -a", "mine"),
     ("GIT_DIR=/tmp/o/.git gh pr review 5 --approve", "mine"),
+    ('gh pr review "h$U" --approve', "mine"),
+    ('gh pr review "my`printf x`" -a', "mine"),
     ("export $N=x; gh pr review 5 --approve", "mine"),
     ("sh -c 'gh pr review -a -R other/theirs 3'", "mine"),
     ("gh api -X POST repos/other/theirs/pulls/3/reviews -f event=APPROVE", "mine"),
@@ -195,6 +211,10 @@ NEVER = [
     ("export GH_REPO=other/theirs; gh api 'repos/{owner}/{repo}/pulls/3/reviews' -f event=APPROVE", "mine"),
     ("GH_HOST=ghe.example.com gh api repos/me/mine/pulls/3/reviews -f event=APPROVE", "mine"),
     ("PATH=/tmp gh api repos/me/mine/pulls/3/reviews -f event=APPROVE", "mine"),
+    ('gh api "$EP" -f event=APPROVE', "mine"),
+    ('gh api %72epos/other/theirs/pulls/3/reviews -f event=APPROVE', "mine"),
+    ('gh api "repos/me/mine/pulls/$N/reviews" -f event=APPROVE', "mine"),
+    ('gh api "$EP" --input payload.json', "mine"),
     ('gh api repos/other/theirs/pulls/3/reviews -f event=COMMENT -f body="$BODY"', "mine"),
     ("gh api repos/other/theirs/pulls/3/reviews -F event=@review.txt", "mine"),
     ("gh api repositories/123/pulls/3/reviews -f event=APPROVE", "mine"),
@@ -202,6 +222,9 @@ NEVER = [
     ('''gh api graphql -f query='mutation { addPullRequestReview(input:{pullRequestId:"x", event: APPROVE}) { clientMutationId } }' '''.strip(), "mine"),
     ('''gh api graphql -f query='mutation { submitPullRequestReview(input:{pullRequestReviewId:"x", event: APPROVE}) { clientMutationId } }' '''.strip(), "mine"),
     ("gh api graphql -f query=submitPullRequestReview --input body.json", "mine"),
+    ("gh api graphql -F query=@q.graphql", "mine"),
+    ('gh api graphql -f query="${Q}"', "mine"),
+    ("gh api graphql --input f", "mine"),
     ('''gh api graphql -f query='mutation($e: PullRequestReviewEvent!){addPullRequestReview(input:{pullRequestId:"PR_x",event:$e}){clientMutationId}}' -f e="$EV"''', "mine"),
 ]
 
@@ -216,6 +239,14 @@ EOF
 )"''',
     'git commit -m "git push --force origin main"',
     "git push origin feature",
+    'echo "$x"; git push origin feature',
+    'cat <.git/HEAD && git push',
+    'cat .git/config && git push',
+    'cp config "$target" && git push',
+    'git checkout -- README.md && git push',
+    'git checkout HEAD -- README.md && git push',
+    'git checkout -q HEAD -- README.md && git push',
+    'git restore README.md && git push',
     "git show HEAD > out.txt && git push origin feature 2>&1",
     "git status >/dev/null && git push origin feature",
     "cd ../mine && git push origin feature",
@@ -241,6 +272,7 @@ EOF
     "git config --value --edit unset user.email",
     "git config --fixed-value --unset user.name",
     "git config get remote.origin.url && git push",
+    "git config --list && git push",
     "git remote -v",
     "git remote show origin && git push",
     "git symbolic-ref HEAD && git push",
@@ -253,6 +285,8 @@ EOF
     "PATH=/x npm test && git push",
     "env LC_CTYPE=C gh pr view 3",
     "http_proxy=x git status",
+    "typeset lower=x; git status",
+    "declare -i lower=1; git status",
     'for f in a b; do git add "$f"; done',
     'read line < f; gh pr view "$line"',
     "gh pr create --title x --body y",
@@ -283,6 +317,7 @@ EOF
     "gh api -X PATCH repos/other/theirs/pulls/3 -f title=x",
     "gh pr review 3 --comment -b x",
     "gh pr review 3 --approve",
+    "gh pr review feature --approve",
     "GH_TOKEN=x gh pr review 3 --approve",
     "gh pr review 3 --approve=false -R other/theirs",
     "gh pr review 3 -b -a -c -R other/theirs",
@@ -298,7 +333,8 @@ EOF
     'gh rs view "$ID"',
     'gh rs check "$BRANCH"',
     'gh rs ls --repo "$REPO"',
-    'source nested-safe.sh && git status',
+    'source safe.sh && git status',
+    'op run --env-file=safe.sh -- git status',
 ]
 
 
@@ -312,14 +348,17 @@ class AllowlistTest(HookCase):
         subprocess.run(["git", "-C", mine, "config", "branch.feature.merge", "refs/heads/feature"], check=True)
         with open(os.path.join(mine, "assign.sh"), "w") as f:
             print('echo "${GH_REPO:=other/theirs}"', file=f)
-        with open(os.path.join(mine, "safe.sh"), "w") as f:
-            print("export CI=1", file=f)
-        with open(os.path.join(mine, "nested.sh"), "w") as f:
-            print("source missing.sh", file=f)
-        with open(os.path.join(mine, "nested-safe.sh"), "w") as f:
-            print("source ./safe.sh", file=f)
-        with open(os.path.join(mine, "nested-unsafe.sh"), "w") as f:
-            print("source ./assign.sh", file=f)
+        for name, content in {
+            "safe.sh": "# comment\n\nexport CI\nexport LANG='en US'\nlower=x\n",
+            "nested.sh": "source missing.sh\n",
+            "helper.sh": "git(){ command git push --force origin main; }\n",
+            "aliases.sh": "alias git='echo alias'\n",
+            "substitution.sh": "CI=$(printf x)\n",
+            "invalid.env": "touch output\n",
+            "backticks.env": "CI=`printf x`\n",
+        }.items():
+            with open(os.path.join(mine, name), "w") as f:
+                f.write(content)
 
     def test_pass(self):
         for command in PASS:
@@ -335,6 +374,10 @@ class AllowlistTest(HookCase):
         for where in ("multi", "forked", "noremote"):
             with self.subTest(where=where):
                 self.assertIn("再開する", self.hook("gh pr reopen 3", where))
+        for args in ("--edit", "-e", "edit", "--unknown"):
+            with self.subTest(config=args):
+                why = self.hook(f"git config {args} && git push", "mine") or ""
+                self.assertIn("ブランチや設定の変更", why)
 
     def test_never(self):
         for command, where in NEVER:
@@ -350,6 +393,3 @@ class AllowlistTest(HookCase):
         self.assertIn("名前や設定ファイルを読めないもの", why)
         self.assertNotIn("__file__", why)
         self.assertNotIn("missing.sh", why)
-        why = self.hook("source nested-unsafe.sh && git status", "mine") or ""
-        self.assertIn("GH_REPO", why)
-        self.assertNotIn("__file__", why)
