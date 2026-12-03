@@ -97,7 +97,6 @@ PASS = [
     "gh run view $RUN_ID --log-failed",
     "gh pr view 3 --json files --jq .files[].path",
     "gh api repos/me/mine/pulls/3/comments --paginate > \"$OUT\"",
-    "gh pr create --title x --body y > \"$LOG\" 2>&1",
     # #45 のレビュー(7f7d997):読むだけの gh search・ruleset の展開、引数に gh・git を書いただけのコマンド
     "gh search issues \"$Q\"",
     "gh search prs $Q",
@@ -155,6 +154,8 @@ PASS = [
 
 # 止めるもの。2つ目は理由の文に入るはずの言葉。
 REFUSE = [
+    # #40 の出し先の判定では、展開する出力先が .git 配下になりうるので上げる。
+    ('gh pr create --title x --body y > "$LOG" 2>&1', "ブランチや設定の変更"),
     # #40 の許可表では editor に vim を渡す形と、大文字の裸の代入は上げる。
     ("EDITOR=vim git commit", "EDITOR"),
     ("A=(x y); git status", "環境変数"),

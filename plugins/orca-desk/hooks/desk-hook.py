@@ -120,17 +120,17 @@ def segments(command, names=None, scoped=False):
     except ValueError:
         return None
     out, seg, redirects = [], [], []
-    skip = False
+    redirect = None
     for tok in tokens + [";"]:
-        if skip:  # リダイレクトの行き先
-            redirects.append(tok)
-            skip = False
+        if redirect is not None:  # リダイレクトの行き先
+            redirects.append((redirect, tok))
+            redirect = None
             continue
         if tok and set(tok) <= set("<>&|") and set(tok) & set("<>"):
             # 2>&1・>file・<file などのリダイレクトは語から外す(直前の fd の数字も)
             if seg and seg[-1].isdigit():
                 seg.pop()
-            skip = True
+            redirect = tok
             continue
         if tok and set(tok) <= set(";&|()\n"):
             prefixes = {}
@@ -138,7 +138,7 @@ def segments(command, names=None, scoped=False):
             if names is not None and (not scoped or not words or runs_git_gh(words)):
                 names.update(n for n, v in prefixes.items()
                              if not scoped or not (words and n in EDITOR_ENV and v in ("true", ":", "cat")))
-            if not words and any(map(metadata_path, redirects)):
+            if not words and changes_metadata(redirects):
                 words = Words(["__redirect__"])
             if words:
                 words.redirects = redirects
@@ -353,27 +353,43 @@ def file_names(mark, cwd, moved):
     env ファイルは KEY=… の行の名前を、source するファイルはシェルなので名前の語をどこでも拾う。
     読めない、または相対パスなのに同じコマンドの中で cd している(どこから開くか追えない)なら UNKNOWN_ENV。
     """
-    kind, path = mark[:len(ENV_FILE)], os.path.expanduser(mark[len(ENV_FILE):])
-    if not os.path.isabs(path) and moved:
-        return {UNKNOWN_ENV}
-    try:
-        with open(os.path.join(cwd or os.getcwd(), path)) as f:
-            text = f.read()
-    except (OSError, UnicodeDecodeError):
-        return {UNKNOWN_ENV}
-    if kind == SOURCED:
-        env = env_words(text)
-        if env is None:
-            return {UNKNOWN_ENV}
-        # 変数への代入を伴う展開も拾う。読み取るだけの $NAME や ${NAME:-…} は拾わない。
-        return env[0] | set(re.findall(r"\$\{([A-Za-z_]\w*):?=", text))
-    names = set()
-    for line in text.splitlines():
-        m = re.match(r"\s*(?:export\s+)?([A-Za-z_]\w*)\s*=", line)
-        if m:
-            names.add(m[1])
-        elif "=" in line and not line.lstrip().startswith("#"):
+    pending, seen, names = [(mark, moved)], set(), set()
+    while pending:
+        mark, moved = pending.pop()
+        kind, path = mark[:len(ENV_FILE)], os.path.expanduser(mark[len(ENV_FILE):])
+        if "$" in path or "`" in path or (not os.path.isabs(path) and moved):
             names.add(UNKNOWN_ENV)
+            continue
+        path = os.path.realpath(os.path.join(cwd or os.getcwd(), path))
+        key = (kind, path, moved)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            with open(path) as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError):
+            names.add(UNKNOWN_ENV)
+            continue
+        if kind == SOURCED:
+            env = env_words(text)
+            if env is None:
+                names.add(UNKNOWN_ENV)
+                continue
+            for name in env[0]:
+                if name.startswith((ENV_FILE, SOURCED)):
+                    pending.append((name, moved or env[2]))
+                else:
+                    names.add(name)
+            # 変数への代入を伴う展開も拾う。${NAME:-…} は読むだけなので拾わない。
+            names.update(re.findall(r"\$\{([A-Za-z_]\w*):?=", text))
+        else:
+            for line in text.splitlines():
+                m = re.match(r"\s*(?:export\s+)?([A-Za-z_]\w*)\s*=", line)
+                if m:
+                    names.add(m[1])
+                elif "=" in line and not line.lstrip().startswith("#"):
+                    names.add(UNKNOWN_ENV)
     return names
 
 
@@ -687,7 +703,7 @@ def git_args(words, cwd):
             return cwd, None
         value = words[i + 1]
         if w == "-C":
-            cwd = os.path.join(cwd or os.getcwd(), value) if value else cwd
+            cwd = os.path.join(cwd or os.getcwd(), os.path.expanduser(value)) if value else cwd
         elif not safe_config_assignment(value):
             return cwd, None
         i += 2
@@ -1189,11 +1205,11 @@ def api_repos(owner, repo, cwd):
 def approving_api(words):
     text = " ".join(words)
     return bool(re.search(r"\bAPPROVE\b", text, re.I)) or hidden_body(words) or hidden_keys(words) or any(
-        name in ("-f", "-F", "--field", "--raw-field") and value.startswith("event=")
-        and ("$" in value or chr(96) in value) for name, value in api_options(words))
+        name in ("-f", "-F", "--field", "--raw-field") and any(c in value for c in "$`@")
+        for name, value in api_options(words))
 
 
-def check_api(words, cwd, gh_target_env=frozenset()):
+def check_api(words, cwd, unsafe_env=False):
     """gh api の端点・HTTP メソッド・本文から、(判定, 理由)を返す。"""
     text = " ".join(words)
     endpoint = api_endpoint(words)
@@ -1211,8 +1227,7 @@ def check_api(words, cwd, gh_target_env=frozenset()):
     repo_path = re.sub(r"^repositories/(\d+)", r"repos/{id}/\1", ep, flags=re.I)
     repo_match = re.fullmatch(r"(?:[a-z]+://[^/]+/)?repos/([^/]+)/([^/]+)(/.*)?", repo_path, re.I)
     if method == "POST" and repo_match and REST_REVIEW.fullmatch((repo_match[3] or "").lower()) and approving_api(words):
-        if (other_host or any(v.lower() != "github.com" for v in hosts) or "GH_HOST" in gh_target_env
-                or ("GH_REPO" in gh_target_env and (repo_match[1], repo_match[2]) == ("{owner}", "{repo}"))
+        if (unsafe_env or other_host or any(v.lower() != "github.com" for v in hosts)
                 or not all_own(api_repos(repo_match[1], repo_match[2], cwd))):
             return "never", APPROVE_NEVER
     if api_unreadable(words):
@@ -1456,6 +1471,7 @@ REVIEW_FLAGS = {"a", "c", "r", "h"}
 REVIEW_VALUES = {"b", "F", "R"}
 REVIEW_LONG_FLAGS = {"--approve": "a", "--comment": "c", "--request-changes": "r", "--help": "h"}
 REVIEW_LONG_VALUES = {"--body": "b", "--body-file": "F", "--repo": "R"}
+REOPEN_LONG_VALUES = {"--comment": "c", "--repo": "R"}
 PFLAG_TRUE = {"1", "t", "T", "true", "TRUE", "True"}
 PFLAG_FALSE = {"0", "f", "F", "false", "FALSE", "False"}
 
@@ -1473,14 +1489,22 @@ def selector_repos(args):
 
 
 def check_reopen(words, cwd):
-    rest = words[gh_sub_at(words)[-1] + 1:]
-    return all_own(flag_repos(words) + selector_repos(rest) + list(default_repos(cwd)))
+    _, unreadable, repos = review_reopen_options(words, reopen=True)
+    if unreadable:
+        return "ask-up", "gh pr・issue reopen のオプションが表に無いか、値を確かめられない"
+    if not all_own(repos + list(default_repos(cwd))):
+        return "ask-up", REOPEN_WHY
+    return "ok", ""
 
 
-def review_options(words):
-    """review の pflag を前から読む。値の中にある -a や URL を承認フラグ・PR 番号として扱わない。"""
+def review_reopen_options(words, reopen=False):
+    """pflag を前から読む。オプションの値と、PR・issue を指定する位置引数を分ける。"""
     sub_at = gh_sub_at(words)
     args = words[1:sub_at[0]] + words[sub_at[0] + 1:sub_at[1]] + words[sub_at[1] + 1:]
+    flags = {"h"} if reopen else REVIEW_FLAGS
+    values = {"c", "R"} if reopen else REVIEW_VALUES
+    long_flags = {"--help"} if reopen else REVIEW_LONG_FLAGS
+    long_values = REOPEN_LONG_VALUES if reopen else REVIEW_LONG_VALUES
     approve, unreadable, repos, pos, i = False, False, [], [], 0
     while i < len(args):
         w = args[i]
@@ -1493,24 +1517,24 @@ def review_options(words):
             continue
         if w.startswith("--"):
             name, eq, value = w.partition("=")
-            if name in REVIEW_LONG_FLAGS:
+            if name in long_flags:
                 if eq and value not in PFLAG_TRUE | PFLAG_FALSE:
                     unreadable = True
                 if name == "--approve":
                     approve = not eq or value not in PFLAG_FALSE
                 continue
-            opt = REVIEW_LONG_VALUES.get(name)
+            opt = long_values.get(name)
         else:
             opt, eq, value = None, "", ""
             for j, letter in enumerate(w[1:], 1):
-                if letter in REVIEW_VALUES:
+                if letter in values:
                     opt, value = letter, w[j + 1:]
                     eq = bool(value)
                     value = value.removeprefix("=")
                     break
-                if letter not in REVIEW_FLAGS:
+                if letter not in flags:
                     unreadable = True
-                if letter == "a":
+                if letter == "a" and not reopen:
                     if w[j + 1:j + 2] == "=":
                         value = w[j + 2:]
                         unreadable |= value not in PFLAG_TRUE | PFLAG_FALSE
@@ -1536,16 +1560,16 @@ def review_options(words):
     return approve, unreadable, repos + selector_repos(pos)
 
 
-def check_review(words, cwd, gh_target_env):
-    approve, unreadable, repos = review_options(words)
-    if approve and (gh_target_env or not all_own(repos + list(default_repos(cwd)))):
+def check_review(words, cwd, unsafe_env):
+    approve, unreadable, repos = review_reopen_options(words)
+    if approve and (unsafe_env or not all_own(repos + list(default_repos(cwd)))):
         return "never", APPROVE_NEVER
     if unreadable:
         return "ask-up", "gh pr review のオプションが表に無いか、値を確かめられない"
     return "ok", ""
 
 
-def classify(words, cwd, gh_target_env=frozenset()):
+def classify(words, cwd, unsafe_env=False):
     """区切り1つの判定。("ok"|"ask-up"|"never", 理由)。"""
     head = os.path.basename(words[0])
     if head == "__unreadable__":
@@ -1566,10 +1590,10 @@ def classify(words, cwd, gh_target_env=frozenset()):
             return "ask-up", f"gh {sub[0]} は gh の別名か拡張なので、流すコマンドを確かめられない"
         if len(sub) == 2 and sub[1] not in GH_SUBCOMMANDS[sub[0]]:
             return "ask-up", f"gh {' '.join(sub)} はサブコマンドの表にない"
-        if sub in REOPEN_SUBS and not check_reopen(words, cwd):
-            return "ask-up", REOPEN_WHY
+        if sub in REOPEN_SUBS:
+            return check_reopen(words, cwd)
         if sub == ("pr", "review"):
-            return check_review(words, cwd, gh_target_env)
+            return check_review(words, cwd, unsafe_env)
         if sub in GH_FENCED:
             return "ask-up", GH_FENCED[sub]
         if sub[:1] == ("copilot",):
@@ -1604,7 +1628,7 @@ def classify(words, cwd, gh_target_env=frozenset()):
         if sub in GH_LABELS and adds_merge_label(words):
             return "ask-up", MERGE_LABEL_WHY
         if sub[:1] == ("api",):
-            return check_api(words, cwd, gh_target_env)
+            return check_api(words, cwd, unsafe_env)
     return "ok", ""
 
 
@@ -1720,7 +1744,7 @@ def substitutions(command, quotes=True):
     return out
 
 
-def judged(command, cwd, gh_target_env=frozenset()):
+def judged(command, cwd, unsafe_env=False):
     """区切りごとの (語の列, 判定, 理由) を返す。cd は追い、コマンド置換の中も見る。読めなければ None。"""
     command, bodies = strip_heredocs(command)
     segs = segments(command)
@@ -1729,12 +1753,12 @@ def judged(command, cwd, gh_target_env=frozenset()):
         return None
     out = []
     for body in bodies:
-        inner = judged(body, cwd, gh_target_env)
+        inner = judged(body, cwd, unsafe_env)
         if inner is None:
             return None
         out.extend(inner)
     for body in subs:
-        inner = judged(body, cwd, gh_target_env)
+        inner = judged(body, cwd, unsafe_env)
         if inner is None:
             return None
         out.extend(inner)
@@ -1742,17 +1766,16 @@ def judged(command, cwd, gh_target_env=frozenset()):
         head = os.path.basename(words[0])
         if head in ("cd", "pushd"):
             cwd = os.path.join(cwd, os.path.expanduser(words[1])) if len(words) > 1 else os.path.expanduser("~")
-            if any(map(metadata_path, words.redirects)):
-                out.append((words, "ok", ""))
-            continue
-        verdict, why = classify(words, cwd, gh_target_env)
+            verdict, why = "ok", ""
+        else:
+            verdict, why = classify(words, cwd, unsafe_env)
         via = ["__via__:" + v for v in getattr(words, "via", ())]  # 控えとの照合で、使うトークンの違いも比べる
         part = Words(via + [head] + words[1:])
         part.redirects = words.redirects
         out.append((part, verdict, why))
         if head in RUNS_STRINGS:  # bash -c '…' の中の gh pr merge などを、そのまま断る
             for a in words[1:]:
-                inner = judged(a, cwd, gh_target_env) if not a.startswith("-") else []
+                inner = judged(a, cwd, unsafe_env) if not a.startswith("-") else []
                 out.extend(inner or [])
     return out
 
@@ -2147,8 +2170,7 @@ GH_READ_SUBS = {("pr", "view"), ("pr", "list"), ("pr", "checks"), ("pr", "diff")
                 # 0.3.12 の GH_READ にあったもの(と、同じく読むだけのもの)
                 ("search", "issues"), ("search", "prs"), ("search", "code"), ("search", "repos"),
                 ("search", "commits"), ("ruleset", "list"), ("ruleset", "view"), ("ruleset", "check"),
-                ("rs", "list"), ("rs", "view"), ("rs", "check"), ("repo", "list"), ("gist", "list"),
-                ("gist", "view")}
+                ("repo", "list"), ("gist", "list"), ("gist", "view")}
 
 
 def gh_git_args(seg):
@@ -2177,6 +2199,18 @@ def gh_git_args(seg):
 SAFE_VALUE_SUBS = {("pr", "create"), ("pr", "edit"), ("pr", "comment"), ("pr", "close"), ("pr", "review"),
                    ("issue", "create"), ("issue", "edit"), ("issue", "comment"), ("issue", "close"),
                    ("release", "create"), ("release", "edit"), ("api",)}
+
+
+def gh_safe_value_opts(sub):
+    if sub in REOPEN_SUBS:
+        return {"-c", "--comment"}
+    if sub not in SAFE_VALUE_SUBS:
+        return set()
+    if sub in (("pr", "create"), ("issue", "create")):
+        return SAFE_VALUE_OPTS - {"-c"}
+    if sub in (("pr", "close"), ("issue", "close")):
+        return SAFE_VALUE_OPTS - {"--template"}
+    return SAFE_VALUE_OPTS - {"--template", "-c"}
 
 
 def splits_words(text):
@@ -2288,10 +2322,7 @@ def expands_risky(command, cwd=None):
         # 安全なオプションでも、サブコマンドによっては値を取らない旗(`gh repo edit --template` は bool)。
         # 硬い柵のある repo edit では飛ばさず、--template は値を取る create のときだけ飛ばす
         # そのため、安全な値として飛ばすのは、本文・題・jq を取ると分かっているサブコマンドだけにする。-c は close の --comment だけ
-        safe = set() if sub not in SAFE_VALUE_SUBS else (
-            SAFE_VALUE_OPTS if sub in (("pr", "create"), ("issue", "create")) else SAFE_VALUE_OPTS - {"--template"})
-        if sub not in (("pr", "close"), ("issue", "close")):
-            safe = safe - {"-c"}
+        safe = gh_safe_value_opts(sub)
         j = last + 1
         while j < len(rest):
             w = rest[j]
@@ -2306,6 +2337,9 @@ def expands_risky(command, cwd=None):
                 continue
             if "=" in w[0] and w[0].split("=", 1)[0] in safe:
                 j += 1  # `--body="$(cat body.md)"`:引用符の中の展開は値のまま(引用符の外の展開は上で当てた)
+                continue
+            if sub in REOPEN_SUBS and w[0].startswith("-c") and len(w[0]) > 2:
+                j += 1  # `-c"$MSG"`: -c は後続の文字をコメント値にする
                 continue
             if w[2] and (w[3] or w[0].startswith("-")):
                 return True
@@ -2349,7 +2383,37 @@ def changes_git_state(sub, args):
 
 
 def metadata_path(word):
-    return word.startswith(".git/") or "/.git/" in word or word.endswith((".git/config", ".gitmodules"))
+    path = word.partition("=")[2] if word.startswith("-") and "=" in word else word
+    return ".git" in path.split("/") or path.endswith(".gitmodules")
+
+
+def uncertain_path(word):
+    return metadata_path(word) or "$" in word or "`" in word
+
+
+def changes_metadata(redirects, include_inputs=True):
+    return any(uncertain_path(target) if ">" in op else include_inputs and metadata_path(target)
+               for op, target in redirects)
+
+
+def gh_has_metadata_args(words, sub):
+    """既知の本文・コメントなどの値を、作業場所やファイルのパスとして見ない。"""
+    safe = gh_safe_value_opts(sub)
+    takes_value = GH_VALUE_OPTS | safe
+    args = iter(words[1:])
+    for word in args:
+        if word == "--":
+            return any(map(uncertain_path, args))
+        name, eq, _ = word.partition("=")
+        if name in safe:
+            if not eq:
+                next(args, None)
+            continue
+        if len(word) > 2 and word[:2] in safe and not word.startswith("--"):
+            continue
+        if uncertain_path(word) or (word in takes_value and uncertain_path(next(args, ""))):
+            return True
+    return False
 
 
 def retargets_push(command, cwd=None):
@@ -2358,10 +2422,10 @@ def retargets_push(command, cwd=None):
     for words, _, _ in judged(command, cwd) or []:
         inner = [w for w in words if not w.startswith("__via__:")]
         head = inner[0]
-        if head != "git":
-            moved |= any(metadata_path(w) for w in inner + list(words.redirects))
+        moved |= changes_metadata(words.redirects, include_inputs=head != "git")
         if head == "gh":
             sub = gh_sub(inner)
+            moved |= gh_has_metadata_args(inner, sub)
             rest = inner[gh_sub_at(inner)[-1] + 1:] if sub else []
             if sub in GH_RETARGETS and (sub != ("repo", "set-default") or "--unset" in rest
                                         or any(not w.startswith("-") for w in rest)):
@@ -2376,6 +2440,8 @@ def retargets_push(command, cwd=None):
                 sub, *args = rest
                 moved |= changes_git_state(sub, args)
                 writes |= sub == "push"
+        else:
+            moved |= any(map(uncertain_path, inner[1:]))
     return moved and writes
 
 
@@ -2390,8 +2456,7 @@ WHOLE_CHECKS = (
 
 def task_bash(command, cwd):
     env_names = risky_env(command, cwd)
-    # このコマンド内で gh の環境から出し先を変えられるなら、承認に事前のリポジトリを使わない。
-    parts = judged(command, cwd, env_names & {"GH_HOST", "GH_REPO"})
+    parts = judged(command, cwd, bool(env_names))
     if parts is None:
         return "ask-up", "コマンドを読めなかった"
     for _, verdict, why in parts:

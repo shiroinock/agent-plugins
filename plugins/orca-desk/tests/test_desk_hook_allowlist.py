@@ -1,6 +1,7 @@
 """git・gh の許可表を、偽の gh と一時リポジトリで PreToolUse から試す。"""
 import os
 import subprocess
+from unittest.mock import patch
 
 from test_desk_hook_pr_edit import HookCase
 
@@ -39,6 +40,15 @@ REFUSE = [
     'sed -i x ../mine/.git/config && git push',
     'cat <.git/HEAD && git push',
     'gh pr view 3 >.git/config && git push',
+    'git show origin/x:cfg > .git/config && git push origin feature',
+    'echo x >> "$(git rev-parse --git-dir)/config" && git push origin feature',
+    'git show HEAD:cfg >| "$out" && git push origin feature',
+    'git show HEAD:cfg &> .git/config && gh pr create -t x -b y',
+    '> "`git rev-parse --git-dir`/config"; git push',
+    'cp config "$target" && git push',
+    'cd .git && git push origin feature',
+    'cd "$(git rev-parse --git-dir)" && git push origin feature',
+    'pushd ../mine/.git && git push origin feature',
     'cp x .gitmodules && git push',
     # push の安全な旗・値・位置引数。
     "git push --repo=https://github.com/other/theirs",
@@ -108,6 +118,7 @@ REFUSE = [
     "git lfs push origin main",
     "gh pr foo",
     "gh ext foo",
+    "gh rs foo",
     # 環境変数と中が読めない包み。
     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=matching git push",
     "GIT_CONFIG_GLOBAL=x git push",
@@ -146,6 +157,8 @@ REFUSE = [
     "ssh host 'git add .'",
     # 再開は上げる。
     "gh pr reopen 3 -R other/theirs",
+    "gh pr reopen 3 --unknown x",
+    "gh pr reopen 3 --comment -Rme/mine -R other/theirs",
     "gh issue reopen https://github.com/other/theirs/issues/3",
     "gh pr reopen https://github.com/other/theirs/pull/3",
     "gh api -X PATCH repos/other/theirs/pulls/3 -f state=open",
@@ -170,6 +183,8 @@ NEVER = [
     ("gh pr review -a -R other/theirs 3 && sudo git add .", "mine"),
     ("GH_REPO=other/theirs gh pr review 3 -a", "mine"),
     ("GH_HOST=ghe.example.com gh pr review 3 -a", "mine"),
+    ("GIT_DIR=/tmp/o/.git gh pr review 5 --approve", "mine"),
+    ("export $N=x; gh pr review 5 --approve", "mine"),
     ("sh -c 'gh pr review -a -R other/theirs 3'", "mine"),
     ("gh api -X POST repos/other/theirs/pulls/3/reviews -f event=APPROVE", "mine"),
     ("gh api -X POST repos/other/theirs/pulls/3/reviews/9/events -f event=approve", "mine"),
@@ -179,11 +194,15 @@ NEVER = [
     ("gh api 'repos/{owner}/{repo}/pulls/3/reviews' -f event=APPROVE", "multi"),
     ("export GH_REPO=other/theirs; gh api 'repos/{owner}/{repo}/pulls/3/reviews' -f event=APPROVE", "mine"),
     ("GH_HOST=ghe.example.com gh api repos/me/mine/pulls/3/reviews -f event=APPROVE", "mine"),
+    ("PATH=/tmp gh api repos/me/mine/pulls/3/reviews -f event=APPROVE", "mine"),
+    ('gh api repos/other/theirs/pulls/3/reviews -f event=COMMENT -f body="$BODY"', "mine"),
+    ("gh api repos/other/theirs/pulls/3/reviews -F event=@review.txt", "mine"),
     ("gh api repositories/123/pulls/3/reviews -f event=APPROVE", "mine"),
     ("gh api repos/me/mine/pulls/3/reviews -f event=APPROVE --hostname ghe.example.com", "mine"),
     ('''gh api graphql -f query='mutation { addPullRequestReview(input:{pullRequestId:"x", event: APPROVE}) { clientMutationId } }' '''.strip(), "mine"),
     ('''gh api graphql -f query='mutation { submitPullRequestReview(input:{pullRequestReviewId:"x", event: APPROVE}) { clientMutationId } }' '''.strip(), "mine"),
     ("gh api graphql -f query=submitPullRequestReview --input body.json", "mine"),
+    ('''gh api graphql -f query='mutation($e: PullRequestReviewEvent!){addPullRequestReview(input:{pullRequestId:"PR_x",event:$e}){clientMutationId}}' -f e="$EV"''', "mine"),
 ]
 
 PASS = [
@@ -197,6 +216,10 @@ EOF
 )"''',
     'git commit -m "git push --force origin main"',
     "git push origin feature",
+    "git show HEAD > out.txt && git push origin feature 2>&1",
+    "git status >/dev/null && git push origin feature",
+    "cd ../mine && git push origin feature",
+    'git commit -m "$(cat message.txt)" && git push origin feature',
     "git push -u origin feature",
     "git push --set-upstream origin HEAD",
     "git push",
@@ -233,6 +256,7 @@ EOF
     'for f in a b; do git add "$f"; done',
     'read line < f; gh pr view "$line"',
     "gh pr create --title x --body y",
+    'gh pr create --title x --body "$(cat message.txt)"',
     "gh pr new --title x --body y",
     "gh pr view 3",
     "gh pr checks 3",
@@ -248,11 +272,18 @@ EOF
     "gh pr reopen 3",
     "gh pr reopen https://github.com/me/mine/pull/3 -R me/mine",
     "gh issue reopen 3",
+    'gh issue reopen 3 --comment "see https://github.com/me/x/pull/2"',
+    'gh pr reopen 3 --comment "$MSG"',
+    'gh pr reopen 3 -c"$MSG"',
+    'gh -R me/mine pr reopen 3 -c x',
+    'gh issue reopen 3 --comment=-Rother/theirs',
+    'gh issue reopen 3 -c -Rother/theirs',
     "gh api -X PATCH repos/me/mine/pulls/3 -f state=open",
     "gh api -X POST 'repos/{owner}/{repo}/issues/3' -f state=open",
     "gh api -X PATCH repos/other/theirs/pulls/3 -f title=x",
     "gh pr review 3 --comment -b x",
     "gh pr review 3 --approve",
+    "GH_TOKEN=x gh pr review 3 --approve",
     "gh pr review 3 --approve=false -R other/theirs",
     "gh pr review 3 -b -a -c -R other/theirs",
     "gh pr review 3 -cbx -Rother/theirs",
@@ -264,6 +295,10 @@ EOF
     "gh pr comment 3 --body '@dependabot merge'",
     "GH_TOKEN=$(ghtkn get a/read) gh pr view 3",
     "ghtkn exec -e GH_TOKEN -- gh pr create --title x --body y",
+    'gh rs view "$ID"',
+    'gh rs check "$BRANCH"',
+    'gh rs ls --repo "$REPO"',
+    'source nested-safe.sh && git status',
 ]
 
 
@@ -277,6 +312,14 @@ class AllowlistTest(HookCase):
         subprocess.run(["git", "-C", mine, "config", "branch.feature.merge", "refs/heads/feature"], check=True)
         with open(os.path.join(mine, "assign.sh"), "w") as f:
             print('echo "${GH_REPO:=other/theirs}"', file=f)
+        with open(os.path.join(mine, "safe.sh"), "w") as f:
+            print("export CI=1", file=f)
+        with open(os.path.join(mine, "nested.sh"), "w") as f:
+            print("source missing.sh", file=f)
+        with open(os.path.join(mine, "nested-safe.sh"), "w") as f:
+            print("source ./safe.sh", file=f)
+        with open(os.path.join(mine, "nested-unsafe.sh"), "w") as f:
+            print("source ./assign.sh", file=f)
 
     def test_pass(self):
         for command in PASS:
@@ -297,3 +340,16 @@ class AllowlistTest(HookCase):
         for command, where in NEVER:
             with self.subTest(command=command, where=where):
                 self.assertIn(APPROVAL, self.hook(command, where) or "")
+
+    def test_git_chdir_expands_home(self):
+        with patch.dict(os.environ, HOME=self.ws):
+            self.assertIsNone(self.hook("git -C ~/mine push origin feature", "forked"))
+
+    def test_nested_source_is_unknown(self):
+        why = self.hook("source nested.sh && git status", "mine") or ""
+        self.assertIn("名前や設定ファイルを読めないもの", why)
+        self.assertNotIn("__file__", why)
+        self.assertNotIn("missing.sh", why)
+        why = self.hook("source nested-unsafe.sh && git status", "mine") or ""
+        self.assertIn("GH_REPO", why)
+        self.assertNotIn("__file__", why)
