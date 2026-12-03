@@ -1613,7 +1613,13 @@ def shell_invocation(args):
         i += 1
     if command:
         return ("command", args[i]) if i < len(args) else ("unknown", None)
-    return ("stdin" if stdin or i == len(args) else "script"), None
+    if stdin or i == len(args):
+        return "stdin", None
+    script = args[i]
+    if (not script or script == "-" or has_expansion(script) or path_pattern(script)
+            or script.startswith("~") or script.lower().startswith(("/dev/", "/proc/"))):
+        return "stdin", None
+    return "script", None
 
 
 def shell_payloads(words):
@@ -1656,7 +1662,11 @@ def opaque_git_gh(words):
     args = words[1:]
     if head not in COMMAND_RUNNERS and (head not in {"find", "rg"} or reads_or_reports(head, args)):
         return False
-    return mentions_git_gh(" ".join(args))
+    if mentions_git_gh(" ".join(args)):
+        return True
+    # 字面で特定できるスクリプトの中身と、その引数だけの展開は対象外。
+    return any(map(has_expansion, args)) and not (
+        head in SHELL_NAMES and shell_invocation(args)[0] in {"command", "script"})
 
 
 def gh_sub_at(words):
@@ -2795,11 +2805,17 @@ def changes_git_state(sub, args):
     return sub == "update-ref" and "HEAD" in args
 
 
-def metadata_path(word):
-    path = word.partition("=")[2] if word.startswith("-") and "=" in word else word
-    path = path.rstrip("/")
+def path_pattern(word):
+    return any(c in word for c in "*?[") or bool(re.search(r"\{[^{}]*(?:,|\.\.)[^{}]*\}", word))
+
+
+def metadata_path(word, patterns=True):
+    key, eq, value = word.partition("=")
+    path = value if eq and (key.startswith("-") or re.fullmatch(r"[A-Za-z_]\w*", key)) else word
+    path = path.lower().rstrip("/")
     parts = path.split("/")
-    return (".git" in parts or any(pair == (".config", "gh") for pair in zip(parts[:-1], parts[1:-1]))
+    return ((patterns and path_pattern(path)) or ".git" in parts
+            or any(pair == (".config", "gh") for pair in zip(parts[:-1], parts[1:-1]))
             or tuple(parts[-2:]) in {(".config", "git"), (".config", "gh")}
             or tuple(parts[-2:]) in {("gh", "hosts.yml"), ("gh", "config.yml")}
             or path.endswith((".gitmodules", ".gitconfig"))
@@ -2837,10 +2853,12 @@ def gh_has_metadata_args(words, sub):
     """既知の本文・コメントなどの値を、作業場所やファイルのパスとして見ない。"""
     safe = gh_safe_value_opts(sub)
     takes_value = gh_value_opts(sub)
+    # API の URL や query のブレースは、ローカルファイルのパスではない。
+    patterns = sub not in GH_READ_SUBS and sub != ("api",)
     args = iter(words[1:])
     for word in args:
         if word == "--":
-            return any(map(metadata_path, args))
+            return any(metadata_path(arg, patterns=patterns) for arg in args)
         name, eq, _ = word.partition("=")
         if name in safe:
             if not eq:
@@ -2848,7 +2866,28 @@ def gh_has_metadata_args(words, sub):
             continue
         if len(word) > 2 and word[:2] in safe and not word.startswith("--"):
             continue
-        if metadata_path(word) or (word in takes_value and metadata_path(next(args, ""))):
+        if metadata_path(word, patterns=patterns) or (word in takes_value and metadata_path(next(args, ""), patterns=patterns)):
+            return True
+    return False
+
+
+GIT_READ_ONLY = set("""
+    status log diff diff-tree show blame grep ls-files ls-tree rev-parse rev-list describe shortlog cat-file
+    show-ref for-each-ref reflog ls-remote help version
+""".split())
+
+
+def git_metadata_args(sub, args):
+    """ローカルパスになりうる位置引数を見る。メッセージと読む操作のパターンは除く。"""
+    patterns = sub not in GIT_READ_ONLY | {"push"} and not (
+        sub in {"config", "remote", "branch"} and not changes_implicit_push_state(sub, args))
+    tail = iter(args)
+    for arg in tail:
+        if arg == "--":
+            return any(metadata_path(word, patterns=patterns) for word in tail)
+        if sub in {"commit", "tag", "notes", "stash"} and arg in {"-m", "--message"}:
+            next(tail, None)
+        elif not arg.startswith("-") and metadata_path(arg, patterns=patterns):
             return True
     return False
 
@@ -2885,8 +2924,7 @@ def retargets_push(command, cwd=None):
                     moved |= changes_implicit_push_state(sub, args)
                 else:
                     moved |= changes_git_state(sub, args)
-                moved |= git_writes_metadata(sub, args) or any(
-                    metadata_path(arg) for arg in args if not arg.startswith("-"))
+                moved |= git_writes_metadata(sub, args) or git_metadata_args(sub, args)
                 branch_moved |= changes_branch(sub, args)
                 if sub == "push":
                     writes = True
@@ -2899,7 +2937,7 @@ def retargets_push(command, cwd=None):
                 else:
                     implicit_state_change |= changes_implicit_push_state(sub, args)
         elif head in ("cd", "pushd"):
-            moved |= any(has_expansion(word) or ".git" in word.split("/") for word in inner[1:])
+            moved |= any(has_expansion(word) or metadata_path(word) for word in inner[1:])
         elif not shell_has_command(inner) and not reads_or_reports(head, inner[1:]):
             moved |= any(metadata_path(word) or (head not in {"mkdir", "touch"} and has_expansion(word))
                          for word in inner[1:])
