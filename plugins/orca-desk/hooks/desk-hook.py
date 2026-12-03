@@ -119,6 +119,10 @@ def segments(command, names=None, scoped=False):
     """
     # 行の継ぎ。bash と同じく消して前後をつなぐ(`gh pr mer\<改行>ge`)。`\\` で終わる行は継がない
     command = re.sub(r"(?<!\\)((?:\\\\)*)\\\n", r"\1", command)
+    # shlex が find -exec の \; や ';' を区切りと同じ字にする前に、引数として控える。
+    escaped_semicolon = "\0"
+    command = re.sub(r"""'[^']*'|"(?:[^"\\]|\\.)*"|(?<!\S)\\;(?=$|[\s;&|)])""",
+                     lambda m: escaped_semicolon if m[0] in {r"\;", "';'", '";"'} else m[0], command)
     try:
         lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
         lex.whitespace = " \t\r"
@@ -131,12 +135,13 @@ def segments(command, names=None, scoped=False):
     redirect = None
     depth = 0
     from_pipe = False
+    pipe_inputs = []
     job_start = 0
     continued = False
     functions = {left or right for left, right in SHELL_FUNCTION.findall(command)} if scoped else set()
     for tok in tokens + [";"]:
         if redirect is not None:  # リダイレクトの行き先
-            redirects.append((redirect, tok))
+            redirects.append((redirect, tok.replace(escaped_semicolon, ";")))
             redirect = None
             continue
         if tok and set(tok) <= set("<>&|") and set(tok) & set("<>"):
@@ -160,9 +165,20 @@ def segments(command, names=None, scoped=False):
             if words:
                 words.redirects = redirects
                 words.in_subshell = depth > 0 or from_pipe or ends_job
+                words.pipe_inputs = tuple(pipe_inputs) if from_pipe else ()
                 out.append(words)
             if seg or tok.strip():
                 from_pipe = tok.rstrip().endswith(("|", "|&")) and not tok.rstrip().endswith("||")
+                if not from_pipe or not ends_job:
+                    pipe_inputs.clear()
+                if words and from_pipe:
+                    head = os.path.basename(words[0])
+                    input_file = any(op.startswith("<") and not op.startswith("<<") for op, _ in words.redirects)
+                    if head in GIT_GH_NAMES or input_file or (head == "cat" and any(
+                            not arg.startswith("-") for arg in words[1:])):
+                        pipe_inputs.append("")
+                    else:
+                        pipe_inputs.append(" ".join(words[1:]))
             if seg:
                 continued = False
             for sep in separators:
@@ -179,7 +195,7 @@ def segments(command, names=None, scoped=False):
                     continued = sep in {"&&", "||", "|", "|&"}
             seg, redirects = [], []
         else:
-            seg.append(tok)
+            seg.append(tok.replace(escaped_semicolon, ";"))
     return out
 
 
@@ -393,7 +409,8 @@ def file_names(mark, cwd, moved):
         return {UNKNOWN_ENV}
     names = set()
     for line in lines:
-        if not line.strip() or line.lstrip().startswith("#"):
+        line = line.lstrip(" \t")
+        if not line.strip() or line.startswith("#"):
             continue
         if mark.startswith(ENV_FILE):
             match = re.match(r"(?:export[ \t]+)?([A-Za-z_]\w*)=", line)
@@ -618,6 +635,7 @@ class Words(list):
     そのオプション、gh-upstream)を控える。控えとの照合で、承認したトークンと違うもので流すのを別と見るため。"""
     via = ()
     redirects = ()
+    pipe_inputs = ()
     in_subshell = False
     quoted_review_args = frozenset()
     query_expanded = False
@@ -1221,7 +1239,8 @@ GH_API_VALUES = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", 
 GRAPHQL_MERGE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch)\b")
 GRAPHQL_FENCED = re.compile(r"\b(?:updateRefs?|createRef|deleteRef|createCommitOnBranch|addLabelsToLabelable"
                             r"|createPullRequest|revertPullRequest|createLinkedBranch|cloneTemplateRepository|startRepositoryMigration|startOrganizationMigration|createDeployment|replaceActorsForAssignable|addAssigneesToAssignable"
-                            r"|assigneeIds|labelIds|updatePullRequestBranch|createLabel|updateLabel|reopenPullRequest|reopenIssue)\b")
+                            r"|assigneeIds|labelIds|updatePullRequestBranch|createLabel|updateLabel)\b")
+GRAPHQL_REOPEN = re.compile(r"\b(?:reopenPullRequest|reopenIssue)\b")
 
 
 # gh api のオプションのうち値を取らないもの。表のどちらにも無いオプションや、まとめた短いオプション(`-iq .x`)は、
@@ -1449,6 +1468,8 @@ def check_api(words, cwd, unsafe_env=False):
     if graphql:
         if GRAPHQL_MERGE.search(text):
             return "never", MERGE_NEVER
+        if GRAPHQL_REOPEN.search(text):
+            return "ask-up", "gh api graphql で再開する PR・issue のリポジトリを確かめられない"
         if GRAPHQL_FENCED.search(text):
             return "ask-up", "gh api graphql での ref・コミット・ラベルの書き換えは、既定ブランチや force かを確かめられない"
         return "ok", ""
@@ -1701,12 +1722,80 @@ def runs_git_gh(words):
     return head in GIT_GH_NAMES | {"__wrapped__"} or opaque_git_gh(words)
 
 
+XARGS_FLAGS = set("-0 -o -p -r -t -x --null --open-tty --interactive --no-run-if-empty --verbose --exit".split())
+XARGS_VALUES = set("-a -d -E -I -L -n -P -R -S -s --arg-file --delimiter --eof --replace --max-lines "
+                   "--max-args --max-procs --max-chars --process-slot-var".split())
+FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
+FD_FLAGS = set("-H -I -u -s -i -g -F -L -p -0 --hidden --no-ignore --no-ignore-vcs --unrestricted "
+               "--case-sensitive --ignore-case --glob --fixed-strings --follow --full-path --print0".split())
+FD_VALUES = set("-d -t -e -E -j -S --max-depth --min-depth --exact-depth --type --extension --exclude "
+                "--threads --size --search-path --base-directory --color --changed-within --changed-before".split())
+
+
+def read_only_wrapped(words):
+    """実行するコマンドの位置が分かり、すべて読み取り専用なら True。"""
+    head, *args = words
+    head = os.path.basename(head)
+    if head == "find":
+        commands = []
+        i = 0
+        while i < len(args):
+            if args[i] not in FIND_EXEC:
+                i += 1
+                continue
+            end = i + 1
+            while end < len(args) and args[end] not in {";", "+"}:
+                end += 1
+            commands.append(args[i + 1:end])
+            i = end + 1
+    elif head == "fd":
+        commands = []
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg in {"-x", "-X", "--exec", "--exec-batch"}:
+                commands.append(args[i + 1:])
+                break
+            name, eq, _ = arg.partition("=")
+            if name in FD_VALUES:
+                i += not eq
+            elif len(arg) > 2 and arg[:2] in FD_VALUES:
+                pass
+            elif arg.startswith("-") and arg not in FD_FLAGS:
+                return False  # オプションの値と実行の指定を読み違えない。
+            i += 1
+    elif head == "xargs":
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            opt = args[i]
+            name, eq, _ = opt.partition("=")
+            i += 1
+            if opt == "--":
+                break
+            if name in XARGS_VALUES:
+                i += not eq
+            elif len(opt) > 2 and opt[:2] in XARGS_VALUES:
+                continue
+            elif opt not in XARGS_FLAGS:
+                return False
+        commands = [args[i:]]
+    elif head in {"sudo", "doas", "exec"}:
+        commands = [args[1:] if args[:1] == ["--"] else args]
+    else:
+        return False
+    return bool(commands) and all(
+        cmd and os.path.basename(cmd[0]) in READ_ONLY_COMMANDS and reads_or_reports(os.path.basename(cmd[0]), cmd[1:])
+        for cmd in commands)
+
+
 def opaque_git_gh(words):
     """包みを外したあとにも、実行されうる git・gh が引数に残る区切り。"""
     head = os.path.basename(words[0])
     args = words[1:]
     if head not in COMMAND_RUNNERS and (head not in {"find", "rg"} or reads_or_reports(head, args)):
         return False
+    if read_only_wrapped(words):
+        return any(os.path.basename(arg) in GIT_GH_NAMES for arg in args)
     if mentions_git_gh(" ".join(args)):
         return True
     # 字面で特定できるスクリプトの中身と、その引数だけの展開は対象外。
@@ -1942,10 +2031,6 @@ def classify(words, cwd, unsafe_env=False):
 
 
 HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
-# 本文をコマンドとして読むもの。これに渡した heredoc の本文は、コマンドとして判定する。
-RUNS_BODY = re.compile(r"(^|[\s;&|(])(" + "|".join(re.escape(x) for x in SHELLS) + r")(\s|$)")
-
-
 def heredoc_starts(line, state):
     """line の中の、引用の外の heredoc の始まり(HEREDOC の当たり)を返す。state は引用の文脈の積み重ね
     (`'`・`"`・`$(` の `(`)で、行をまたいで引き継ぐ(複数行の引用の中の `<<EOF` は heredoc でない)。"""
@@ -1984,7 +2069,7 @@ def heredoc_starts(line, state):
     return found
 
 
-def strip_heredocs(command):
+def strip_heredocs(command, stdin_bodies=None):
     """heredoc の本文(<<EOF の次の行から EOF の行まで)を外し、(外したコマンド, シェルなどに渡した本文の一覧) を返す。
 
     ふつうの本文はデータなので判定しない。bash <<EOF のように、本文をコマンドとして読むものに渡した本文は判定に回す。
@@ -2002,11 +2087,18 @@ def strip_heredocs(command):
             continue
         out.append(line)
         for m in heredoc_starts(line, state):
-            runs = bool(RUNS_BODY.search(line[:m.start()]))
-            texts.append([runs, "", not m.group(2)])
+            parts = segments(line[:m.start()]) or []
+            words = parts[-1] if parts else []
+            head = os.path.basename(words[0]) if words else ""
+            shell_stdin = head in SHELL_NAMES and reads_stdin(words)
+            runs = head in SHELLS and (head not in SHELL_NAMES or shell_stdin)
+            runs = runs and not read_only_wrapped(words)
+            texts.append([runs, "", not m.group(2), shell_stdin])
             waiting.append((m.group(1) == "-", m.group(3), len(texts) - 1))
     bodies = []
-    for runs, text, expands in texts:
+    for runs, text, expands, shell_stdin in texts:
+        if shell_stdin and stdin_bodies is not None:
+            stdin_bodies.append(text)
         if runs:
             bodies.append(text)
         elif expands:
@@ -2113,13 +2205,25 @@ def reads_stdin(words):
 
 
 def stdin_shell_inputs(command, cwd=None):
-    """標準入力を流すシェルがある字面を、包みの -c や置換の中からも集める。"""
-    stripped, bodies = strip_heredocs(command)
+    """シェルに渡る標準入力の字面を集める。読めない入力は空文字で示す。"""
+    stdin_bodies = []
+    stripped, bodies = strip_heredocs(command, stdin_bodies)
     segs = segments(stripped) or []
-    inputs = []
-    if mentions_git_gh(command) and any(
-            os.path.basename(words[0]) in SHELL_NAMES and reads_stdin(words) for words in segs):
-        inputs.append(command)
+    # heredoc は本文を judged が直接判定するので、ここでは確認が必要なことだけを控える。
+    inputs = ["" for body in stdin_bodies if mentions_git_gh(body)]
+    for words in segs:
+        if os.path.basename(words[0]) not in SHELL_NAMES or not reads_stdin(words):
+            continue
+        redirects = [(op, value) for op, value in words.redirects if op.startswith("<")]
+        if redirects:
+            op, value = redirects[-1]
+            if op == "<<<":
+                inputs.append(value)
+            elif not op.startswith("<<"):
+                inputs.append("")
+            # heredoc 自体は strip_heredocs が本文を取り出し、judged が直接判定する。
+        else:
+            inputs.extend(value for value in words.pipe_inputs if not value or mentions_git_gh(value))
     payloads = [value for words in segs for value in shell_payloads(words)]
     for value in payloads + bodies + (substitutions(stripped) or []):
         inputs.extend(stdin_shell_inputs(value))
@@ -2974,6 +3078,33 @@ def git_metadata_args(sub, args):
 FILE_WRITERS = {"cp", "mv", "tee", "dd", "sed", "ln", "install", "rsync", "ditto", "patch", "truncate", "perl"}
 
 
+def creates_tag(args):
+    """タグを列挙・削除・検証する形以外は、タグを作りうる。"""
+    for arg in args:
+        if arg == "--":
+            break
+        if arg[:2] in {"-l", "-d", "-v"} or (
+                arg.startswith("--") and git_option_matches(arg, "", ("list", "delete", "verify"))):
+            return False
+        if arg[:2] in {"-m", "-F", "-u"} or arg.partition("=")[0] in {"--message", "--file", "--local-user"}:
+            return True  # このあとの語はオプションに見えても値になりうる。
+    return bool(args)
+
+
+def push_after_tag(command, cwd=None):
+    text = command_text(command)
+    if "tag" not in text or "push" not in text:
+        return False
+    subcommands = set()
+    for part, _, _ in judged(command, cwd) or []:
+        words = [word for word in part if not word.startswith("__via__:")]
+        if words[0] == "git":
+            _, rest = git_args(words, cwd)
+            if rest and (rest[0] == "push" or rest[0] == "tag" and creates_tag(rest[1:])):
+                subcommands.add(rest[0])
+    return subcommands == {"push", "tag"}
+
+
 def retargets_push(command, cwd=None):
     """出し先を読む書き込みと、そこから読む状態を変える区切りの両方があるか。字面の順は見ない。"""
     moved = writes = branch_moved = reads_branch = False
@@ -3036,11 +3167,16 @@ WHOLE_CHECKS = (
     ("__risky_env__", risky_env, "許可表に無い環境変数を触るため、git・gh の出し先や流すコマンドを確かめられない"),
     ("__expands__", expands_risky, "gh・git push のサブコマンドやオプションが、シェルの展開(変数・コマンド置換・グロブ)で変わりうるので確かめられない"),
     ("__graphql_expands__", graphql_expands, "gh api graphql の引数や実行条件がシェルの展開で変わりうる"),
+    ("__push_after_tag__", push_after_tag, "同じコマンド内でタグを作るため、タグの push かを確かめられない"),
     ("__retargets_push__", retargets_push, "同じコマンドにブランチや設定の変更(gh repo create など)があるため、git push・gh pr create・PR の再開や承認などの出し先を流す前に確かめられない"),
 )
 
 
 def opaque_command_text(words):
+    if uncertain_command_name(words[0]):
+        return " ".join(words[1:])
+    if read_only_wrapped(words):
+        return ""
     if words[0] == "__wrapped__" or (not shell_has_command(words) and opaque_git_gh(words)):
         return " ".join(words[1:])
     return ""
@@ -3061,7 +3197,7 @@ def approval_reason(part, words):
         if graphql_route(route):
             if part.query_expanded or hidden_body(words) or opaque_query(words):
                 return GRAPHQL_UNKNOWN
-            if GRAPHQL_REVIEW.search(" ".join(words)):
+            if GRAPHQL_REVIEW.search(" ".join(words)) and approving_graphql(words):
                 return APPROVE_NEVER
         elif possible_review_method(api_method(words)) and possible_rest_review(route) and approving_rest(words, endpoint):
             return APPROVE_NEVER

@@ -287,7 +287,6 @@ REFUSE = [
     "busybox sh -c 'gh pr merge 1'",
     "toybox sh -c 'gh pr merge 1'",
     # コマンドを流す包みは、空白を含む引数の中に git・gh の語があれば上げる。
-    'xargs printf "%s" "git and push"',
     r"""echo 1 | xargs sh -c '\gh pr merge "$0"'""",
     r"parallel ::: 'x;\gh pr merge 1'",
     r"find . -maxdepth 0 -exec gh pr merge 1 \;",
@@ -621,13 +620,18 @@ class AllowlistTest(HookCase):
             "unsafe.env": "GH_HOST=example.com\n",
             "backticks.env": "CI=`printf x`\n",
             "op.env": "# Example references\n\nGH_TOKEN=op://test/GitHub App Token/credential\n"
-                      "export CI='value # with quotes'\n",
+                      "  export CI='value # with quotes'\n",
+            "indented.sh": "  export CI\n\tLANG=C\n",
             "inline.sh": "LC_ALL=C # locale\nexport CI='x # y' # $(ignored)\n",
             "inline-substitution.sh": "CI=$(printf x) # unsupported\n",
             "attached-hash.sh": "CI=x#y; touch output\n",
         }.items():
             with open(os.path.join(mine, name), "w") as f:
                 f.write(content)
+        venv_bin = os.path.join(mine, ".venv", "bin")
+        os.makedirs(venv_bin)
+        with open(os.path.join(venv_bin, "activate"), "w") as f:
+            f.write("deactivate () { unset VIRTUAL_ENV; }\n")
 
     def test_pass(self):
         for command in PASS:
@@ -674,7 +678,7 @@ class AllowlistTest(HookCase):
             'git commit -m.git/config', 'git commit -aF .git/message', 'git commit -F.git/message',
             'git commit --message .git/config', 'git commit --file=.git/message',
             'git commit -C ".git/config"', 'git commit -ac ".git/config"',
-            'git commit -am "--output=.git/config"', 'git tag -am .git/config v1',
+            'git commit -am "--output=.git/config"',
             'git add home/.gitconfig && git commit -m x', 'git diff .gitmodules',
             'git commit -am "why?" -- home/.gitconfig', 'git checkout -- .gitmodules',
             'git notes add -m .git/config', 'git merge -m .git/config origin/main',
@@ -775,6 +779,64 @@ class AllowlistTest(HookCase):
             with self.subTest(command=command):
                 self.assertIn("束ね役に ask", self.hook(command, "mine") or "")
         self.assertIsNone(self.hook("git push origin fix/merge", "mine"))
+
+    def test_wrapped_read_only_search(self):
+        for command in (
+            'git ls-files | xargs grep -n "gh pr merge"',
+            'xargs printf "%s" "git and push"',
+            'git ls-files | xargs -I {} grep -n "gh pr merge" {}',
+            "find . -name '*.md' -exec grep -n 'gh pr review' {} +",
+            r"find . -name '*.md' -exec grep -n 'gh pr merge' {} \;",
+            "find . -name '*.md' -exec grep -n 'gh pr merge' {} ';'",
+            "fd . -x grep 'gh pr merge'",
+            "fd --exclude fixtures -H . -x grep 'gh pr merge'",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(self.hook(command, "mine"))
+        self.assertIn("束ね役に ask", self.hook("xargs grep -n gh pr merge", "mine") or "")
+        command = r"find . -exec grep 'gh pr review' {} \; -exec gh pr merge 3 \;"
+        self.assertIn("マージしない", self.hook(command, "mine") or "")
+
+    def test_stdin_inputs_and_expanded_executable(self):
+        for suffix in ("gh pr review 3 --comment -b hi",
+                       """gh api graphql -f query='query { viewer { login } }'"""):
+            with self.subTest(suffix=suffix):
+                self.assertIn("束ね役に ask", self.hook("bash < setup.sh && " + suffix, "mine") or "")
+                self.assertIsNone(self.hook("bash ./setup.sh && " + suffix, "mine"))
+        self.assertIn("束ね役に ask", self.hook("cat setup.sh | bash && gh pr review 3 --comment -b hi", "mine") or "")
+        for command in ("$G pr merge 3", 'bash <<< "gh pr merge 3"',
+                        "bash <<'EOF'\ngh pr merge 3\nEOF"):
+            with self.subTest(command=command):
+                self.assertIn("マージしない", self.hook(command, "mine") or "")
+        self.assertIn(APPROVAL, self.hook('"$G" pr review 3 --approve -R other/x', "mine") or "")
+        self.assertIn("束ね役に ask", self.hook('"$G" pr view 3', "mine") or "")
+        command = "bash < setup.sh && cat <<'EOF'\ngh pr merge 3\nEOF"
+        self.assertIn("束ね役に ask", self.hook(command, "mine") or "")
+
+    def test_tag_creation_before_push(self):
+        for tag in ("git tag v1", "git tag -a v1 -m release"):
+            with self.subTest(tag=tag):
+                self.assertIn("タグの push", self.hook(tag + " && git push origin v1", "mine") or "")
+        for tag in ("git tag", "git tag -l v1", "git tag --delete v1", "git tag v1 -d", "git tag -v v1"):
+            with self.subTest(tag=tag):
+                self.assertIsNone(self.hook(tag + " && git push origin feature", "mine"))
+        self.assertIsNone(self.hook("git tag -am .git/config v1", "mine"))
+
+    def test_graphql_review_and_reopen_reasons(self):
+        graphql = "gh api graphql -f query='mutation { %s { clientMutationId } }'"
+        comment = graphql % 'addPullRequestReview(input:{pullRequestId:"x", event: COMMENT})'
+        self.assertIsNone(self.hook(comment, "mine"))
+        self.assertIn("束ね役に ask", self.hook("bash < setup.sh && " + comment, "mine") or "")
+        approve = graphql % 'addPullRequestReview(input:{pullRequestId:"x", event: APPROVE})'
+        self.assertIn(APPROVAL, self.hook(approve, "mine") or "")
+        self.assertIn("再開", self.hook(graphql % 'reopenPullRequest(input:{pullRequestId:"x"})', "mine") or "")
+
+    def test_indented_env_and_activation_script(self):
+        self.assertIsNone(self.hook("op run --env-file=op.env -- gh pr view 3", "mine"))
+        self.assertIsNone(self.hook("source indented.sh && git status", "mine"))
+        # activate は関数を定義できるシェルスクリプトなので、環境の安全性を確かめられない。
+        self.assertIn("名前や設定ファイルを読めないもの",
+                      self.hook("source .venv/bin/activate && git status", "mine") or "")
 
     def test_shell_command_options(self):
         for prefix in ("bash -c --", "bash +x -c", "bash -ce -o errexit --", "bash -co errexit --",
