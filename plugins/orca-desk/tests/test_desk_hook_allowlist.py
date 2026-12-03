@@ -7,6 +7,7 @@ from unittest.mock import patch
 from test_desk_hook_pr_edit import HookCase
 
 APPROVAL = "他人のリポジトリの PR への承認は、マージと同じくエージェントはしない(控えがあっても通さない)"
+GRAPHQL_UNKNOWN = "gh api graphql の本文を確かめられないので、マージ・承認でないと言い切れない"
 
 REFUSE = [
     # issue #40 の状態変更と、値で出し先を決める操作。
@@ -49,6 +50,9 @@ REFUSE = [
     'sed -i x ../mine/.git/config && git push',
     'gh pr view 3 >.git/config && git push',
     'git show origin/x:cfg > .git/config && git push origin feature',
+    "git merge-file .git/config a b && git push origin feature",
+    "git bundle create .git/config HEAD && git push origin feature",
+    "cp x custom/gh/config.yml && gh pr create -t x -b y",
     'git log --output=.git/config && git push origin feature',
     'git log --output "$path" && git push origin feature',
     'git format-patch -o .git/hooks HEAD~1 && git push origin feature',
@@ -70,6 +74,7 @@ REFUSE = [
     'pushd ../mine/.git && git push origin feature',
     'cp x .gitmodules && git push',
     'tee .git/config </dev/null && git push',
+    'touch .git/config && git push',
     'cfg=.git/config; sed -i "s/url/remote/" "$cfg"; git push origin feature',
     'cp config "$target" && git push',
     # 展開した出力先が .git 配下になりうるため、リダイレクトも確認に回す。
@@ -213,6 +218,9 @@ REFUSE = [
     "gh api -X PATCH repos/other/theirs/issues/3 -f state=open",
     "gh api -X POST repos/other/theirs/issues/3 --input payload.json",
     'gh api -X PATCH repos/other/theirs/pulls/3 -f "$FIELD"',
+    'gh api -X PATCH repos/other/theirs/pulls/3 -f state="$STATE"',
+    "gh api -X PATCH repos/other/theirs/pulls/3 -F state=@state.txt",
+    "gh api -X PATCH repos/other/theirs/pulls/3 -f state=OPEN",
     '''gh api graphql -f query='mutation { reopenPullRequest(input:{pullRequestId:"x"}) { clientMutationId } }' '''.strip(),
     '''gh api graphql -f query='mutation { reopenIssue(input:{issueId:"x"}) { clientMutationId } }' '''.strip(),
     'CMD="gh pr merge 3"; eval "$CMD"',
@@ -224,12 +232,17 @@ REFUSE = [
     "rg --pre=gh pattern",
     "rg --pre /usr/bin/gh pattern",
     "rg --pre-glob '*.txt' gh",
-    "less -p gh file",
-    "mystery command /usr/bin/gh pr merge 1",
     'sh -c "`printf x`"',
     "sh -c '$X pr merge'",
     '$CMD 3',
     '"$GH" pr merge 3',
+    # 頭の展開がコマンドそのものを変え、git・gh になるかもしれない。
+    '$CC -o x main.c',
+    '$X pr merge 3',
+    '"$GH" pr view',
+    '"$HOME/.local/bin/gh" pr view 3',
+    'gh pr review "$PR" --comment -b ok',
+    'gh pr review "$PR" --comment -b ok; git push origin main',
 ]
 
 NEVER = [
@@ -244,12 +257,12 @@ NEVER = [
     (r"""echo '\gh pr review https://github.com/other/r/pull/1 -a' | bash""", "mine"),
     ('printf "%s\\n" "command /usr/bin/gh api graphql --input body.json" | sh', "mine"),
     ("xargs gh api repos/other/theirs/pulls/1/reviews/2/events -f event=APPROVE", "mine"),
-    ("mystery command /usr/bin/gh pr review 3 -a", "mine"),
     ("xargs gh pr review 3 --approve", "mine"),
     ("fd -X gh pr review -a", "mine"),
     ("gh api -X POST 'repos/other/theirs/pulls/3/reviews?event=APPROVE'", "mine"),
     ("sudo gh-upstream pr review 3 -a", "mine"),
-    ("watch 'gh api graphql --input payload.json'", "mine"),
+    ('gh pr review $PR --comment -b ok', "mine"),
+    ('gh pr review "$@" --comment -b ok', "mine"),
     ("echo $(gh pr review 3 -a) && git switch main", "mine"),
     ("sh <<'EOF'\ngh pr review 3 -a\nEOF\ngit switch main", "mine"),
     ('gh api "repos/me/mine/pulls/3/$X" -f event=APPROVE', "mine"),
@@ -287,11 +300,15 @@ NEVER = [
     ("gh api repos/me/mine/pulls/3/reviews -f event=APPROVE --hostname ghe.example.com", "mine"),
     ('''gh api graphql -f query='mutation { addPullRequestReview(input:{pullRequestId:"x", event: APPROVE}) { clientMutationId } }' '''.strip(), "mine"),
     ('''gh api graphql -f query='mutation { submitPullRequestReview(input:{pullRequestReviewId:"x", event: APPROVE}) { clientMutationId } }' '''.strip(), "mine"),
-    ("gh api graphql -f query=submitPullRequestReview --input body.json", "mine"),
-    ("gh api graphql -F query=@q.graphql", "mine"),
-    ('gh api graphql -f query="${Q}"', "mine"),
-    ("gh api graphql --input f", "mine"),
     ('''gh api graphql -f query='mutation($e: PullRequestReviewEvent!){addPullRequestReview(input:{pullRequestId:"PR_x",event:$e}){clientMutationId}}' -f e="$EV"''', "mine"),
+]
+
+UNKNOWN_GRAPHQL = [
+    "watch 'gh api graphql --input payload.json'",
+    "gh api graphql -f query=submitPullRequestReview --input body.json",
+    "gh api graphql -F query=@q.graphql",
+    'gh api graphql -f query="${Q}"',
+    "gh api graphql --input f",
 ]
 
 PASS = [
@@ -305,6 +322,9 @@ EOF
 )"''',
     'git commit -m "git push --force origin main"',
     "git push origin feature",
+    'mkdir -p "$D" && git push origin feature',
+    'touch "$D/stamp" && git push origin feature',
+    'npm run build -- --out-dir dist/gh/x && git push origin feature',
     'find . -not -path "./.git/*" -type f | head; git push',
     'realpath .git/config && git push',
     'echo "$x"; git push origin feature',
@@ -396,6 +416,8 @@ EOF
     "gh api -X PATCH repos/me/mine/pulls/3 -f state=open",
     "gh api -X POST 'repos/{owner}/{repo}/issues/3' -f state=open",
     "gh api -X PATCH repos/other/theirs/pulls/3 -f title=x",
+    "gh api repos/other/theirs/issues/3 -X PATCH -f state=closed",
+    "gh api repos/other/theirs/issues/3 -X PATCH -f title=state",
     "gh pr review 3 --comment -b x",
     'gh pr review 3 -r -b "$(cat review.md)"',
     'gh pr review 3 --comment --body="$MSG"',
@@ -434,6 +456,14 @@ EOF
     "sh -c 'printf x'",
     'bash ./scripts/test.sh "$X"',
     'sh -c "echo $HOME"',
+    '"$HOME/.venv/bin/python" -m pytest',
+    "brew install gh",
+    "man git",
+    'python3 -m pytest -k "git and push"',
+    'xargs printf "%s" "git and push"',
+    "less -p gh file",
+    "mystery command /usr/bin/gh pr merge 1",
+    "mystery command /usr/bin/gh pr review 3 -a",
 ]
 
 
@@ -485,6 +515,11 @@ class AllowlistTest(HookCase):
         for command, where in NEVER:
             with self.subTest(command=command, where=where):
                 self.assertIn(APPROVAL, self.hook(command, where) or "")
+        for command in UNKNOWN_GRAPHQL:
+            with self.subTest(command=command):
+                why = self.hook(command, "mine") or ""
+                self.assertIn(GRAPHQL_UNKNOWN, why)
+                self.assertNotIn(APPROVAL, why)
 
     def test_git_chdir_expands_home(self):
         with patch.dict(os.environ, HOME=self.ws):
@@ -498,9 +533,20 @@ class AllowlistTest(HookCase):
             ([("push.default", "upstream")], "git push origin", "push.default"),
             ([("remote.origin.push", "feature:main")], "git push origin", "remote.origin.push"),
             ([("remote.origin.push", "feature:main")], "git push origin @", "remote.origin.push"),
-            ([("remote.origin.push", "feature:main")], "git push origin feature", None),
+            ([("remote.origin.push", "feature:main")], "git push origin feature", "remote.origin.push"),
             ([("remote.origin.pushurl", "https://github.com/me/mine"),
-              ("remote.origin.pushurl", "https://github.com/other/theirs")], "git push", "複数の pushurl"),
+              ("remote.origin.pushurl", "https://github.com/other/theirs")], "git push", "URL が1つに決まらない"),
+            ([("remote.origin.url", "https://github.com/other/theirs")],
+             "git push origin feature", "URL が1つに決まらない"),
+            ([("remote.origin.url", "https://github.com/other/theirs"),
+              ("remote.origin.pushurl", "https://github.com/me/mine")], "git push origin feature", None),
+            ([("remote.origin.mirror", "true")], "git push", "remote.origin.mirror"),
+            ([("remote.origin.receivepack", "git-receive-pack")], "git push origin feature", "remote.origin.receivepack"),
+            ([("remote.bk.url", "https://github.com/me/mine"), ("remote.bk.mirror", "true")],
+             "git push bk", "remote.bk.mirror"),
+            ([("push.followTags", "true")], "git push origin feature", "push.followtags"),
+            ([("remote.origin.tagOpt", "--no-tags"), ("push.autoSetupRemote", "true"), ("push.gpgSign", "false"),
+              ("remote.origin.backup.mirror", "true")], "git push origin feature", None),
             ([("remote.pushDefault", "upstream")], "git push", "push 先 upstream"),
             ([("remote.pushDefault", "upstream")], "git push origin feature", None),
             ([("remote.pushDefault", "upstream"), ("branch.feature.pushRemote", "origin")], "git push", None),

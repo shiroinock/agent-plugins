@@ -580,6 +580,7 @@ class Words(list):
     そのオプション、gh-upstream)を控える。控えとの照合で、承認したトークンと違うもので流すのを別と見るため。"""
     via = ()
     redirects = ()
+    quoted_review_args = frozenset()
 
 
 def with_via(words, via):
@@ -933,7 +934,7 @@ def ref_needs_branch(ref):
 
 def git_push_settings(cwd):
     """push の出し先を変える設定だけを読む。未設定と読み取りエラーを分ける。"""
-    keys = r"^(push\.default|remote\.pushdefault|branch\..*\.(remote|pushremote)|remote\..*\.(push|pushurl))$"
+    keys = r"^(push\.|remote\.|branch\..*\.(remote|pushremote)$)"
     try:
         result = subprocess.run(["git", "config", "--null", "--get-regexp", keys],
                                 cwd=cwd, capture_output=True, text=True, timeout=10)
@@ -948,6 +949,11 @@ def git_push_settings(cwd):
         key, _, value = record.partition("\n")
         settings.setdefault(key, []).append(value)
     return settings
+
+
+REMOTE_SETTINGS = {"url", "pushurl", "fetch", "gh-resolved", "prune", "tagopt", "promisor",
+                   "partialclonefilter", "skipdefaultupdate", "skipfetchall"}
+PUSH_SETTINGS = {"push.default", "push.autosetupremote", "push.gpgsign"}
 
 
 def check_push(rest, cwd):
@@ -968,15 +974,17 @@ def check_push(rest, cwd):
                     return False, "git push のリモート設定を確かめられない"
                 remote = values[0]
                 break
-    if len(settings.get(f"remote.{remote}.pushurl", [])) > 1:
-        return False, f"push 先 {remote} に複数の pushurl が設定されている"
-    if len(pos) < 2 or any(map(ref_needs_branch, pos[1:])):
-        default = settings.get("push.default", [])
-        if default not in ([], ["simple"], ["current"]):
-            return False, "git push の push.default が許可表にないか読めない"
-        if f"remote.{remote}.push" in settings:
-            return False, f"git push の remote.{remote}.push で refspec が設定されている"
-    target = repo_of_url(run(["git", "remote", "get-url", "--push", "--", remote], cwd))
+    for key in settings:
+        group, _, name = key.rpartition(".")
+        if (group == f"remote.{remote}" and name not in REMOTE_SETTINGS
+                or key.startswith("push.") and key not in PUSH_SETTINGS):
+            return False, f"git push の設定 {key} が許可表にない"
+    if settings.get("push.default", []) not in ([], ["simple"], ["current"]):
+        return False, "git push の push.default が許可表にないか読めない"
+    urls = (run(["git", "remote", "get-url", "--push", "--all", "--", remote], cwd) or "").splitlines()
+    if len(urls) > 1:
+        return False, f"push 先の URL が1つに決まらない({remote})"
+    target = repo_of_url(urls[0] if urls else None)
     base = own_repo(target)
     if not base:
         return False, f"push 先 {remote} が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
@@ -1286,6 +1294,17 @@ def approving_rest(words, endpoint):
         for name, value in api_options(words))
 
 
+def reopening_rest(words):
+    if hidden_body(words) or hidden_keys(words):
+        return True
+    for name, value in api_options(words):
+        if name in ("-f", "-F", "--field", "--raw-field") and value.startswith("state="):
+            state = value[6:]
+            if state.lower() == "open" or state.startswith("@") or has_expansion(state):
+                return True
+    return False
+
+
 def api_route(endpoint):
     route = re.sub(r"^https://api\.github\.com/", "", endpoint, flags=re.I).lstrip("/")
     return re.split(r"[?#]", route, maxsplit=1)[0].rstrip("/")
@@ -1317,8 +1336,10 @@ def check_api(words, cwd, unsafe_env=False):
     hosts = [v for n, v in api_options(words) if n == "--hostname"]
     # 承認は出し先を読めない場合も never。ホスト・オプションなどの一般判定より先に見る。
     if graphql_route(ep):
-        if hidden_body(words) or opaque_query(words) or (GRAPHQL_REVIEW.search(text) and approving_graphql(words)):
-            return "never", f"{APPROVE_NEVER}。gh api graphql の本文から承認を除外できない"
+        if hidden_body(words) or opaque_query(words):
+            return "never", GRAPHQL_UNKNOWN
+        if GRAPHQL_REVIEW.search(text) and approving_graphql(words):
+            return "never", APPROVE_NEVER
     repo_path = re.sub(r"^repositories/(\d+)", r"repos/{id}/\1", ep, flags=re.I)
     repo_match = re.fullmatch(r"(?:[a-z]+://[^/]+/)?repos/([^/]+)/([^/]+)(/.*)?", repo_path, re.I)
     review_endpoint = repo_match and REST_REVIEW.fullmatch((repo_match[3] or "").lower())
@@ -1375,8 +1396,7 @@ def check_api(words, cwd, unsafe_env=False):
         return "ask-up", "gh api の deployments は、既定の auto_merge で既定ブランチを頼んだ ref にマージしてコミットする(update-branch と同じ)"
     if re.fullmatch(r"/pulls/[^/]+/update-branch", tail):
         return "ask-up", "gh api の update-branch は PR の head のブランチ(他人のフォークのこともある)に書き込む(push と同じ)"
-    if method in ("PATCH", "POST") and REST_REOPEN.fullmatch(tail) and (
-            re.search(r"\bstate\b", text, re.I) or hidden_keys(words) or hidden_body(words)):
+    if method in ("PATCH", "POST") and REST_REOPEN.fullmatch(tail) and reopening_rest(words):
         if not all_own(api_repos(owner, repo, cwd)):
             return "ask-up", REOPEN_WHY
     if tail == "/pulls" and method == "POST" and not all_own(api_repos(owner, repo, cwd)):
@@ -1510,6 +1530,10 @@ GH_LABELS = {("pr", "create"), ("pr", "edit"), ("issue", "create"), ("issue", "e
 SHELL_NAMES = ("bash", "sh", "zsh", "dash", "ksh", "fish")
 # heredoc の本文をコマンドとして読める入口。
 SHELLS = SHELL_NAMES + ("eval", "xargs", "sudo", "exec", "watch", "parallel", "ssh", "source", ".")
+COMMAND_RUNNERS = set(SHELLS) | set(WRAPPERS) | {launcher[0] for launcher in LAUNCHERS} | set("""
+    __wrapped__ fd sudo doas su nohup setsid stdbuf unbuffer chronic flock entr script caffeinate
+    arch ionice taskset chrt systemd-run xvfb-run watchexec
+""".split())
 
 
 def shell_payloads(words):
@@ -1536,7 +1560,12 @@ def shell_payloads(words):
 
 def uncertain_shell_payload(text):
     return has_expansion(text) and (mentions_git_gh(text) or any(
-        has_expansion(words[0]) for words in segments(text) or []))
+        uncertain_command_name(words[0]) for words in segments(text) or []))
+
+
+def uncertain_command_name(word):
+    head = os.path.basename(word)
+    return has_expansion(head) or (head in GIT_GH_NAMES and has_expansion(word))
 
 
 def runs_git_gh(words):
@@ -1547,7 +1576,21 @@ def runs_git_gh(words):
 def opaque_git_gh(words):
     """包みを外したあとにも、実行されうる git・gh が引数に残る区切り。"""
     head = os.path.basename(words[0])
-    return head not in GIT_GH_NAMES and not reads_or_reports(head, words[1:]) and mentions_git_gh(" ".join(words[1:]))
+    args = words[1:]
+    if head not in COMMAND_RUNNERS and (head not in {"find", "rg"} or reads_or_reports(head, args)):
+        return False
+    if any(os.path.basename(arg.lstrip("\\'\"").rstrip("'\"")) in GIT_GH_NAMES for arg in args):
+        return True
+    if head == "rg":
+        return any(arg.startswith("--pre=") and os.path.basename(arg[6:]) in GIT_GH_NAMES for arg in args)
+    # シェルへの文字列は、ふつうの引数とは別に読む(xargs sh -c も含む)。
+    payloads = shell_payloads(words)
+    for i, arg in enumerate(args):
+        if os.path.basename(arg) in SHELL_NAMES:
+            payloads.extend(shell_payloads(args[i:]))
+    if head == "parallel" and ":::" in args:
+        payloads.extend(args[args.index(":::") + 1:])
+    return any(map(mentions_git_gh, payloads))
 
 
 def gh_sub_at(words):
@@ -1591,6 +1634,7 @@ def gh_sub(words):
 REOPEN_SUBS = {("pr", "reopen"), ("issue", "reopen")}
 REOPEN_WHY = "再開する PR・issue の出し先が自分のリポジトリ(フォーク以外)ではない(または確かめられなかった)"
 APPROVE_NEVER = "他人のリポジトリの PR への承認は、マージと同じくエージェントはしない(控えがあっても通さない)"
+GRAPHQL_UNKNOWN = "gh api graphql の本文を確かめられないので、マージ・承認でないと言い切れない(控えがあっても通さない)"
 REVIEW_FLAGS = {"a", "c", "r", "h"}
 REVIEW_VALUES = {"b", "F", "R"}
 REVIEW_LONG_FLAGS = {"--approve": "a", "--comment": "c", "--request-changes": "r", "--help": "h"}
@@ -1621,10 +1665,11 @@ def check_reopen(words, cwd):
     return "ok", ""
 
 
-def review_reopen_options(words, reopen=False):
+def review_reopen_options(words, reopen=False, quoted=frozenset()):
     """pflag を前から読む。オプションの値と、PR・issue を指定する位置引数を分ける。"""
     sub_at = gh_sub_at(words)
-    args = words[1:sub_at[0]] + words[sub_at[0] + 1:sub_at[1]] + words[sub_at[1] + 1:]
+    indices = [i for i in range(1, len(words)) if i not in sub_at]
+    args = [words[i] for i in indices]
     flags = {"h"} if reopen else REVIEW_FLAGS
     values = {"c", "R"} if reopen else REVIEW_VALUES
     long_flags = {"--help"} if reopen else REVIEW_LONG_FLAGS
@@ -1636,11 +1681,11 @@ def review_reopen_options(words, reopen=False):
         i += 1
         if w == "--":
             pos.extend(args[i:])
-            expanded |= any(map(has_expansion, args[i:]))
+            expanded |= any(index not in quoted and has_expansion(words[index]) for index in indices[i:])
             break
         if not w.startswith("-") or w == "-":
             pos.append(w)
-            expanded |= has_expansion(w)
+            expanded |= indices[i - 1] not in quoted and has_expansion(w)
             continue
         if w.startswith("--"):
             name, eq, value = w.partition("=")
@@ -1713,7 +1758,7 @@ def classify(words, cwd, unsafe_env=False):
         return "ask-up", "コマンドを読めなかった"
     if head == "__wrapped__":
         return "ask-up", "nix・npx などの包み越しの git・gh は、流すコマンドを確かめられない"
-    if has_expansion(words[0]) or any(uncertain_shell_payload(text) for text in shell_payloads(words)):
+    if uncertain_command_name(words[0]) or any(uncertain_shell_payload(text) for text in shell_payloads(words)):
         return "ask-up", "コマンド名かシェルに渡す文字列が展開されるため、中身を確かめられない"
     if opaque_git_gh(words):
         return "ask-up", "シェルや xargs などに包まれた git・gh は中身を確かめられない"
@@ -1911,6 +1956,8 @@ def judged(command, cwd, unsafe_env=False):
         via = ["__via__:" + v for v in getattr(words, "via", ())]  # 控えとの照合で、使うトークンの違いも比べる
         part = Words(via + [head] + words[1:])
         part.redirects = words.redirects
+        if head == "gh" and gh_sub(words) == ("pr", "review") and any(map(has_expansion, words[1:])):
+            part.quoted_review_args = quoted_review_args(command, words[1:])
         out.append((part, verdict, why))
         for payload in shell_payloads(words):  # bash -c '…' の中の gh pr merge などを、そのまま断る
             out.extend(judged(payload, cwd, unsafe_env) or [])
@@ -2335,6 +2382,19 @@ def gh_git_args(seg):
     return None  # 頭でない引数の gh・git(`grep -rn gh "$DIR"`)は見ない
 
 
+def quoted_review_args(command, args):
+    """二重引用符の中で、展開しても1語のままと確かめられた引数の位置。"""
+    matches = []
+    for seg in raw_segments(command) or []:
+        parsed = gh_git_args(seg)
+        if parsed and parsed != "__any__" and parsed[0] == "gh":
+            raw = parsed[1]
+            if [word[0] for word in raw] == args:
+                matches.append({i for i, (text, unquoted, quoted, _) in enumerate(raw, 1)
+                                if quoted and not unquoted and not splits_words(text)})
+    return set.intersection(*matches) if matches else set()
+
+
 # 安全なオプション(SAFE_VALUE_OPTS)を値を取るものとして読むサブコマンド。ほかのサブコマンドでは、同じ名前が
 # 値を取らない旗のことがある(`gh repo create -c` は --clone、`gh issue develop -c` は --checkout、`gh repo edit --template`)
 SAFE_VALUE_SUBS = {("pr", "create"), ("pr", "edit"), ("pr", "comment"), ("pr", "close"), ("pr", "review"),
@@ -2573,7 +2633,9 @@ def changes_git_state(sub, args):
 def metadata_path(word):
     path = word.partition("=")[2] if word.startswith("-") and "=" in word else word
     parts = path.split("/")
-    return (".git" in parts or "gh" in parts[:-1] or path.endswith((".gitmodules", ".gitconfig"))
+    return (".git" in parts or any(pair == (".config", "gh") for pair in zip(parts[:-1], parts[1:-1]))
+            or tuple(parts[-2:]) in {("gh", "hosts.yml"), ("gh", "config.yml")}
+            or path.endswith((".gitmodules", ".gitconfig"))
             or tuple(parts[-2:]) in {("git", "config"), ("git", "attributes"), ("git", "ignore")})
 
 
@@ -2647,7 +2709,8 @@ def retargets_push(command, cwd=None):
             _, rest = git_args(inner, cwd)
             if rest:
                 sub, *args = rest
-                moved |= changes_git_state(sub, args) or git_writes_metadata(sub, args)
+                moved |= changes_git_state(sub, args) or git_writes_metadata(sub, args) or any(
+                    metadata_path(arg) for arg in args if not arg.startswith("-"))
                 branch_moved |= changes_branch(sub, args)
                 if sub == "push":
                     writes = True
@@ -2657,7 +2720,8 @@ def retargets_push(command, cwd=None):
         elif head in ("cd", "pushd"):
             moved |= any(has_expansion(word) or ".git" in word.split("/") for word in inner[1:])
         elif not reads_or_reports(head, inner[1:]):
-            moved |= any(metadata_path(word) or has_expansion(word) for word in inner[1:])
+            moved |= any(metadata_path(word) or (head not in {"mkdir", "touch"} and has_expansion(word))
+                         for word in inner[1:])
     return (moved and writes) or (branch_moved and reads_branch)
 
 
@@ -2670,25 +2734,29 @@ WHOLE_CHECKS = (
 )
 
 
-def possible_approval(part, graphql_expanded):
+def approval_reason(part, graphql_expanded):
     words = [word for word in part if not word.startswith("__via__:")]
     head = words[0]
     if opaque_git_gh(words):
-        return mentions_approval(" ".join(words[1:]))
+        return APPROVE_NEVER if mentions_approval(" ".join(words[1:])) else ""
     if head != "gh":
-        return False
+        return ""
     sub = gh_sub(words)
     if sub == ("pr", "review"):
-        modes, unreadable, _, expanded = review_reopen_options(words)
-        return unreadable or "a" in modes or not modes.intersection({"c", "r"}) or expanded
+        modes, unreadable, _, expanded = review_reopen_options(words, quoted=part.quoted_review_args)
+        if unreadable or "a" in modes or not modes.intersection({"c", "r"}) or expanded:
+            return APPROVE_NEVER
     if sub == ("api",):
         endpoint = api_endpoint(words)
         route = api_route(endpoint)
         if graphql_route(route):
-            return (graphql_expanded or hidden_body(words) or opaque_query(words)
-                    or bool(GRAPHQL_REVIEW.search(" ".join(words))))
-        return possible_rest_review(route) and approving_rest(words, endpoint)
-    return False
+            if graphql_expanded or hidden_body(words) or opaque_query(words):
+                return GRAPHQL_UNKNOWN
+            if GRAPHQL_REVIEW.search(" ".join(words)):
+                return APPROVE_NEVER
+        elif possible_rest_review(route) and approving_rest(words, endpoint):
+            return APPROVE_NEVER
+    return ""
 
 
 def mentions_approval(text):
@@ -2723,8 +2791,11 @@ def task_bash(command, cwd):
         reasons.append(why)
     reasons += [why for _, verdict, why in parts if verdict == "ask-up"]
     if reasons:
-        if stdin_approval or any(possible_approval(words, graphql_expanded) for words, _, _ in parts):
+        if stdin_approval:
             return "never", APPROVE_NEVER
+        for words, _, _ in parts:
+            if reason := approval_reason(words, graphql_expanded):
+                return "never", reason
         return "ask-up", "。".join(dict.fromkeys(reasons))
     return "ok", ""
 
