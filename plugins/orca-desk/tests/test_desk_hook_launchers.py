@@ -29,6 +29,7 @@ PASS = [
     "nix develop -c gh pr create --title x --body y",
     "nix develop .#ci --command make test",
     "nix-shell -p gh --run 'make test'",
+    "nix-shell -p gh --command 'gh pr view 3'",
     "npx gh pr view 3",
     "npx -p @scope/pkg gh pr view 3",
     "npm exec -- gh pr list",
@@ -104,28 +105,32 @@ REFUSE = [
     ("npm --prefix ../forked exec -- gh pr edit 3 --title x", "包み"),
     ("direnv exec ../forked gh pr edit 3 --title x", "包み"),
     ("mise x -C ../forked -- gh pr edit 3 --title x", "包み"),
+    # #40 の許可表で API_TOKEN は上げ、GH_TOKEN のテンプレートはこれまでどおり通す。
+    ("op run --env-file=custom.env -- gh pr view 3", "API_TOKEN"),
+    ("op run --env-file custom.env -- git push origin feature", "API_TOKEN"),
+    ("op run --account my --env-file=custom.env -- gh pr view 3", "API_TOKEN"),
     # 環境変数のファイルで出し先を変える・ファイルを読めない
     ("op run --env-file=risky.env -- gh pr edit 3 --title x", "GH_REPO"),
-    ("op run --env-file=missing.env -- gh pr view 3", "GH_REPO"),
+    ("op run --env-file=missing.env -- gh pr view 3", "名前や設定ファイルを読めない"),
     ("uv run --env-file risky.env gh pr view 3", "GH_REPO"),
     # ref が git・gh を指しているかもしれない
-    ("nix run ./tools/gh#default -- pr merge 3", "包み"),
+    ("nix run ./tools/gh#default -- pr merge 3", "マージしない"),
     # 表に無いオプション(値か流すコマンドかを決められない)・3語の包みの間のオプション
-    ("npx --node-options x gh pr merge 3", "包み"),
-    ("npx --loglevel silent gh pr merge 3", "包み"),
+    ("npx --node-options x gh pr merge 3", "マージしない"),
+    ("npx --loglevel silent gh pr merge 3", "マージしない"),
     ("uv tool --quiet run gh pr merge 3", "マージしない"),
     # nix run の ref のあとの nix のオプション
     ("nix run nixpkgs#gh --override-input a b -- pr merge 3", "マージしない"),
-    ("nix run github:CLI/cli -- pr merge 3", "包み"),
+    ("nix run github:CLI/cli -- pr merge 3", "マージしない"),
     # シェルに渡した文字列の中のマージは、上げずに断る
     ("bash -c '$(gh pr merge 3)'", "マージしない"),
     ("nix develop -c bash -c 'gh pr merge 3'", "マージしない"),
     # 見えない場所から環境変数を読む
-    ("op run --environment abc -- gh pr view 3", "GH_REPO"),
+    ("op run --environment abc -- gh pr view 3", "名前や設定ファイルを読めない"),
     ("op run --account my --env-file=risky.env -- gh pr view 3", "GH_REPO"),
-    ("op run --account my --environment abc -- gh pr view 3", "GH_REPO"),
-    ("dotenvx run -- gh pr view 3", "GH_REPO"),
-    ("cd sub && op run --env-file=app.env.tpl -- gh pr view 3", "GH_REPO"),
+    ("op run --account my --environment abc -- gh pr view 3", "名前や設定ファイルを読めない"),
+    ("dotenvx run -- gh pr view 3", "名前や設定ファイルを読めない"),
+    ("cd sub && op run --env-file=app.env.tpl -- gh pr view 3", "名前や設定ファイルを読めない"),
     # 足した包み
     ("poetry run gh repo sync me/mine", "gh repo sync"),
     ("pdm run gh pr merge 3", "マージしない"),
@@ -134,21 +139,20 @@ REFUSE = [
     # #27 のレビュー:表に無い nix のオプション、git・gh を指す属性名、位置引数のあとの -C
     ("nix --system x86_64-linux run nixpkgs#gh -- pr merge 3", "マージしない"),
     ("nix --extra-substituters https://c.example run nixpkgs#gh -- pr merge 3", "マージしない"),
-    ("nix --some-new-option v run nixpkgs#gh -- pr merge 3", "包み"),
-    ("nix run --some-new-option v nixpkgs#gh -- pr merge 3", "包み"),
+    ("nix --some-new-option v run nixpkgs#gh -- pr merge 3", "マージしない"),
+    ("nix run --some-new-option v nixpkgs#gh -- pr merge 3", "マージしない"),
     ("nix run --log-lines 5 nixpkgs#gitFull -- push --force origin main", "force"),
     ("nix run --some-new-option 5 nixpkgs#gitFull -- push --force origin main", "包み"),
     ("nix run --expr x gitMinimal -- push --force origin main", "包み"),
-    ("nix run --expr x github-cli -- pr merge 3", "包み"),
+    ("nix run --expr x github-cli -- pr merge 3", "マージしない"),
     ("mise x gh@2 -C ../forked -- gh pr edit 3 --title x", "包み"),
     ("mise exec gh@2 --cd=../forked -- gh pr edit 3 --title x", "包み"),
-    ("nix-shell -p gh --run 'gh repo sync me/mine'", "シェル"),
-    ("nix-shell -p gh --command 'gh pr view 3'", "シェル"),
-    ("nix develop --command bash -c 'gh repo sync me/mine'", "シェル"),
-    ("nix run nixpkgs#bash -- -c 'gh repo sync me/mine'", "シェル"),
-    ("npx -c 'gh repo sync me/mine'", "シェル"),
-    ("pnpm dlx -c 'gh repo sync me/mine'", "シェル"),
-    ("mise x -c 'gh repo sync me/mine'", "シェル"),
+    ("nix-shell -p gh --run 'gh repo sync me/mine'", "gh repo sync"),
+    ("nix develop --command bash -c 'gh repo sync me/mine'", "gh repo sync"),
+    ("nix run nixpkgs#bash -- -c 'gh repo sync me/mine'", "gh repo sync"),
+    ("npx -c 'gh repo sync me/mine'", "gh repo sync"),
+    ("pnpm dlx -c 'gh repo sync me/mine'", "gh repo sync"),
+    ("mise x -c 'gh repo sync me/mine'", "gh repo sync"),
     # 中身を確かめられない包みで、git・gh が出てくる
     ("nix run github:cli/cli -- repo sync me/mine", "包み"),
     ("nix run --expr 'import <nixpkgs> {}' gh -- repo sync me/mine", "包み"),
@@ -170,7 +174,9 @@ class LauncherTest(HookCase):
         super().setUpClass()
         mine = os.path.join(cls.ws, "mine")
         with open(os.path.join(mine, "app.env.tpl"), "w") as f:
-            f.write("API_TOKEN=op://AI-Claude/item/token\n# GH_REPO はここでは触らない\n")
+            f.write("GH_TOKEN=op://AI-Claude/item/token\n# GH_REPO はここでは触らない\n")
+        with open(os.path.join(mine, "custom.env"), "w") as f:
+            f.write("API_TOKEN=op://AI-Claude/item/token\n")
         with open(os.path.join(mine, "risky.env"), "w") as f:
             f.write("export GH_REPO=other/theirs\n")
 
