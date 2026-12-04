@@ -1,6 +1,6 @@
 {
   "name": "orca-desk",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Orca の上で、窓口・束ね役・タスクの3つの役に分けて並行作業を進める。窓口は指名で、束ね役とタスクは作業場所で hook が決め、取り返しのつかない外向きの操作(既定ブランチへの push・force push、マージ、他人のリポジトリへの push・PR など)だけを hook が止める。Claude Code 専用",
   "author": {
     "name": "shiroinock"
