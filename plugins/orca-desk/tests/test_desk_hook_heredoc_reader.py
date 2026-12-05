@@ -27,7 +27,10 @@ PASS = [
     "perl <<'EOF'\nprint 'gh pr merge 3'\n{t}EOF",
     "cat > f.txt <<'EOF'\ngh pr review -a https://github.com/other/theirs/pull/1\n{t}EOF",
     "tee f.txt <<'EOF' > /dev/null\ngit push origin main\n{t}EOF",
-    "cat <<'EOF' > a && python3 - <<'PY'\ngh pr merge 3\n{t}EOF\nprint('git push origin main')\nPY\ngit status",
+    "cat <<'EOF' > a && python3 - <<'PY'\ngh pr merge 3\n{t}EOF\nprint('git push origin main')\nPY\nls",
+    # #49 の手元の /code-review(0c8b40d):コマンドに見える語を含むファイル名に書く
+    "cat > src/command.ts <<'EOF'\nconst x = 'gh pr merge 3'\n{t}EOF",
+    "cd docs && cat > path.txt <<'EOF'\ngh pr review -a https://github.com/other/theirs/pull/1\n{t}EOF",
     "gh pr comment 3 --body-file - <<'EOF'\n`gh pr review -a https://github.com/other/theirs/pull/1` で止まった\n{t}EOF",
     "gh pr edit 3 -F - <<'EOF'\n`gh pr merge 3` を書いた\n{t}EOF",
 ]
@@ -58,6 +61,19 @@ BLOCK = [
     ("cat <<'EOF'; cat <<'X' | bash\nx\n[1<<2]\nEOF\ngh pr merge 4\nX", MERGE),
     ("cat <<'EOF' \\\n| bash\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
     ("coproc bash\ncat <<'EOF' >&p\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    # #49 の手元の /code-review(0c8b40d):表に無いシェルへのパイプ、プロセスを起こすインタプリタ、
+    # 書いたファイルを走らせる・git の hook にする、パスで呼ぶ読み手
+    ("if true; then cat <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF\nfi | tcsh", MERGE),
+    ("{ cat <<'EOF'; } | mksh\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("for i in 1; do cat <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF\ndone | tcsh", MERGE),
+    ("python3 - <<'PY'\nimport os; os.system('gh pr merge 3')\n[1<<2]\nPY", MERGE),
+    ("perl <<'EOF'\nsystem('gh pr merge 3');\n[1<<2]\nEOF", MERGE),
+    ("perl -ne 'system($_)' <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("node <<'EOF'\nrequire('child_process').execSync('gh pr merge 3')\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > .git/hooks/pre-push\n#!/bin/sh\ngh pr merge 3\nEOF\nchmod +x .git/hooks/pre-push && git push origin feature", MERGE),
+    ("cat > x.sh <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF\nchmod +x x.sh && ./x.sh", MERGE),
+    ("printf '#!/bin/sh\\nsh\\n' > ./cat && chmod +x ./cat && ./cat <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("python3 x.py <<'PY'\ngh pr merge 3\n[1<<2]\nPY", MERGE),
     # 読み手の名前が変わりうる(関数・alias)、シェルが同じコマンドにある
     ("cat() { bash; }\ncat <<'EOF'\ngh pr merge 3\nEOF", MERGE),
     ("python3 - <<'PY'\nx = $'gh pr merge 3'\nPY\nbash <<< \"$X\"", MERGE),

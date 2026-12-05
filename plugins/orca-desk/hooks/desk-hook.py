@@ -2297,37 +2297,50 @@ def strip_heredocs(command, shell_inputs=None):
 
 
 # heredoc の本文を、コマンドとしてでなくデータとして読むと分かっている読み手(シェルでないもの)。
-DATA_READERS = {"cat", "tee", "python", "python3", "node", "ruby", "perl"}
+DATA_READERS = {"cat", "tee"}
+# 本文をプログラムとして読むが、シェルではないインタプリタ。プロセスを起こす呼び出しを含む本文は外さない。
+INTERPRETERS = {"python", "python3", "node", "ruby", "perl"}
+SPAWNS = re.compile(r"system|exec|popen|spawn|subprocess|child_process|fork|pty|open3|eval|compile|import\s*\(|"
+                    r"__import__|getattr|globals|importlib|ctypes|Function\s*\(|\bvm\b|syscall|`|\bqx\b|%x|\bopen\s*\(|"
+                    r"\bpipe|IO\.|Kernel|Process|shell", re.I)
 # 本文を標準入力から読む gh(`--body-file -`・`-F -`)。
 GH_BODY_FROM_STDIN = {("pr", "create"), ("pr", "edit"), ("pr", "comment"),
                       ("issue", "create"), ("issue", "edit"), ("issue", "comment")}
-# 同じコマンドにあると、データの読み手の名前や出力の行き先が変わりうる語(関数・alias の定義、PATH、coproc など)と、
-# heredoc の始まりの行を継ぐ `\`(本文の始まりがずれる)。
-READER_TROUBLE = re.compile(r"(?<![\w-])(?:alias|unalias|function|functions|hash|enable|disable|autoload|zmodload|"
-                            r"PATH|path|command|builtin|exec|trap|coproc)(?![\w-])|\(\s*\)|[<>]\(|\\\n")
+# 本文を外すとき、同じコマンドに並んでよいコマンド(ファイルを走らせず、git・gh・シェルを起こさないもの)。
+INERT_COMMANDS = {"cd", "ls", "echo", "printf", "pwd", "mkdir", "wc", "head", "tail", "grep", "diff", "cmp", "sort",
+                  "uniq", "cut", "tr", "basename", "dirname", "realpath", "stat", "true", ":", "test", "["}
+# heredoc の読み方がシェルとずれうる、読み手の名前が変わりうる字面(関数の定義、PATH への代入、プロセス置換、
+# heredoc の始まりの行を継ぐ `\`)。
+READER_TROUBLE = re.compile(r"(?:^|[\s;&|(])function\s|\(\s*\)|(?:^|[\s;&|(])(?:PATH|path)\+?=|[<>]\(|\\\n")
 
 
 def data_reader(words):
-    """heredoc を渡した区切りが、本文をデータとして読む(シェルでない)と分かっている読み手か。"""
-    if words.via or words.wrapped or words.grouped or words.stdin_group or words.followed_by in {"|", "|&"}:
-        return False  # 包みの中・グループの中・パイプの先(`cat <<EOF | bash`)は、本文の行き先を確かめない
-    head = os.path.basename(words[0])
-    if head in DATA_READERS or re.fullmatch(r"python3\.\d+", head):
-        return True
+    """heredoc を渡した区切りが、本文をデータとして読む(シェルでない)と分かっている読み手なら、その種類を返す。"""
+    if words.via or words.wrapped or words.grouped or words.stdin_group or words.followed_by in {"|", "|&"} \
+            or "/" in words[0]:
+        return None  # 包み・グループ・パイプの先、パスで呼ぶもの(`./cat`)は、本文の行き先を確かめない
+    head = words[0]
+    if head in DATA_READERS:
+        return "data"
+    if head in INTERPRETERS or re.fullmatch(r"python3\.\d+", head):
+        # スクリプトのファイルを走らせるもの(`python3 x.py <<EOF`)は、本文でなくファイルがプログラム
+        return "program" if all(a == "-" or a.startswith("-") for a in words[1:]) else None
     if head == "gh" and gh_sub(words) in GH_BODY_FROM_STDIN:
         args = words[1:]
-        return any(a in {"--body-file=-", "-F-"} or (a in {"--body-file", "-F"} and b == "-")
-                   for a, b in zip(args, args[1:] + [""]))
-    return False
+        if any(a in {"--body-file=-", "-F-"} or (a in {"--body-file", "-F"} and b == "-")
+               for a, b in zip(args, args[1:] + [""])):
+            return "data"
+    return None
 
 
 def without_data_heredocs(command):
     """シェルでないと分かっている読み手(DATA_READERS など)に渡した heredoc の本文を外した字面を返す。
 
     全体の字面を調べるもの(prohibited_operation・WHOLE_CHECKS)が、python3 などに渡したデータの中の
-    `gh pr review -a …` を操作と見ないため。シェルや包み・関数・alias が同じコマンドにある、heredoc の読み方が
-    シェルとずれうる、読み手が分からないときは、そのまま返す(調べる側に倒す)。区切りの語を引用符で囲まない
-    本文に展開があるときは、シェルが中のコマンド置換を流すので外さない。
+    `gh pr review -a …` を操作と見ないため。外すのは、同じコマンドのどの区切りも、heredoc を受けるデータの読み手か
+    INERT_COMMANDS のときだけ(本文をファイルに書いて走らせる・git の hook にする・パイプでシェルに流す形を残す)。
+    heredoc の読み方がシェルとずれうるときは、そのまま返す(調べる側に倒す)。区切りの語を引用符で囲まない
+    本文に展開があるとき、インタプリタに渡す本文がプロセスを起こしうるときも外さない。
     """
     stripped = strip_heredocs(command)[0]
     if "$'" in stripped or odd_heredoc(stripped) or comment_trouble(stripped) or READER_TROUBLE.search(stripped) \
@@ -2350,7 +2363,7 @@ def without_data_heredocs(command):
             while marker in command:
                 marker += "_"
             replacements.append((m.start(), m.end(), "<<" + marker))
-            heredocs.append([marker, [], None, n, not m.group(2)])
+            heredocs.append([marker, [], None, not m.group(2)])
             waiting.append((m.group(1) == "-", m.group(3), len(heredocs) - 1))
         for start, end, replacement in reversed(replacements):
             line = line[:start] + replacement + line[end:]
@@ -2358,17 +2371,24 @@ def without_data_heredocs(command):
     if waiting or state:
         return command  # 閉じていない heredoc・引用
     segs = segments("\n".join(marked))
-    if segs is None:
+    if not segs:
         return command
-    if any(os.path.basename(w[0]) in COMMAND_RUNNERS or uncertain_command_name(w[0]) or stdin_receiver(w)
-           for w in segs):
-        return command  # シェル・包み・名前が展開のコマンドが同じコマンドにある
-    data = {value for w in segs if data_reader(w) for op, value in w.redirects if op == "<<"}
+    kinds = {}
+    for w in segs:
+        kind = data_reader(w)
+        inputs = [value for op, value in w.redirects if op == "<<"]
+        if kind and inputs:
+            kinds.update((value, kind) for value in inputs)
+        elif w.via or w.wrapped or w.grouped or w.stdin_group or w[0] not in INERT_COMMANDS:
+            return command  # ファイルを走らせうる・シェルや git・gh を起こしうるコマンドが同じコマンドにある
     drop = set()
-    for marker, body, end, _, expands in heredocs:
+    for marker, body, end, expands in heredocs:
         text = "\n".join(body)
-        if marker in data and not (expands and re.search(r"(?<!\\)(?:\\\\)*[$`]", text)):
-            drop.update(range(end - len(body), end))
+        if marker not in kinds or (expands and re.search(r"(?<!\\)(?:\\\\)*[$`]", text)):
+            continue
+        if kinds[marker] == "program" and SPAWNS.search(text):
+            continue
+        drop.update(range(end - len(body), end))
     if not drop:
         return command
     return "\n".join(line for n, line in enumerate(lines) if n not in drop)
