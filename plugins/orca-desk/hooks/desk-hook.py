@@ -2300,18 +2300,25 @@ def strip_heredocs(command, shell_inputs=None):
 DATA_READERS = {"cat", "tee"}
 # 本文をプログラムとして読むが、シェルではないインタプリタ。プロセスを起こす呼び出しを含む本文は外さない。
 INTERPRETERS = {"python", "python3", "node", "ruby", "perl"}
-SPAWNS = re.compile(r"system|exec|popen|spawn|subprocess|child_process|fork|pty|open3|eval|compile|import\s*\(|"
-                    r"__import__|getattr|globals|importlib|ctypes|Function\s*\(|\bvm\b|syscall|`|\bqx\b|%x|\bopen\s*\(|"
-                    r"\bpipe|IO\.|Kernel|Process|shell", re.I)
+# 事故で書きうるプロセスの起こし方と、名前を組み立てて呼ぶよくある形(`os.__dict__[…]`・`vars(os)`・`send`・
+# `globalThis[…]`・パイプの open)。ファイルの読み書き(`open(p, 'w')`)には当てない。
+SPAWNS = re.compile(r"\bsystem\b|subprocess|popen|spawn|child_process|\bexec|\bfork|\bpty\b|open3|\beval\b|"
+                    r"__import__|importlib|getattr|__dict__|\bvars\s*\(|\bglobals\s*\(|ctypes|\bsend\s*\(|__send__|"
+                    r"globalThis|\bFunction\s*\(|\brequire\s*\(\s*[^'\"\s]|\bvm\b|syscall|`|\bqx\b|%x|"
+                    r"\bopen\b[^\n]*(?:['\"]\s*\||\|\s*['\"]|['\"]-\|)", re.I)
 # 本文を標準入力から読む gh(`--body-file -`・`-F -`)。
 GH_BODY_FROM_STDIN = {("pr", "create"), ("pr", "edit"), ("pr", "comment"),
                       ("issue", "create"), ("issue", "edit"), ("issue", "comment")}
 # 本文を外すとき、同じコマンドに並んでよいコマンド(ファイルを走らせず、git・gh・シェルを起こさないもの)。
-INERT_COMMANDS = {"cd", "ls", "echo", "printf", "pwd", "mkdir", "wc", "head", "tail", "grep", "diff", "cmp", "sort",
+INERT_COMMANDS = {"cd", "ls", "echo", "pwd", "mkdir", "wc", "head", "tail", "grep", "diff", "cmp", "sort",
                   "uniq", "cut", "tr", "basename", "dirname", "realpath", "stat", "true", ":", "test", "["}
 # heredoc の読み方がシェルとずれうる、読み手の名前が変わりうる字面(関数の定義、PATH への代入、プロセス置換、
 # heredoc の始まりの行を継ぐ `\`)。
-READER_TROUBLE = re.compile(r"(?:^|[\s;&|(])function\s|\(\s*\)|(?:^|[\s;&|(])(?:PATH|path)\+?=|[<>]\(|\\\n")
+READER_TROUBLE = re.compile(r"(?:^|[\s;&|(])function\s|\(\s*\)|[<>]\(|\\\n"
+                            r"|(?:^|[\s;&|(])[A-Za-z_]\w*(?:\[[^\]\n]*\])?\+?=")  # 代入(`PATH=`・`functions[cat]=`)
+# 書くと、あとのシェルや git が読んで走らせるファイル。
+STARTUP_FILE = re.compile(r"(?:^|/)(?:\.git(?:/|$)|\.(?:zshenv|zshrc|zprofile|zlogin|zlogout|bashrc|bash_profile|"
+                          r"bash_login|bash_logout|profile|envrc|gitconfig|kshrc|mkshrc)$)|(?:^|/)\.config/(?:git|gh)/")
 
 
 def data_reader(words):
@@ -2324,7 +2331,8 @@ def data_reader(words):
         return "data"
     if head in INTERPRETERS or re.fullmatch(r"python3\.\d+", head):
         # スクリプトのファイルを走らせるもの(`python3 x.py <<EOF`)は、本文でなくファイルがプログラム
-        return "program" if all(a == "-" or a.startswith("-") for a in words[1:]) else None
+        # ファイルを読み込むオプション(`-mx`・`-r./x`・`--require=…`)もあるので、引数は無しか `-` だけ
+        return "program" if words[1:] in ([], ["-"]) else None
     if head == "gh" and gh_sub(words) in GH_BODY_FROM_STDIN:
         args = words[1:]
         if any(a in {"--body-file=-", "-F-"} or (a in {"--body-file", "-F"} and b == "-")
@@ -2373,7 +2381,7 @@ def without_data_heredocs(command):
     segs = segments("\n".join(marked))
     if not segs:
         return command
-    kinds = {}
+    kinds, written = {}, []
     for w in segs:
         kind = data_reader(w)
         inputs = [value for op, value in w.redirects if op == "<<"]
@@ -2381,6 +2389,19 @@ def without_data_heredocs(command):
             kinds.update((value, kind) for value in inputs)
         elif w.via or w.wrapped or w.grouped or w.stdin_group or w[0] not in INERT_COMMANDS:
             return command  # ファイルを走らせうる・シェルや git・gh を起こしうるコマンドが同じコマンドにある
+        targets = [value for op, value in w.redirects if op.startswith(">") and not op.endswith("&")]
+        if w[0] == "tee":
+            targets += [a for a in w[1:] if not a.startswith("-")]
+        written += [(t, w) for t in targets if t not in {"/dev/null", "/dev/stdout", "/dev/stderr"}]
+    for target, writer in written:
+        if STARTUP_FILE.search(os.path.normpath(target)):
+            return command  # あとのシェルや git が読む(git の hook・シェルの起動ファイル・.envrc)
+        if "program" in kinds.values():
+            return command  # インタプリタが、同じコマンドで書いたファイルを読み込みうる(`import x`)
+        name = re.escape(os.path.basename(target.rstrip("/")))
+        uses = re.compile(r"(?:^|[/=])" + name + r"(?:$|/)")
+        if any(other is not writer and any(uses.search(word) for word in other) for other in segs):
+            return command  # 書いたファイルを、同じコマンドのほかの区切りが使う
     drop = set()
     for marker, body, end, expands in heredocs:
         text = "\n".join(body)

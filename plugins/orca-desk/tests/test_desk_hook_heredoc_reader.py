@@ -27,12 +27,16 @@ PASS = [
     "perl <<'EOF'\nprint 'gh pr merge 3'\n{t}EOF",
     "cat > f.txt <<'EOF'\ngh pr review -a https://github.com/other/theirs/pull/1\n{t}EOF",
     "tee f.txt <<'EOF' > /dev/null\ngit push origin main\n{t}EOF",
-    "cat <<'EOF' > a && python3 - <<'PY'\ngh pr merge 3\n{t}EOF\nprint('git push origin main')\nPY\nls",
+    "cat <<'EOF' && python3 - <<'PY'\ngh pr merge 3\n{t}EOF\nprint('git push origin main')\nPY\nls",
     # #49 の手元の /code-review(0c8b40d):コマンドに見える語を含むファイル名に書く
     "cat > src/command.ts <<'EOF'\nconst x = 'gh pr merge 3'\n{t}EOF",
     "cd docs && cat > path.txt <<'EOF'\ngh pr review -a https://github.com/other/theirs/pull/1\n{t}EOF",
     "gh pr comment 3 --body-file - <<'EOF'\n`gh pr review -a https://github.com/other/theirs/pull/1` で止まった\n{t}EOF",
     "gh pr edit 3 -F - <<'EOF'\n`gh pr merge 3` を書いた\n{t}EOF",
+    # #49 の手元の /code-review(af04ce0):事の発端の、open() でファイルを書き換える python3
+    "python3 - <<'PY'\np = 't.py'\ns = open(p).read()\nopen(p, 'w').write(s.replace('a', "
+    "'gh pr review -a https://github.com/stablyai/orca/pull/1'))\n{t}PY",
+    "python3 - <<'PY'\nimport re\nR = re.compile('gh pr merge 3')\n{t}PY",
 ]
 # 区切りの語を引用符で囲まなくても、展開($・`)が無ければデータ(展開があれば外さない)
 PASS_UNQUOTED = ["python3 - <<PY\nx = 'gh pr merge 3'\n{t}PY"]
@@ -74,6 +78,25 @@ BLOCK = [
     ("cat > x.sh <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF\nchmod +x x.sh && ./x.sh", MERGE),
     ("printf '#!/bin/sh\\nsh\\n' > ./cat && chmod +x ./cat && ./cat <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
     ("python3 x.py <<'PY'\ngh pr merge 3\n[1<<2]\nPY", MERGE),
+    # #49 の手元の /code-review(af04ce0):代入で読み手の名前を差し替える、名前を組み立てて呼ぶ、書いたファイルを
+    # インタプリタが読み込む・あとのシェルや git が読む・ほかの区切りが使う
+    ("functions[cat]=bash; cat <<'EOF'\ngh pr merge 3\nEOF", MERGE),
+    ("BASH_CMDS[cat]=/bin/sh; cat <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("path[1]=zz; cat <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("printf -v PATH '%s' \".:$PATH\"; cat <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("python3 - <<'PY'\nimport os; os.__dict__['sy'+'stem']('gh pr merge 3')\n[1<<2]\nPY", MERGE),
+    ("python3 - <<'PY'\nimport os; vars(os)['sy'+'stem']('gh pr merge 3')\n[1<<2]\nPY", MERGE),
+    ("perl <<'EOF'\nopen F, 'gh pr merge 3 |';\n[1<<2]\nEOF", MERGE),
+    ("ruby <<'EOF'\nopen '|gh pr merge 3'\n[1<<2]\nEOF", MERGE),
+    ("ruby <<'EOF'\nKernel.send('sys'+'tem', 'gh pr merge 3')\n[1<<2]\nEOF", MERGE),
+    ("node <<'EOF'\nglobalThis['req'+'uire']('child_pro'+'cess').execSync('gh pr merge 3')\n[1<<2]\nEOF", MERGE),
+    ("cat > x.py <<'EOF'\nimport os; os.system('gh pr merge 3')\n[1<<2]\nEOF\npython3 - <<'PY'\nimport x\nPY", MERGE),
+    ("cat > x.js <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF\nnode --require=./x.js - <<'EOF'\n1\nEOF", MERGE),
+    ("python3 -mx <<'PY'\ngh pr merge 3\n[1<<2]\nPY", MERGE),
+    ("cat > .git/hooks/pre-push <<'EOF'\n#!/bin/sh\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("tee -a ~/.zshenv <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat > .envrc <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat > x.sh <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF\ntest -x x.sh", MERGE),
     # 読み手の名前が変わりうる(関数・alias)、シェルが同じコマンドにある
     ("cat() { bash; }\ncat <<'EOF'\ngh pr merge 3\nEOF", MERGE),
     ("python3 - <<'PY'\nx = $'gh pr merge 3'\nPY\nbash <<< \"$X\"", MERGE),
