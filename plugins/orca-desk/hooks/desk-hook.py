@@ -2322,9 +2322,38 @@ INERT_COMMANDS = {"cd", "ls", "echo", "pwd", "mkdir", "wc", "head", "tail", "gre
 READER_TROUBLE = re.compile(r"(?:^|[\s;&|(])function\s|\(\s*\)|[<>]\(|\\\n"
                             r"|(?:^|[\s;&|(])[A-Za-z_]\w*(?:\[[^\]\n]*\])?\+?=")  # 代入(`PATH=`・`functions[cat]=`)
 # 書くと、あとのシェルや git(hook・設定・ssh の ProxyCommand)が読んで走らせるファイル。
-STARTUP_FILE = re.compile(r"(?:^|/)(?:\.git|\.husky|\.githooks|hooks|\.ssh|\.config|\.direnv)(?:/|$)"
+# Claude Code の設定(hook)と、PATH に置かれうる bin も。macOS は既定で大文字と小文字を区別しないので re.I。
+STARTUP_FILE = re.compile(r"(?:^|/)(?:\.git|\.husky|\.githooks|hooks|\.ssh|\.config|\.direnv|\.claude|bin)(?:/|$)"
                           r"|(?:^|/)\.(?:zshenv|zprofile|zlogin|zlogout|bash_profile|bash_login|bash_logout|profile|"
-                          r"envrc|gitconfig|gitmodules|[\w-]*rc)(?:\.[\w-]+)?$")
+                          r"envrc|gitconfig|gitmodules|[\w-]*rc)(?:\.[\w-]+)?$", re.I)
+# 予約語の複合文。閉じ(`}`・`fi`・`done`)に付けたリダイレクトは、区切りの書き先として拾えない。
+BLOCK_WORDS = re.compile(r"(?:^|[\s;&|(])(?:\{|\}|if|then|else|elif|fi|for|while|until|do|done|case|esac|select|"
+                         r"repeat|foreach|end)(?=$|[\s;&|<>()])")
+
+
+def heredoc_misread(command):
+    """heredoc の区切りの語や本文の始まりを、hook がシェルと違えて読みうるか(区切りの語の前後の \\r・\\v・NBSP
+    などの空白、始まりの行で開いたままの引用)。"""
+    if "<<" not in command:
+        return False
+    state, waiting = [], []
+    for line in command.split("\n"):
+        if waiting:
+            dash, word = waiting[0]
+            if (line.lstrip("\t") if dash else line) == word:
+                waiting.pop(0)
+            elif (line.lstrip("\t") if dash else line).strip() == word:
+                return True  # 区切りの語の前後の \r などで、シェルは閉じたと読み、hook は読まない(またはその逆)
+            continue
+        found = heredoc_starts(line, state)
+        if found and state:
+            return True
+        for m in found:
+            if re.search(r"[^ \t]", m.group(0)[2 + len(m.group(1)):m.start(2) - m.start()]) \
+                    or (m.end() < len(line) and line[m.end()] not in " \t;&|<>()"):
+                return True  # `<<` と区切りの語の間、語の直後が空白・タブ・区切りの字でない
+            waiting.append((m.group(1) == "-", m.group(3)))
+    return False
 
 
 def data_reader(words):
@@ -2364,6 +2393,8 @@ def without_data_heredocs(command):
     囲まない本文に展開がある、インタプリタに渡す本文がプロセスを起こしうるときは、そのまま返す(調べる側に倒す)。
     """
     stripped = strip_heredocs(command)[0]
+    if heredoc_misread(command) or BLOCK_WORDS.search(stripped):
+        return command  # 区切りの語の読み違え、予約語の複合文(閉じに付けたリダイレクトの書き先を読めない)
     if "$'" in stripped or odd_heredoc(stripped) or comment_trouble(stripped) or READER_TROUBLE.search(stripped) \
             or shift_in_brackets(re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "q", stripped)):
         return command
@@ -2386,6 +2417,8 @@ def without_data_heredocs(command):
             replacements.append((m.start(), m.end(), "<<" + marker))
             heredocs.append([marker, [], None, not m.group(2)])
             waiting.append((m.group(1) == "-", m.group(3), len(heredocs) - 1))
+        if replacements and state:
+            return command  # 始まりの行で引用が開いたまま(シェルの本文は、引用が閉じた行のあとから始まる)
         for start, end, replacement in reversed(replacements):
             line = line[:start] + replacement + line[end:]
         marked.append(line)
@@ -3175,7 +3208,7 @@ def expands_risky(command, cwd=None):
             or re.search(r"(?:^|[\s;&|(])function\s|\(\s*\)", bare.replace("\\\n", "")) \
             or (re.search(r"(?:^|[\s;&|(])(?:case|for|select)\s", bare) and "(" in bare) \
             or re.search(r"(?:^|[\s;&|(])functions\s*(?:\[|\+?=)", bare) \
-            or comment_trouble(strip_heredocs(command)[0]) or odd_heredoc(command):
+            or comment_trouble(strip_heredocs(command)[0]) or odd_heredoc(command) or heredoc_misread(command):
         # ANSI-C の引用(`$'a\''`)、算術・添字の中の `<<`(heredoc と読み違える)、関数の定義(`function f { … }`・
         # 空の `()`・zsh の `functions[f]=`)、case・for の `(`、引用符や括弧を含むコメント、区切りが1語でない
         # heredoc は、hook の読み方がシェルとずれる。形を一つずつ数えずに、まとめて上げる
