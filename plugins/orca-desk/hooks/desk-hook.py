@@ -2296,6 +2296,84 @@ def strip_heredocs(command, shell_inputs=None):
     return "\n".join(out), bodies
 
 
+# heredoc の本文を、コマンドとしてでなくデータとして読むと分かっている読み手(シェルでないもの)。
+DATA_READERS = {"cat", "tee", "python", "python3", "node", "ruby", "perl"}
+# 本文を標準入力から読む gh(`--body-file -`・`-F -`)。
+GH_BODY_FROM_STDIN = {("pr", "create"), ("pr", "edit"), ("pr", "comment"),
+                      ("issue", "create"), ("issue", "edit"), ("issue", "comment")}
+# 同じコマンドにあると、データの読み手の名前や出力の行き先が変わりうる語(関数・alias の定義、PATH、coproc など)と、
+# heredoc の始まりの行を継ぐ `\`(本文の始まりがずれる)。
+READER_TROUBLE = re.compile(r"(?<![\w-])(?:alias|unalias|function|functions|hash|enable|disable|autoload|zmodload|"
+                            r"PATH|path|command|builtin|exec|trap|coproc)(?![\w-])|\(\s*\)|[<>]\(|\\\n")
+
+
+def data_reader(words):
+    """heredoc を渡した区切りが、本文をデータとして読む(シェルでない)と分かっている読み手か。"""
+    if words.via or words.wrapped or words.grouped or words.stdin_group or words.followed_by in {"|", "|&"}:
+        return False  # 包みの中・グループの中・パイプの先(`cat <<EOF | bash`)は、本文の行き先を確かめない
+    head = os.path.basename(words[0])
+    if head in DATA_READERS or re.fullmatch(r"python3\.\d+", head):
+        return True
+    if head == "gh" and gh_sub(words) in GH_BODY_FROM_STDIN:
+        args = words[1:]
+        return any(a in {"--body-file=-", "-F-"} or (a in {"--body-file", "-F"} and b == "-")
+                   for a, b in zip(args, args[1:] + [""]))
+    return False
+
+
+def without_data_heredocs(command):
+    """シェルでないと分かっている読み手(DATA_READERS など)に渡した heredoc の本文を外した字面を返す。
+
+    全体の字面を調べるもの(prohibited_operation・WHOLE_CHECKS)が、python3 などに渡したデータの中の
+    `gh pr review -a …` を操作と見ないため。シェルや包み・関数・alias が同じコマンドにある、heredoc の読み方が
+    シェルとずれうる、読み手が分からないときは、そのまま返す(調べる側に倒す)。区切りの語を引用符で囲まない
+    本文に展開があるときは、シェルが中のコマンド置換を流すので外さない。
+    """
+    stripped = strip_heredocs(command)[0]
+    if "$'" in stripped or odd_heredoc(stripped) or comment_trouble(stripped) or READER_TROUBLE.search(stripped) \
+            or shift_in_brackets(re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "q", stripped)):
+        return command
+    lines = command.split("\n")
+    marked, waiting, heredocs, state = [], [], [], []
+    for n, line in enumerate(lines):
+        if waiting:
+            dash, word, k = waiting[0]
+            if (line.lstrip("\t") if dash else line) == word:
+                waiting.pop(0)
+                heredocs[k][2] = n
+            else:
+                heredocs[k][1].append(line)
+            continue
+        replacements = []
+        for m in heredoc_starts(line, state):
+            marker = f"__orca_data_input_{len(heredocs)}__"
+            while marker in command:
+                marker += "_"
+            replacements.append((m.start(), m.end(), "<<" + marker))
+            heredocs.append([marker, [], None, n, not m.group(2)])
+            waiting.append((m.group(1) == "-", m.group(3), len(heredocs) - 1))
+        for start, end, replacement in reversed(replacements):
+            line = line[:start] + replacement + line[end:]
+        marked.append(line)
+    if waiting or state:
+        return command  # 閉じていない heredoc・引用
+    segs = segments("\n".join(marked))
+    if segs is None:
+        return command
+    if any(os.path.basename(w[0]) in COMMAND_RUNNERS or uncertain_command_name(w[0]) or stdin_receiver(w)
+           for w in segs):
+        return command  # シェル・包み・名前が展開のコマンドが同じコマンドにある
+    data = {value for w in segs if data_reader(w) for op, value in w.redirects if op == "<<"}
+    drop = set()
+    for marker, body, end, _, expands in heredocs:
+        text = "\n".join(body)
+        if marker in data and not (expands and re.search(r"(?<!\\)(?:\\\\)*[$`]", text)):
+            drop.update(range(end - len(body), end))
+    if not drop:
+        return command
+    return "\n".join(line for n, line in enumerate(lines) if n not in drop)
+
+
 def substitutions(command, quotes=True, spans=None):
     """$( … ) と ` … ` と <( … ) >( … ) の中身を取り出す(入れ子は外側だけ)。
 
@@ -3578,8 +3656,10 @@ def prohibited_operation(command, explicit_review=True):
 def task_bash(command, cwd):
     env_names = risky_env(command, cwd)
     parts = judged(command, cwd, bool(env_names))
+    # 全体の字面を調べるときは、シェルでないと分かっている読み手に渡した heredoc の本文(データ)を外す
+    scanned = without_data_heredocs(command)
     if parts is None:
-        if reason := prohibited_operation(command):
+        if reason := prohibited_operation(scanned):
             return "never", reason
         return "ask-up", "コマンドを読めなかった"
     for _, verdict, why in parts:
@@ -3587,7 +3667,7 @@ def task_bash(command, cwd):
             return verdict, why
     reasons = []
     for tag, hit, why in WHOLE_CHECKS:
-        result = env_names if tag == "__risky_env__" else hit(command, cwd)
+        result = env_names if tag == "__risky_env__" else hit(scanned, cwd)
         if not result:
             continue
         if tag == "__risky_env__":
@@ -3598,7 +3678,7 @@ def task_bash(command, cwd):
         reasons.append(why)
     reasons += [why for _, verdict, why in parts if verdict == "ask-up"]
     if reasons:
-        whole_reason = prohibited_operation(command)
+        whole_reason = prohibited_operation(scanned)
         if whole_reason == MERGE_NEVER:
             return "never", whole_reason
         unwrapped = [[word for word in part if not word.startswith("__via__:")] for part, _, _ in parts]
