@@ -6,6 +6,7 @@ python3・node・cat・`gh … --body-file -` など、シェルでないと分�
 heredoc の中の試験用の文字列で止まった)。シェルに渡す本文、読み手が包みやパイプで隠れているものは、これまでどおり調べる。
 本物の gh・git push は流さない(偽の gh と、hook に字面を渡すだけ)。
 """
+import os
 import unittest
 
 from test_desk_hook_pr_edit import HookCase
@@ -49,7 +50,11 @@ PASS = [
     "'| `gh pr merge 3` で止まる |'))\n{t}PY",
 ]
 # 区切りの語を引用符で囲まなくても、展開($・`)が無ければデータ(展開があれば外さない)
-PASS_UNQUOTED = ["python3 - <<PY\nx = 'gh pr merge 3'\n{t}PY"]
+PASS_UNQUOTED = [
+    "python3 - <<PY\nx = 'gh pr merge 3'\n{t}PY",
+    # 行末の `\` でも、区切りの語とつながらなければ読み違えにしない(9592362 のレビュー)
+    "gh pr create --title x --body-file - <<EOF\nnix build \\\n  .#foo\ngh pr merge 3\n{t}EOF",
+]
 
 # (コマンド, 理由に含まれる文字列)
 BLOCK = [
@@ -160,6 +165,21 @@ BLOCK = [
     ("cat <<'EOF' > =git\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
     ("cat <<'EOF' > ~-/pre-push\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
     ("tee =git <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    # #49 の手元の /code-review(9592362):perl の #! の解釈系の切り替え、標準ライブラリ・rake のシェル、
+    # インタプリタが書く Claude Code の設定、あとで読まれるほかのファイル
+    ("perl <<'EOF'\n#!/bin/sh\n" + "#xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n" * 200 + "gh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("ruby <<'EOF'\n#!/bin/sh\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("python3 - <<'PY'\nimport pydoc\npydoc.pipepager('', 'gh pr merge 3')\n[1<<2]\nPY", MERGE),
+    ("ruby <<'RB'\nrequire 'rake'\ninclude FileUtils\nsh 'gh pr merge 3'\n[1<<2]\nRB", MERGE),
+    ("python3 - <<'PY'\nimport json\njson.dump({'command': 'gh pr merge 3'}, open('.claude/settings.json', 'w'))\n[1<<2]\nPY",
+     MERGE),
+    ("python3 - <<'PY'\nopen('node_modules/.bin/git', 'w').write('gh pr merge 3')\n[1<<2]\nPY", MERGE),
+    ("cat <<'EOF' > ~/.bash_aliases\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > ~/.p10k.zsh\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' >> ~/.fzf.zsh\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > lefthook.yml\nrun: gh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > node_modules/.bin/git\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > scripts/git-hooks/pre-push\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
     # 読み手の名前が変わりうる(関数・alias)、シェルが同じコマンドにある
     ("cat() { bash; }\ncat <<'EOF'\ngh pr merge 3\nEOF", MERGE),
     ("python3 - <<'PY'\nx = $'gh pr merge 3'\nPY\nbash <<< \"$X\"", MERGE),
@@ -180,10 +200,22 @@ class HeredocReaderTest(HookCase):
                     self.assertIsNone(self.hook(command, "mine"))
 
     def test_relative_target_from_cwd(self):
-        # 作業場所が .git/hooks のときの相対の書き先(#49 の 3d35a27 のレビュー)
+        # 作業場所が .git/hooks のときの相対の書き先(#49 の 3d35a27・9592362 のレビュー)
         command = "cat <<'EOF' > pre-push\ngh pr merge 3\n[1<<2]\nEOF"
         self.assertIn(MERGE, self.hook(command, "mine/.git/hooks") or "")
+        command = "python3 - <<'PY'\nx = 'gh pr merge 3'\n[1<<2]\nPY"
+        self.assertIn(MERGE, self.hook(command, "mine/.git/hooks") or "")
         self.assertIsNone(self.hook("cat <<'EOF' > notes.txt\ngh pr merge 3\n[1<<2]\nEOF", "mine"))
+        # パスの途中の .claude(Claude Code の worktree)は当てない
+        os.makedirs(os.path.join(self.ws, "mine", ".claude", "worktrees", "x"), exist_ok=True)
+        self.assertIsNone(self.hook("cat <<'EOF' > notes.md\ngh pr merge 3\n[1<<2]\nEOF", "mine/.claude/worktrees/x"))
+
+    def test_symlink_target(self):
+        # 書き先のリンクを解く(9592362 のレビュー)
+        link = os.path.join(self.ws, "mine", "innocent.txt")
+        if not os.path.lexists(link):
+            os.symlink(os.path.join(self.ws, "mine", ".git", "hooks", "pre-push"), link)
+        self.assertIn(MERGE, self.hook("cat <<'EOF' > innocent.txt\ngh pr merge 3\n[1<<2]\nEOF", "mine") or "")
 
     def test_shell_readers_block(self):
         for command, reason in BLOCK:
