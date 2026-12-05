@@ -40,6 +40,10 @@ PASS = [
     "python3 - <<'PY'\nimport re\nR = re.compile('gh pr merge 3')\n{t}PY",
     # 本文の中の全角の空白・CRLF の行(区切りの語の前後でなければ、読み違えにしない)
     "python3 - <<'PY'\nx = '　gh pr merge 3　'\r\n{t}PY",
+    # 本文に、区切りの語の前後に空白のある行(シェルも hook も閉じたと読まない)
+    "gh pr comment 1 --body-file - <<'EOF'\nEOF \n　EOF\n`gh pr merge 3`\n{t}EOF",
+    # 引用符で囲んだ本文の行末の `\` はつながらない
+    "python3 - <<'PY'\nx = 'gh pr merge 3' \\\nPY\n",
     # #49 の手元の /code-review(06c06a1):Markdown のバッククォートと表を書き換える python3
     "python3 - <<'PY'\np = 'SKILL.md'\ns = open(p).read()\nopen(p, 'w').write(s.replace('| a |', "
     "'| `gh pr merge 3` で止まる |'))\n{t}PY",
@@ -145,6 +149,17 @@ BLOCK = [
     ("cat <<'EOF' > ~/.ZSHENV\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
     ("cat <<'EOF' >> ~/.claude/settings.json\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
     ("cat <<'EOF' > ~/.local/bin/git\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    # #49 の手元の /code-review(3d35a27):引用符で囲まない本文の行末の `\`(次の行の区切りの語が閉じない)、
+    # MCP の設定・oh-my-zsh、zsh の `=cmd`・`~-` の書き先
+    ("cat <<EOF\nabc\\\nEOF\ncat <<'X'\nEOF\ngh pr merge 3\n[1<<2]\nX", MERGE),
+    ("cat <<EOF\nabc\\\nEOF\ncat <<'X'\nEOF\ngh pr merge 3\nX", MERGE),
+    ("cat <<-EOF\nabc\\\n\tEOF\ncat <<'X'\nEOF\ngh pr merge 3\nX", MERGE),
+    ("cat <<'EOF' > ~/.claude.json\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > .mcp.json\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > ~/.oh-my-zsh/custom/x.zsh\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > =git\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > ~-/pre-push\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("tee =git <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
     # 読み手の名前が変わりうる(関数・alias)、シェルが同じコマンドにある
     ("cat() { bash; }\ncat <<'EOF'\ngh pr merge 3\nEOF", MERGE),
     ("python3 - <<'PY'\nx = $'gh pr merge 3'\nPY\nbash <<< \"$X\"", MERGE),
@@ -163,6 +178,12 @@ class HeredocReaderTest(HookCase):
                 command = template.format(t=trigger)
                 with self.subTest(command=command):
                     self.assertIsNone(self.hook(command, "mine"))
+
+    def test_relative_target_from_cwd(self):
+        # 作業場所が .git/hooks のときの相対の書き先(#49 の 3d35a27 のレビュー)
+        command = "cat <<'EOF' > pre-push\ngh pr merge 3\n[1<<2]\nEOF"
+        self.assertIn(MERGE, self.hook(command, "mine/.git/hooks") or "")
+        self.assertIsNone(self.hook("cat <<'EOF' > notes.txt\ngh pr merge 3\n[1<<2]\nEOF", "mine"))
 
     def test_shell_readers_block(self):
         for command, reason in BLOCK:

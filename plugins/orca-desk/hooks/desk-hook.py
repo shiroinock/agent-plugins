@@ -2323,7 +2323,8 @@ READER_TROUBLE = re.compile(r"(?:^|[\s;&|(])function\s|\(\s*\)|[<>]\(|\\\n"
                             r"|(?:^|[\s;&|(])[A-Za-z_]\w*(?:\[[^\]\n]*\])?\+?=")  # 代入(`PATH=`・`functions[cat]=`)
 # 書くと、あとのシェルや git(hook・設定・ssh の ProxyCommand)が読んで走らせるファイル。
 # Claude Code の設定(hook)と、PATH に置かれうる bin も。macOS は既定で大文字と小文字を区別しないので re.I。
-STARTUP_FILE = re.compile(r"(?:^|/)(?:\.git|\.husky|\.githooks|hooks|\.ssh|\.config|\.direnv|\.claude|bin)(?:/|$)"
+STARTUP_FILE = re.compile(r"(?:^|/)(?:\.git|\.husky|\.githooks|hooks|\.ssh|\.config|\.direnv|\.claude|bin|\.oh-my-zsh)(?:/|$)"
+                          r"|(?:^|/)(?:\.claude\.json|\.mcp\.json)$"
                           r"|(?:^|/)\.(?:zshenv|zprofile|zlogin|zlogout|bash_profile|bash_login|bash_logout|profile|"
                           r"envrc|gitconfig|gitmodules|[\w-]*rc)(?:\.[\w-]+)?$", re.I)
 # 予約語の複合文。閉じ(`}`・`fi`・`done`)に付けたリダイレクトは、区切りの書き先として拾えない。
@@ -2339,11 +2340,11 @@ def heredoc_misread(command):
     state, waiting = [], []
     for line in command.split("\n"):
         if waiting:
-            dash, word = waiting[0]
+            dash, word, expands = waiting[0]
             if (line.lstrip("\t") if dash else line) == word:
                 waiting.pop(0)
-            elif (line.lstrip("\t") if dash else line).strip() == word:
-                return True  # 区切りの語の前後の \r などで、シェルは閉じたと読み、hook は読まない(またはその逆)
+            elif expands and re.search(r"(?<!\\)(?:\\\\)*\\$", line):
+                return True  # 引用符で囲まない本文の行末の `\` は次の行とつながる(次の行の区切りの語が閉じない)
             continue
         found = heredoc_starts(line, state)
         if found and state:
@@ -2352,7 +2353,7 @@ def heredoc_misread(command):
             if re.search(r"[^ \t]", m.group(0)[2 + len(m.group(1)):m.start(2) - m.start()]) \
                     or (m.end() < len(line) and line[m.end()] not in " \t;&|<>()"):
                 return True  # `<<` と区切りの語の間、語の直後が空白・タブ・区切りの字でない
-            waiting.append((m.group(1) == "-", m.group(3)))
+            waiting.append((m.group(1) == "-", m.group(3), not m.group(2)))
     return False
 
 
@@ -2383,7 +2384,7 @@ def runs_program(kind, text):
         kind in {"perl", "ruby"} and PERL_RUBY_SPAWNS.search(text))
 
 
-def without_data_heredocs(command):
+def without_data_heredocs(command, cwd=None):
     """シェルでないと分かっている読み手(DATA_READERS など)に渡した heredoc の本文を外した字面を返す。
 
     全体の字面を調べるもの(prohibited_operation・WHOLE_CHECKS)が、python3 などに渡したデータの中の
@@ -2437,20 +2438,22 @@ def without_data_heredocs(command):
             return command  # ファイルを走らせうる・シェルや git・gh を起こしうるコマンドが同じコマンドにある
         if any(re.search(r"[$`*?\[\]{}]", word) for word in w[1:]):
             return command  # 展開・グロブの語(書き先やほかの区切りが使うファイルを確かめられない)
-        for op, value in w.redirects:
-            if ">" not in op or (op.endswith("&") and re.fullmatch(r"\d+|-", value)):
-                continue  # 読み込み・fd の複製(`2>&1`)
-            if re.search(r"[$`*?\[\]{}!|]", value) or value.startswith("-"):
-                return command  # 展開・グロブの書き先、zsh の `>!`(`!` を書き先と読み違える)
-            written.append((value, w))
+        targets = [value for op, value in w.redirects
+                   if ">" in op and not (op.endswith("&") and re.fullmatch(r"\d+|-", value))]  # fd の複製(`2>&1`)は除く
         if w[0] == "tee":
-            written += [(a, w) for a in w[1:] if not a.startswith("-")]
+            targets += [a for a in w[1:] if not a.startswith("-")]
+        for value in targets:
+            if re.search(r"[$`*?\[\]{}!|]", value) or value.startswith(("-", "=")) \
+                    or (value.startswith("~") and not re.match(r"~(?:/|$)", value)):
+                # 展開・グロブの書き先、zsh の `>!`(`!` を書き先と読み違える)・`=cmd`、`~-`・`~+`・`~名前`
+                return command
+            written.append((value, w))
     written = [(t, w) for t, w in written if t not in {"/dev/null", "/dev/stdout", "/dev/stderr"}]
     if written and (any(w[0] == "cd" for w in segs) or set(kinds.values()) - {"data"}):
         # 書く前の cd(`cd .git/hooks && cat > pre-push`)、同じコマンドで書いたファイルを読み込みうるインタプリタ
         return command
     for target, writer in written:
-        if STARTUP_FILE.search(os.path.normpath(os.path.expanduser(target))):
+        if STARTUP_FILE.search(os.path.normpath(os.path.join(cwd or "", os.path.expanduser(target)))):
             return command  # あとのシェルや git が読む(git の hook・設定・シェルの起動ファイル・.envrc・ssh)
         name = re.escape(os.path.basename(target.rstrip("/")))
         uses = re.compile(r"(?:^|[/=])" + name + r"(?:$|/)")
@@ -3752,7 +3755,7 @@ def task_bash(command, cwd):
     env_names = risky_env(command, cwd)
     parts = judged(command, cwd, bool(env_names))
     # 全体の字面を調べるときは、シェルでないと分かっている読み手に渡した heredoc の本文(データ)を外す
-    scanned = without_data_heredocs(command)
+    scanned = without_data_heredocs(command, cwd)
     if parts is None:
         if reason := prohibited_operation(scanned):
             return "never", reason
