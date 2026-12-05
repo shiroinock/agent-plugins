@@ -12,6 +12,7 @@ from test_desk_hook_pr_edit import HookCase
 
 APPROVAL = "PR への承認の出し先を確かめられないか、他人のリポジトリなので、マージと同じく通さない(控えがあっても通さない)"
 MERGE = "マージしない"
+STOP = "orca-desk:"  # 理由を問わず止まる(本文の語が引用符で分かれ、マージとは読めないもの)
 
 # 本文に、hook の読み方がずれうる形(`[…<<…]`・`$'…'`)を入れて、全体の字面を調べる道に入るようにしたものも含める。
 TRIGGERS = ("", "CASES = [\"x <<EOF\"]\n", "s = $'a'\n")
@@ -30,13 +31,16 @@ PASS = [
     "cat <<'EOF' && python3 - <<'PY'\ngh pr merge 3\n{t}EOF\nprint('git push origin main')\nPY\nls",
     # #49 の手元の /code-review(0c8b40d):コマンドに見える語を含むファイル名に書く
     "cat > src/command.ts <<'EOF'\nconst x = 'gh pr merge 3'\n{t}EOF",
-    "cd docs && cat > path.txt <<'EOF'\ngh pr review -a https://github.com/other/theirs/pull/1\n{t}EOF",
+    "cat > docs/path.txt <<'EOF'\ngh pr review -a https://github.com/other/theirs/pull/1\n{t}EOF",
     "gh pr comment 3 --body-file - <<'EOF'\n`gh pr review -a https://github.com/other/theirs/pull/1` で止まった\n{t}EOF",
     "gh pr edit 3 -F - <<'EOF'\n`gh pr merge 3` を書いた\n{t}EOF",
     # #49 の手元の /code-review(af04ce0):事の発端の、open() でファイルを書き換える python3
     "python3 - <<'PY'\np = 't.py'\ns = open(p).read()\nopen(p, 'w').write(s.replace('a', "
     "'gh pr review -a https://github.com/stablyai/orca/pull/1'))\n{t}PY",
     "python3 - <<'PY'\nimport re\nR = re.compile('gh pr merge 3')\n{t}PY",
+    # #49 の手元の /code-review(06c06a1):Markdown のバッククォートと表を書き換える python3
+    "python3 - <<'PY'\np = 'SKILL.md'\ns = open(p).read()\nopen(p, 'w').write(s.replace('| a |', "
+    "'| `gh pr merge 3` で止まる |'))\n{t}PY",
 ]
 # 区切りの語を引用符で囲まなくても、展開($・`)が無ければデータ(展開があれば外さない)
 PASS_UNQUOTED = ["python3 - <<PY\nx = 'gh pr merge 3'\n{t}PY"]
@@ -97,6 +101,32 @@ BLOCK = [
     ("tee -a ~/.zshenv <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
     ("cat > .envrc <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
     ("cat > x.sh <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF\ntest -x x.sh", MERGE),
+    # #49 の手元の /code-review(06c06a1):リダイレクトの別形・展開とグロブ・cd のあとの書き先、あとで読まれる
+    # ほかのファイル、インタプリタが書く hook、Perl・Ruby・Python のほかのプロセスの起こし方
+    ("cat <<'EOF' &> .git/hooks/pre-push\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' >& .git/hooks/pre-push\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' &>> ~/.zshenv\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' >! .git/hooks/pre-push\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > \"$(git rev-parse --git-dir)\"/hooks/pre-push\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > $GIT_DIR/hooks/pre-push\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > .gi?/hooks/pre-push\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cd .git/hooks && cat > pre-push <<'EOF'\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > .husky/pre-push\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > .githooks/pre-push\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > ~/.ssh/config\nProxyCommand gh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > ~/.gitconfig.local\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > ~/.zshrc.local\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > ~/.config/fish/config.fish\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("python3 - <<'PY'\nopen('.git/hooks/pre-push', 'w').write('gh pr merge 3')\n[1<<2]\nPY", MERGE),
+    ("node <<'EOF'\nrequire('fs').writeFileSync('.git/hooks/pre-push', 'gh pr merge 3')\n[1<<2]\nEOF", MERGE),
+    ("ruby <<'EOF'\nFile.write('.git/hooks/pre-push', 'gh pr merge 3')\n[1<<2]\nEOF", MERGE),
+    ("perl <<'EOF'\nopen(my $fh,\n '-|', 'gh','pr','merge','3');\n[1<<2]\nEOF", STOP),
+    ("perl <<'EOF'\nmy $c='gh pr merge 3 |'; open(F,$c);\n[1<<2]\nEOF", MERGE),
+    ("perl <<'EOF'\nreadpipe('gh pr merge 3');\n[1<<2]\nEOF", MERGE),
+    ("perl <<'EOF'\nuse IPC::Cmd 'run'; run(command=>'gh pr merge 3');\n[1<<2]\nEOF", MERGE),
+    ("ruby <<'EOF'\nc='|gh pr merge 3'; open(c)\n[1<<2]\nEOF", MERGE),
+    ("python3 - <<'PY'\nimport pexpect; pexpect.run('gh pr merge 3')\n[1<<2]\nPY", MERGE),
+    ("python3 - <<'PY'\nimport sh; sh.gh('pr', 'merge', '3')\n[1<<2]\nPY", STOP),
     # 読み手の名前が変わりうる(関数・alias)、シェルが同じコマンドにある
     ("cat() { bash; }\ncat <<'EOF'\ngh pr merge 3\nEOF", MERGE),
     ("python3 - <<'PY'\nx = $'gh pr merge 3'\nPY\nbash <<< \"$X\"", MERGE),
