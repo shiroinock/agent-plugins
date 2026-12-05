@@ -2305,14 +2305,15 @@ INTERPRETERS = {"python": "python", "python3": "python", "node": "node", "ruby":
 SPAWNS = re.compile(r"\bsystem\b|subprocess|popen|spawn|child_process|\bexec|\bfork|\bpty\b|open[23]|\beval\b|"
                     r"__import__|importlib|getattr|__dict__|\bvars\s*\(|\bglobals\s*\(|ctypes|\bsend\s*\(|__send__|"
                     r"globalThis|\bFunction\s*\(|\brequire\s*\(\s*[^'\"\s]|\bvm\b|syscall|readpipe|IPC::|pexpect|"
-                    r"plumbum|\bimport\s+sh\b|\bfrom\s+sh\s+import|getoutput|pipepager|tempfilepager|"
+                    r"plumbum|\bimport\s+sh\b|\bfrom\s+sh\s+import|getoutput|pipepager|tempfilepager|webbrowser|"
                     r"process\.(?:binding|dlopen)", re.I)
 # Perl・Ruby では、バッククォート・qx・%x と open(パイプのモードや変数の引数で、プロセスを起こす)、rake の sh も当てる。
-PERL_RUBY_SPAWNS = re.compile(r"`|\bqx\b|%x|\bopen\b|\bsh\b")
+PERL_RUBY_SPAWNS = re.compile(r"`|\bqx\b|%x|\bopen\b|\bsh\b|\bIO\.|['\"]\|")
 # プログラムの本文がこれを含めば、あとのシェルや git が読むファイルを書きうるので外さない。
 PROGRAM_PATHS = re.compile(r"\.git\b|\bhooks?\b|\.husky|\.githooks|\.ssh\b|\.config\b|\.envrc|\.direnv|\.zsh|\.bash|"
                            r"\.profile|\.gitconfig|\.\w*rc\b|~|expanduser|\bHOME\b|homedir|Path\.home|\.claude|\.mcp|oh-my-zsh|\bbin\b|"
-                           r"node_modules|lefthook|pre-commit|\.codex|\.bash_aliases|\.p10k|\.fzf", re.I)
+                           r"node_modules|lefthook|pre-commit|\.codex|\.bash_aliases|\.p10k|\.fzf|githooks|\.z\w+|Makefile|"
+                           r"\.\w+_aliases", re.I)
 # 本文を標準入力から読む gh(`--body-file -`・`-F -`)。
 GH_BODY_FROM_STDIN = {("pr", "create"), ("pr", "edit"), ("pr", "comment"),
                       ("issue", "create"), ("issue", "edit"), ("issue", "comment")}
@@ -2327,14 +2328,14 @@ READER_TROUBLE = re.compile(r"(?:^|[\s;&|(])function\s|\(\s*\)|[<>]\(|\\\n"
 # Claude Code の設定(hook)と、PATH に置かれうる bin も。macOS は既定で大文字と小文字を区別しないので re.I。
 STARTUP_FILE = re.compile(r"(?:^|/)(?:\.git|\.husky|\.githooks|[\w.-]*hooks?|\.ssh|\.config|\.direnv|\.claude|bin|\.oh-my-zsh|"
                           r"\.zsh|\.codex|node_modules)(?:/|$)"
-                          r"|(?:^|/)(?:\.claude\.json|\.mcp\.json|\.bash_aliases|\.[\w.-]+\.(?:zsh|bash|sh)|lefthook[\w.-]*\.ya?ml|"
+                          r"|(?:^|/)(?:\.claude\.json|\.mcp\.json|\.[\w-]+_aliases|\.z[\w-]+|[\w.-]*makefile[\w.-]*|justfile|\.[\w.-]+\.(?:zsh|bash|sh)|lefthook[\w.-]*\.ya?ml|"
                           r"\.pre-commit-config\.ya?ml)$"
                           r"|(?:^|/)\.(?:zshenv|zprofile|zlogin|zlogout|bash_profile|bash_login|bash_logout|profile|"
                           r"envrc|gitconfig|gitmodules|[\w-]*rc)(?:\.[\w-]+)?$", re.I)
 # 作業場所そのものが、あとのシェルや git が読む場所(相対の書き先がそこに落ちる)。作業場所のパスの途中の
 # `.claude`(Claude Code の worktree)などには当てない。
-CWD_STARTUP = re.compile(r"(?:^|/)(?:\.git|\.ssh|\.config)(?:/|$)|(?:^|/)(?:\.husky|\.githooks|[\w.-]*hooks?|bin|\.claude|"
-                         r"\.oh-my-zsh|\.zsh|\.codex|node_modules)/?$", re.I)
+CWD_STARTUP = re.compile(r"(?:^|/)(?:\.git|\.ssh|\.config|\.husky|\.githooks|[\w.-]*hooks?|node_modules|\.oh-my-zsh|\.zsh|"
+                         r"\.codex)(?:/|$)|(?:^|/)(?:bin|\.claude)/?$", re.I)
 # 予約語の複合文。閉じ(`}`・`fi`・`done`)に付けたリダイレクトは、区切りの書き先として拾えない。
 BLOCK_WORDS = re.compile(r"(?:^|[\s;&|(])(?:\{|\}|if|then|else|elif|fi|for|while|until|do|done|case|esac|select|"
                          r"repeat|foreach|end)(?=$|[\s;&|<>()])")
@@ -2343,21 +2344,26 @@ BLOCK_WORDS = re.compile(r"(?:^|[\s;&|(])(?:\{|\}|if|then|else|elif|fi|for|while
 def heredoc_misread(command):
     """heredoc の区切りの語や本文の終わりを、hook がシェルと違えて読みうるか。始まりの行の `<<` と語の間や語の
     直後の字が空白・タブ・区切りの字でない(\\r・\\v・NBSP など)、始まりの行で引用が開いたまま、引用符で囲まない
-    本文の行末の `\\` が、次の行の区切りの語とつながる(またはつないだ行が区切りの語になる)もの。"""
+    本文の行末の `\\` のつなぎ(シェルはつないだ論理行で区切りの語と比べる)で、閉じる行がずれるもの。"""
     if "<<" not in command:
         return False
-    state, waiting = [], []
-    lines = command.split("\n")
-    for n, line in enumerate(lines):
+    state, waiting, joined = [], [], None
+    for line in command.split("\n"):
         if waiting:
             dash, word, expands = waiting[0]
             body = line.lstrip("\t") if dash else line
+            if expands and re.search(r"(?<!\\)(?:\\\\)*\\$", body):
+                if body == word:
+                    return True
+                joined = (joined or "") + body[:-1]  # 次の行とつながる
+                continue
+            if joined is not None:
+                if body == word or joined + body == word:
+                    return True  # つなぎの途中の行で hook は閉じ、シェルは閉じない(またはその逆)
+                joined = None
+                continue
             if body == word:
                 waiting.pop(0)
-            elif expands and re.search(r"(?<!\\)(?:\\\\)*\\$", line) and n + 1 < len(lines):
-                after = lines[n + 1].lstrip("\t") if dash else lines[n + 1]
-                if after == word or (body[:-1] + after) == word:
-                    return True  # 行末の `\` で次の行とつながり、シェルでは区切りの語が閉じない・閉じる
             continue
         found = heredoc_starts(line, state)
         if found and state:
@@ -2394,8 +2400,8 @@ def data_reader(words):
 def runs_program(kind, text):
     """インタプリタに渡す本文が、プロセスを起こしうるか、あとのシェルや git が読むファイルに触れうるか。"""
     first = text.lstrip("\n").split("\n", 1)[0]
-    if first.startswith("#!") and kind not in first:
-        return True  # perl・ruby は、#! の解釈系が自分でなければ、それ(/bin/sh など)に本文を渡す
+    if kind == "perl" and "#!" in first and "perl" not in first:
+        return True  # perl は、1 行目の #!(頭の空白や `:` も飛ばす)の解釈系が perl でなければ、それに本文を渡す
     return SPAWNS.search(text) or PROGRAM_PATHS.search(text) or (
         kind in {"perl", "ruby"} and PERL_RUBY_SPAWNS.search(text))
 
@@ -2468,14 +2474,19 @@ def without_data_heredocs(command, cwd=None):
     if written and (any(w[0] == "cd" for w in segs) or set(kinds.values()) - {"data"}):
         # 書く前の cd(`cd .git/hooks && cat > pre-push`)、同じコマンドで書いたファイルを読み込みうるインタプリタ
         return command
-    if cwd and CWD_STARTUP.search(cwd) and (written or set(kinds.values()) - {"data"}):
+    if cwd and (CWD_STARTUP.search(cwd) or CWD_STARTUP.search(os.path.realpath(cwd))) \
+            and (written or set(kinds.values()) - {"data"}):
         return command  # 作業場所が .git/hooks などで、書き込みやインタプリタ(相対パスに書きうる)がある
     for target, writer in written:
         path = os.path.normpath(os.path.expanduser(target))
         base = os.path.realpath(cwd or ".")
         resolved = os.path.realpath(os.path.join(base, path))
         inside = os.path.relpath(resolved, base) if resolved.startswith(base + os.sep) else resolved
-        if STARTUP_FILE.search(path) or STARTUP_FILE.search(inside):
+        try:
+            hard = os.stat(resolved).st_nlink > 1 and not os.path.isdir(resolved)
+        except OSError:
+            hard = False
+        if STARTUP_FILE.search(path) or STARTUP_FILE.search(inside) or hard:
             return command  # あとのシェルや git が読む(git の hook・設定・シェルの起動ファイル・.envrc・ssh・bin)。リンクも解く
         name = re.escape(os.path.basename(target.rstrip("/")))
         uses = re.compile(r"(?:^|[/=])" + name + r"(?:$|/)")

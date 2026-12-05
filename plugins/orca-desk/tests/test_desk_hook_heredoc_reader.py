@@ -180,6 +180,17 @@ BLOCK = [
     ("cat <<'EOF' > lefthook.yml\nrun: gh pr merge 3\n[1<<2]\nEOF", MERGE),
     ("cat <<'EOF' > node_modules/.bin/git\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
     ("cat <<'EOF' > scripts/git-hooks/pre-push\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    # #49 の手元の /code-review(36a71a0):3 行以上の `\` のつなぎで区切りの語ができる、perl の #! の前の空白・`:`、
+    # Ruby の IO.read('|…')、webbrowser、~/.zsh_aliases・Makefile・githooks
+    ("cat <<EOF\nE\\\nO\\\nF\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("gh pr create --title x --body-file - <<EOF\nE\\\nO\\\nF\ngh pr merge 3\nEOF", MERGE),
+    ("perl <<'EOF'\n  #!/opt/zsh5/zsh\n" + "#xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n" * 200 + "gh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("perl <<'EOF'\n:#!/opt/zsh5/zsh\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("ruby <<'RB'\nIO.read('|gh pr merge 3')\n[1<<2]\nRB", MERGE),
+    ("python3 - <<'PY'\nimport webbrowser\nwebbrowser.get(\"sh -c 'gh pr merge 3' %s\").open('x')\n[1<<2]\nPY", MERGE),
+    ("node - <<'JS'\nrequire('fs').writeFileSync('scripts/githooks/pre-push', 'gh pr merge 3')\n[1<<2]\nJS", MERGE),
+    ("cat <<'EOF' > ~/.zsh_aliases\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cat <<'EOF' > Makefile\nall:\n\tgh pr merge 3\n[1<<2]\nEOF", MERGE),
     # 読み手の名前が変わりうる(関数・alias)、シェルが同じコマンドにある
     ("cat() { bash; }\ncat <<'EOF'\ngh pr merge 3\nEOF", MERGE),
     ("python3 - <<'PY'\nx = $'gh pr merge 3'\nPY\nbash <<< \"$X\"", MERGE),
@@ -211,11 +222,25 @@ class HeredocReaderTest(HookCase):
         self.assertIsNone(self.hook("cat <<'EOF' > notes.md\ngh pr merge 3\n[1<<2]\nEOF", "mine/.claude/worktrees/x"))
 
     def test_symlink_target(self):
-        # 書き先のリンクを解く(9592362 のレビュー)
-        link = os.path.join(self.ws, "mine", "innocent.txt")
+        # 書き先のリンク・ハードリンク、作業場所のリンクを解く(9592362・36a71a0 のレビュー)
+        mine = os.path.join(self.ws, "mine")
+        hook = os.path.join(mine, ".git", "hooks", "pre-push")
+        if not os.path.exists(hook):
+            open(hook, "w").close()
+        link = os.path.join(mine, "innocent.txt")
         if not os.path.lexists(link):
-            os.symlink(os.path.join(self.ws, "mine", ".git", "hooks", "pre-push"), link)
+            os.symlink(hook, link)
         self.assertIn(MERGE, self.hook("cat <<'EOF' > innocent.txt\ngh pr merge 3\n[1<<2]\nEOF", "mine") or "")
+        hard = os.path.join(mine, "notes-hard.txt")
+        if not os.path.exists(hard):
+            os.link(hook, hard)
+        self.assertIn(MERGE, self.hook("cat <<'EOF' > notes-hard.txt\ngh pr merge 3\n[1<<2]\nEOF", "mine") or "")
+        hk = os.path.join(mine, "hk")
+        if not os.path.lexists(hk):
+            os.symlink(os.path.join(mine, ".git", "hooks"), hk)
+        self.assertIn(MERGE, self.hook("cat <<'EOF' > pre-commit\ngh pr merge 3\n[1<<2]\nEOF", "mine/hk") or "")
+        os.makedirs(os.path.join(mine, ".husky", "_"), exist_ok=True)
+        self.assertIn(MERGE, self.hook("cat <<'EOF' > pre-commit\ngh pr merge 3\n[1<<2]\nEOF", "mine/.husky/_") or "")
 
     def test_shell_readers_block(self):
         for command, reason in BLOCK:
