@@ -2296,6 +2296,219 @@ def strip_heredocs(command, shell_inputs=None):
     return "\n".join(out), bodies
 
 
+# heredoc の本文を、コマンドとしてでなくデータとして読むと分かっている読み手(シェルでないもの)。
+DATA_READERS = {"cat", "tee"}
+# 本文をプログラムとして読むが、シェルではないインタプリタ(名前 → 言語)。プロセスを起こしうる本文は外さない。
+INTERPRETERS = {"python": "python", "python3": "python", "node": "node", "ruby": "ruby", "perl": "perl"}
+# 事故で書きうるプロセスの起こし方と、名前を組み立てて呼ぶよくある形(`os.__dict__[…]`・`vars(os)`・`send`・
+# `globalThis[…]`)。Python・Node のファイルの読み書き(`open(p, 'w')`)には当てない。
+SPAWNS = re.compile(r"\bsystem\b|subprocess|popen|spawn|child_process|\bexec|\bfork|\bpty\b|open[23]|\beval\b|"
+                    r"__import__|importlib|getattr|__dict__|\bvars\s*\(|\bglobals\s*\(|ctypes|\bsend\s*\(|__send__|"
+                    r"globalThis|\bFunction\s*\(|\brequire\s*\(\s*[^'\"\s]|\bvm\b|syscall|readpipe|IPC::|pexpect|"
+                    r"plumbum|\bimport\s+sh\b|\bfrom\s+sh\s+import|getoutput|pipepager|tempfilepager|webbrowser|\bzx\b|"
+                    r"process\.(?:binding|dlopen)", re.I)
+# Perl・Ruby では、バッククォート・qx・%x と open(パイプのモードや変数の引数で、プロセスを起こす)、rake の sh も当てる。
+PERL_RUBY_SPAWNS = re.compile(r"`|\bqx\b|%x|\bopen\b|\bsh\b|\bIO(?:\.|::)|"
+                              r"\b(?:read|readlines|foreach|write|binread|binwrite)\b\W*(?:['\"]|%[qQ]?\W)\|")
+# プログラムの本文がこれを含めば、あとのシェルや git が読むファイルを書きうるので外さない。
+PROGRAM_PATHS = re.compile(r"\.git|hooks?\b|\.husky|\.githooks|\.ssh\b|\.config\b|\.envrc|\.direnv|\.zsh|\.bash|"
+                           r"\.profile|\.gitconfig|\.\w*rc\b|~|expanduser|\bHOME\b|homedir|Path\.home|\.claude|\.mcp|oh-my-zsh|\bbin\b|"
+                           r"node_modules|lefthook|pre-commit|\.codex|\.bash_aliases|\.p10k|\.fzf|githooks|(?:^|[/'\"~])\.z[\w-]+|Makefile|"
+                           r"\.\w+_aliases|justfile|\.\w+\.sh\b|\b(?:pre|post)-[a-z-]+\b", re.I)
+# 本文を標準入力から読む gh(`--body-file -`・`-F -`)。
+GH_BODY_FROM_STDIN = {("pr", "create"), ("pr", "edit"), ("pr", "comment"),
+                      ("issue", "create"), ("issue", "edit"), ("issue", "comment")}
+# 本文を外すとき、同じコマンドに並んでよいコマンド(ファイルを走らせず、git・gh・シェルを起こさないもの)。
+INERT_COMMANDS = {"cd", "ls", "echo", "pwd", "mkdir", "wc", "head", "tail", "grep", "cmp",
+                  "uniq", "cut", "tr", "basename", "dirname", "realpath", "stat", "true", ":", "test", "["}
+# heredoc の読み方がシェルとずれうる、読み手の名前が変わりうる字面(関数の定義、代入、プロセス置換、
+# heredoc の始まりの行を継ぐ `\`)。
+READER_TROUBLE = re.compile(r"(?:^|[\s;&|(])function\s|\(\s*\)|[<>]\(|\\\n"
+                            r"|(?:^|[\s;&|(])[A-Za-z_]\w*(?:\[[^\]\n]*\])?\+?=")  # 代入(`PATH=`・`functions[cat]=`)
+# 書くと、あとのシェルや git(hook・設定・ssh の ProxyCommand)が読んで走らせるファイル。
+# Claude Code の設定(hook)と、PATH に置かれうる bin も。macOS は既定で大文字と小文字を区別しないので re.I。
+STARTUP_FILE = re.compile(r"(?:^|/)(?:\.git|\.husky|\.githooks|[\w.-]*hooks?|\.ssh|\.config|\.direnv|\.claude|bin|\.oh-my-zsh|"
+                          r"\.zsh|\.codex|node_modules)(?:/|$)"
+                          r"|(?:^|/)(?:\.claude\.json|\.mcp\.json|\.[\w-]+_aliases|\.z[\w-]+|[\w.-]*makefile[\w.-]*|justfile|\.[\w.-]+\.(?:zsh|bash|sh)|lefthook[\w.-]*\.ya?ml|"
+                          r"\.pre-commit-config\.ya?ml)$"
+                          r"|(?:^|/)\.(?:zshenv|zprofile|zlogin|zlogout|bash_profile|bash_login|bash_logout|profile|"
+                          r"envrc|gitconfig|gitmodules|[\w-]*rc)(?:\.[\w-]+)?$", re.I)
+# 作業場所そのものが、あとのシェルや git が読む場所(相対の書き先がそこに落ちる)。作業場所のパスの途中の
+# `.claude`(Claude Code の worktree)などには当てない。
+CWD_STARTUP = re.compile(r"(?:^|/)(?:\.git|\.ssh|\.config|\.husky|\.githooks|node_modules|\.oh-my-zsh)(?:/|$)"
+                         r"|(?:^|/)(?:[\w.-]*hooks?|bin|\.claude|\.zsh|\.codex)/?$", re.I)
+# 予約語の複合文。閉じ(`}`・`fi`・`done`)に付けたリダイレクトは、区切りの書き先として拾えない。
+BLOCK_WORDS = re.compile(r"(?:^|[\s;&|(])(?:\{|\}|if|then|else|elif|fi|for|while|until|do|done|case|esac|select|"
+                         r"repeat|foreach|end)(?=$|[\s;&|<>()])")
+
+
+def heredoc_misread(command):
+    """heredoc の区切りの語や本文の終わりを、hook がシェルと違えて読みうるか。始まりの行の `<<` と語の間や語の
+    直後の字が空白・タブ・区切りの字でない(\\r・\\v・NBSP など)、始まりの行で引用が開いたまま、引用符で囲まない
+    本文の行末の `\\` のつなぎ(シェルはつないだ論理行で区切りの語と比べる)で、閉じる行がずれるもの。"""
+    if "<<" not in command:
+        return False
+    state, waiting, joined = [], [], None
+    for line in command.split("\n"):
+        if waiting:
+            dash, word, expands = waiting[0]
+            body = line.lstrip("\t") if dash else line
+            if expands and re.search(r"(?<!\\)(?:\\\\)*\\$", body):
+                if body == word:
+                    return True
+                joined = (joined or "") + body[:-1]  # 次の行とつながる
+                continue
+            if joined is not None:
+                if body == word or joined + body == word:
+                    return True  # つなぎの途中の行で hook は閉じ、シェルは閉じない(またはその逆)
+                joined = None
+                continue
+            if body == word:
+                waiting.pop(0)
+            continue
+        found = heredoc_starts(line, state)
+        if found and state:
+            return True
+        for m in found:
+            if re.search(r"[^ \t]", m.group(0)[2 + len(m.group(1)):m.start(2) - m.start()]) \
+                    or (m.end() < len(line) and line[m.end()] not in " \t;&|<>()"):
+                return True  # `<<` と区切りの語の間、語の直後が空白・タブ・区切りの字でない
+            waiting.append((m.group(1) == "-", m.group(3), not m.group(2)))
+    return False
+
+
+def data_reader(words):
+    """heredoc を渡した区切りが、本文をデータとして読む(シェルでない)と分かっている読み手なら、その種類
+    ("data" かインタプリタの言語)を返す。"""
+    if words.via or words.wrapped or words.grouped or words.stdin_group or words.followed_by in {"|", "|&"} \
+            or "/" in words[0]:
+        return None  # 包み・グループ・パイプの先、パスで呼ぶもの(`./cat`)は、本文の行き先を確かめない
+    head = words[0]
+    if head in DATA_READERS:
+        return "data"
+    if head in INTERPRETERS or re.fullmatch(r"python3\.\d+", head):
+        # スクリプトのファイルを走らせるもの(`python3 x.py <<EOF`)は、本文でなくファイルがプログラム
+        # ファイルを読み込むオプション(`-mx`・`-r./x`・`--require=…`)もあるので、引数は無しか `-` だけ
+        return INTERPRETERS.get(head, "python") if words[1:] in ([], ["-"]) else None
+    if head == "gh" and gh_sub(words) in GH_BODY_FROM_STDIN:
+        args = words[1:]
+        if any(a in {"--body-file=-", "-F-"} or (a in {"--body-file", "-F"} and b == "-")
+               for a, b in zip(args, args[1:] + [""])):
+            return "data"
+    return None
+
+
+def runs_program(kind, text):
+    """インタプリタに渡す本文が、プロセスを起こしうるか、あとのシェルや git が読むファイルに触れうるか。"""
+    first = text.lstrip("\n").split("\n", 1)[0]
+    if kind == "perl" and "#!" in first and "perl" not in first:
+        return True  # perl は、1 行目の #!(頭の空白や `:` も飛ばす)の解釈系が perl でなければ、それに本文を渡す
+    return SPAWNS.search(text) or PROGRAM_PATHS.search(text) or (
+        kind in {"perl", "ruby"} and PERL_RUBY_SPAWNS.search(text))
+
+
+def without_data_heredocs(command, cwd=None):
+    """シェルでないと分かっている読み手(DATA_READERS など)に渡した heredoc の本文を外した字面を返す。
+
+    全体の字面を調べるもの(prohibited_operation・WHOLE_CHECKS)が、python3 などに渡したデータの中の
+    `gh pr review -a …` を操作と見ないため。外すのは、同じコマンドのどの区切りも、heredoc を受けるデータの読み手か
+    INERT_COMMANDS のときだけ(本文をファイルに書いて走らせる・git の hook にする・パイプでシェルに流す形を残す)。
+    heredoc の読み方がシェルとずれうる、書き先を確かめられない・あとのシェルや git が読む、区切りの語を引用符で
+    囲まない本文に展開がある、インタプリタに渡す本文がプロセスを起こしうるときは、そのまま返す(調べる側に倒す)。
+    """
+    stripped = strip_heredocs(command)[0]
+    if heredoc_misread(command) or BLOCK_WORDS.search(stripped):
+        return command  # 区切りの語の読み違え、予約語の複合文(閉じに付けたリダイレクトの書き先を読めない)
+    if "$'" in stripped or odd_heredoc(stripped) or comment_trouble(stripped) or READER_TROUBLE.search(stripped) \
+            or shift_in_brackets(re.sub(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"", "q", stripped)):
+        return command
+    lines = command.split("\n")
+    marked, waiting, heredocs, state = [], [], [], []
+    for n, line in enumerate(lines):
+        if waiting:
+            dash, word, k = waiting[0]
+            if (line.lstrip("\t") if dash else line) == word:
+                waiting.pop(0)
+                heredocs[k][2] = n
+            else:
+                heredocs[k][1].append(line)
+            continue
+        replacements = []
+        for m in heredoc_starts(line, state):
+            marker = f"__orca_data_input_{len(heredocs)}__"
+            while marker in command:
+                marker += "_"
+            replacements.append((m.start(), m.end(), "<<" + marker))
+            heredocs.append([marker, [], None, not m.group(2)])
+            waiting.append((m.group(1) == "-", m.group(3), len(heredocs) - 1))
+        if replacements and state:
+            return command  # 始まりの行で引用が開いたまま(シェルの本文は、引用が閉じた行のあとから始まる)
+        for start, end, replacement in reversed(replacements):
+            line = line[:start] + replacement + line[end:]
+        marked.append(line)
+    if waiting or state:
+        return command  # 閉じていない heredoc・引用
+    segs = segments("\n".join(marked))
+    if not segs:
+        return command
+    kinds, written = {}, []
+    for w in segs:
+        kind = data_reader(w)
+        inputs = [value for op, value in w.redirects if op == "<<"]
+        if kind and inputs:
+            kinds.update((value, kind) for value in inputs)
+        elif w.via or w.wrapped or w.grouped or w.stdin_group or w[0] not in INERT_COMMANDS:
+            return command  # ファイルを走らせうる・シェルや git・gh を起こしうるコマンドが同じコマンドにある
+        if any(re.search(r"[$`*?\[\]{}]", word) for word in w[1:]):
+            return command  # 展開・グロブの語(書き先やほかの区切りが使うファイルを確かめられない)
+        targets = [value for op, value in w.redirects
+                   if ">" in op and not (op.endswith("&") and re.fullmatch(r"\d+|-", value))]  # fd の複製(`2>&1`)は除く
+        if w[0] == "tee":
+            targets += [a for a in w[1:] if not a.startswith("-")]
+        for value in targets:
+            if re.search(r"[$`*?\[\]{}!|]", value) or value.startswith(("-", "=")) \
+                    or (value.startswith("~") and not re.match(r"~(?:/|$)", value)):
+                # 展開・グロブの書き先、zsh の `>!`(`!` を書き先と読み違える)・`=cmd`、`~-`・`~+`・`~名前`
+                return command
+            written.append((value, w))
+    written = [(t, w) for t, w in written if t not in {"/dev/null", "/dev/stdout", "/dev/stderr"}]
+    programs = set(kinds.values()) - {"data"}
+    if (written and programs) or ((written or programs) and any(w[0] == "cd" for w in segs)):
+        # 書く前の cd(`cd .git/hooks && cat > pre-push`・`cd .husky && node -`)、同じコマンドで書いたファイルを
+        # 読み込みうるインタプリタ
+        return command
+    if cwd and (CWD_STARTUP.search(cwd) or CWD_STARTUP.search(os.path.realpath(cwd))) \
+            and (written or set(kinds.values()) - {"data"}):
+        return command  # 作業場所が .git/hooks などで、書き込みやインタプリタ(相対パスに書きうる)がある
+    for target, writer in written:
+        path = os.path.normpath(os.path.expanduser(target))
+        base = os.path.realpath(cwd or ".")
+        resolved = os.path.realpath(os.path.join(base, path))
+        inside = os.path.relpath(resolved, base) if resolved.startswith(base + os.sep) else resolved
+        try:
+            hard = os.stat(resolved).st_nlink > 1 and not os.path.isdir(resolved)
+        except OSError:
+            hard = False
+        if STARTUP_FILE.search(path) or STARTUP_FILE.search(inside) or hard:
+            return command  # あとのシェルや git が読む(git の hook・設定・シェルの起動ファイル・.envrc・ssh・bin)。リンクも解く
+        name = re.escape(os.path.basename(target.rstrip("/")))
+        uses = re.compile(r"(?:^|[/=])" + name + r"(?:$|/)")
+        if any(other is not writer and any(uses.search(word) for word in other) for other in segs):
+            return command  # 書いたファイルを、同じコマンドのほかの区切りが使う
+    drop = set()
+    for marker, body, end, expands in heredocs:
+        text = "\n".join(body)
+        if marker not in kinds or (expands and re.search(r"(?<!\\)(?:\\\\)*[$`]", text)):
+            continue
+        if kinds[marker] != "data" and (runs_program(kinds[marker], text)
+                                        or (expands and re.search(r"\\$", text, re.M))):
+            continue  # 囲まない本文の行末の `\` は、シェルがつないでから渡す(perl の 1 行目の #! がずれる)
+        drop.update(range(end - len(body), end))
+    if not drop:
+        return command
+    return "\n".join(line for n, line in enumerate(lines) if n not in drop)
+
+
 def substitutions(command, quotes=True, spans=None):
     """$( … ) と ` … ` と <( … ) >( … ) の中身を取り出す(入れ子は外側だけ)。
 
@@ -3035,7 +3248,7 @@ def expands_risky(command, cwd=None):
             or re.search(r"(?:^|[\s;&|(])function\s|\(\s*\)", bare.replace("\\\n", "")) \
             or (re.search(r"(?:^|[\s;&|(])(?:case|for|select)\s", bare) and "(" in bare) \
             or re.search(r"(?:^|[\s;&|(])functions\s*(?:\[|\+?=)", bare) \
-            or comment_trouble(strip_heredocs(command)[0]) or odd_heredoc(command):
+            or comment_trouble(strip_heredocs(command)[0]) or odd_heredoc(command) or heredoc_misread(command):
         # ANSI-C の引用(`$'a\''`)、算術・添字の中の `<<`(heredoc と読み違える)、関数の定義(`function f { … }`・
         # 空の `()`・zsh の `functions[f]=`)、case・for の `(`、引用符や括弧を含むコメント、区切りが1語でない
         # heredoc は、hook の読み方がシェルとずれる。形を一つずつ数えずに、まとめて上げる
@@ -3578,8 +3791,10 @@ def prohibited_operation(command, explicit_review=True):
 def task_bash(command, cwd):
     env_names = risky_env(command, cwd)
     parts = judged(command, cwd, bool(env_names))
+    # 全体の字面を調べるときは、シェルでないと分かっている読み手に渡した heredoc の本文(データ)を外す
+    scanned = without_data_heredocs(command, cwd)
     if parts is None:
-        if reason := prohibited_operation(command):
+        if reason := prohibited_operation(scanned):
             return "never", reason
         return "ask-up", "コマンドを読めなかった"
     for _, verdict, why in parts:
@@ -3587,7 +3802,7 @@ def task_bash(command, cwd):
             return verdict, why
     reasons = []
     for tag, hit, why in WHOLE_CHECKS:
-        result = env_names if tag == "__risky_env__" else hit(command, cwd)
+        result = env_names if tag == "__risky_env__" else hit(scanned, cwd)
         if not result:
             continue
         if tag == "__risky_env__":
@@ -3598,7 +3813,7 @@ def task_bash(command, cwd):
         reasons.append(why)
     reasons += [why for _, verdict, why in parts if verdict == "ask-up"]
     if reasons:
-        whole_reason = prohibited_operation(command)
+        whole_reason = prohibited_operation(scanned)
         if whole_reason == MERGE_NEVER:
             return "never", whole_reason
         unwrapped = [[word for word in part if not word.startswith("__via__:")] for part, _, _ in parts]
