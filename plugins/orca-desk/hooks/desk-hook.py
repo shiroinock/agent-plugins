@@ -2305,15 +2305,16 @@ INTERPRETERS = {"python": "python", "python3": "python", "node": "node", "ruby":
 SPAWNS = re.compile(r"\bsystem\b|subprocess|popen|spawn|child_process|\bexec|\bfork|\bpty\b|open[23]|\beval\b|"
                     r"__import__|importlib|getattr|__dict__|\bvars\s*\(|\bglobals\s*\(|ctypes|\bsend\s*\(|__send__|"
                     r"globalThis|\bFunction\s*\(|\brequire\s*\(\s*[^'\"\s]|\bvm\b|syscall|readpipe|IPC::|pexpect|"
-                    r"plumbum|\bimport\s+sh\b|\bfrom\s+sh\s+import|getoutput|pipepager|tempfilepager|webbrowser|"
+                    r"plumbum|\bimport\s+sh\b|\bfrom\s+sh\s+import|getoutput|pipepager|tempfilepager|webbrowser|\bzx\b|"
                     r"process\.(?:binding|dlopen)", re.I)
 # Perl・Ruby では、バッククォート・qx・%x と open(パイプのモードや変数の引数で、プロセスを起こす)、rake の sh も当てる。
-PERL_RUBY_SPAWNS = re.compile(r"`|\bqx\b|%x|\bopen\b|\bsh\b|\bIO\.|['\"]\|")
+PERL_RUBY_SPAWNS = re.compile(r"`|\bqx\b|%x|\bopen\b|\bsh\b|\bIO(?:\.|::)|"
+                              r"\b(?:read|readlines|foreach|write|binread|binwrite)\b\W*(?:['\"]|%[qQ]?\W)\|")
 # プログラムの本文がこれを含めば、あとのシェルや git が読むファイルを書きうるので外さない。
-PROGRAM_PATHS = re.compile(r"\.git\b|\bhooks?\b|\.husky|\.githooks|\.ssh\b|\.config\b|\.envrc|\.direnv|\.zsh|\.bash|"
+PROGRAM_PATHS = re.compile(r"\.git|hooks?\b|\.husky|\.githooks|\.ssh\b|\.config\b|\.envrc|\.direnv|\.zsh|\.bash|"
                            r"\.profile|\.gitconfig|\.\w*rc\b|~|expanduser|\bHOME\b|homedir|Path\.home|\.claude|\.mcp|oh-my-zsh|\bbin\b|"
-                           r"node_modules|lefthook|pre-commit|\.codex|\.bash_aliases|\.p10k|\.fzf|githooks|\.z\w+|Makefile|"
-                           r"\.\w+_aliases", re.I)
+                           r"node_modules|lefthook|pre-commit|\.codex|\.bash_aliases|\.p10k|\.fzf|githooks|(?:^|[/'\"~])\.z[\w-]+|Makefile|"
+                           r"\.\w+_aliases|justfile|\.\w+\.sh\b|\b(?:pre|post)-[a-z-]+\b", re.I)
 # 本文を標準入力から読む gh(`--body-file -`・`-F -`)。
 GH_BODY_FROM_STDIN = {("pr", "create"), ("pr", "edit"), ("pr", "comment"),
                       ("issue", "create"), ("issue", "edit"), ("issue", "comment")}
@@ -2334,8 +2335,8 @@ STARTUP_FILE = re.compile(r"(?:^|/)(?:\.git|\.husky|\.githooks|[\w.-]*hooks?|\.s
                           r"envrc|gitconfig|gitmodules|[\w-]*rc)(?:\.[\w-]+)?$", re.I)
 # 作業場所そのものが、あとのシェルや git が読む場所(相対の書き先がそこに落ちる)。作業場所のパスの途中の
 # `.claude`(Claude Code の worktree)などには当てない。
-CWD_STARTUP = re.compile(r"(?:^|/)(?:\.git|\.ssh|\.config|\.husky|\.githooks|[\w.-]*hooks?|node_modules|\.oh-my-zsh|\.zsh|"
-                         r"\.codex)(?:/|$)|(?:^|/)(?:bin|\.claude)/?$", re.I)
+CWD_STARTUP = re.compile(r"(?:^|/)(?:\.git|\.ssh|\.config|\.husky|\.githooks|node_modules|\.oh-my-zsh)(?:/|$)"
+                         r"|(?:^|/)(?:[\w.-]*hooks?|bin|\.claude|\.zsh|\.codex)/?$", re.I)
 # 予約語の複合文。閉じ(`}`・`fi`・`done`)に付けたリダイレクトは、区切りの書き先として拾えない。
 BLOCK_WORDS = re.compile(r"(?:^|[\s;&|(])(?:\{|\}|if|then|else|elif|fi|for|while|until|do|done|case|esac|select|"
                          r"repeat|foreach|end)(?=$|[\s;&|<>()])")
@@ -2471,8 +2472,10 @@ def without_data_heredocs(command, cwd=None):
                 return command
             written.append((value, w))
     written = [(t, w) for t, w in written if t not in {"/dev/null", "/dev/stdout", "/dev/stderr"}]
-    if written and (any(w[0] == "cd" for w in segs) or set(kinds.values()) - {"data"}):
-        # 書く前の cd(`cd .git/hooks && cat > pre-push`)、同じコマンドで書いたファイルを読み込みうるインタプリタ
+    programs = set(kinds.values()) - {"data"}
+    if (written and programs) or ((written or programs) and any(w[0] == "cd" for w in segs)):
+        # 書く前の cd(`cd .git/hooks && cat > pre-push`・`cd .husky && node -`)、同じコマンドで書いたファイルを
+        # 読み込みうるインタプリタ
         return command
     if cwd and (CWD_STARTUP.search(cwd) or CWD_STARTUP.search(os.path.realpath(cwd))) \
             and (written or set(kinds.values()) - {"data"}):
@@ -2497,8 +2500,9 @@ def without_data_heredocs(command, cwd=None):
         text = "\n".join(body)
         if marker not in kinds or (expands and re.search(r"(?<!\\)(?:\\\\)*[$`]", text)):
             continue
-        if kinds[marker] != "data" and runs_program(kinds[marker], text):
-            continue
+        if kinds[marker] != "data" and (runs_program(kinds[marker], text)
+                                        or (expands and re.search(r"\\$", text, re.M))):
+            continue  # 囲まない本文の行末の `\` は、シェルがつないでから渡す(perl の 1 行目の #! がずれる)
         drop.update(range(end - len(body), end))
     if not drop:
         return command

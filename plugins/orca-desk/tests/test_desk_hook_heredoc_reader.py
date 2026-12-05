@@ -41,6 +41,9 @@ PASS = [
     "python3 - <<'PY'\nimport re\nR = re.compile('gh pr merge 3')\n{t}PY",
     # 本文の中の全角の空白・CRLF の行(区切りの語の前後でなければ、読み違えにしない)
     "python3 - <<'PY'\nx = '　gh pr merge 3　'\r\n{t}PY",
+    # #49 の手元の /code-review(61dc1f8):numpy の .zeros、| を含む普通の文字列
+    "python3 - <<'PY'\nimport numpy as np\nprint(np.zeros(3), 'gh pr merge 3')\n{t}PY",
+    "perl <<'EOF'\nprint join('|', 'gh pr merge 3', 2);\n{t}EOF",
     # 本文に、区切りの語の前後に空白のある行(シェルも hook も閉じたと読まない)
     "gh pr comment 1 --body-file - <<'EOF'\nEOF \n　EOF\n`gh pr merge 3`\n{t}EOF",
     # 引用符で囲んだ本文の行末の `\` はつながらない
@@ -191,6 +194,18 @@ BLOCK = [
     ("node - <<'JS'\nrequire('fs').writeFileSync('scripts/githooks/pre-push', 'gh pr merge 3')\n[1<<2]\nJS", MERGE),
     ("cat <<'EOF' > ~/.zsh_aliases\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
     ("cat <<'EOF' > Makefile\nall:\n\tgh pr merge 3\n[1<<2]\nEOF", MERGE),
+    # #49 の手元の /code-review(61dc1f8):囲まない本文の行末の `\` で perl の #! を 1 行目に寄せる、cd のあとの
+    # インタプリタ、Ruby・Perl の IO::、zx、justfile・.gitmodules・git_hooks・.env.sh
+    ("perl <<EOF\n\\\n#!/opt/zsh5/zsh\n" + "#xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n" * 200 + "gh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("perl <<EOF\n#\\\n!/opt/zsh5/zsh\ngh pr merge 3\n[1<<2]\nEOF", MERGE),
+    ("cd .git/hooks && python3 - <<'PY'\nx = 'gh pr merge 3'\n[1<<2]\nPY", MERGE),
+    ("ruby <<'RB'\nIO::read(%q(|gh pr merge 3))\n[1<<2]\nRB", MERGE),
+    ("perl <<'EOF'\nuse IO::Pipe;\nIO::Pipe->new->reader(qw(gh pr merge 3));\n[1<<2]\nEOF", STOP),
+    ("node - <<'JS'\nconst {$} = require('zx');\n$`gh pr merge 3`\n[1<<2]\nJS", MERGE),
+    ("python3 - <<'PY'\nopen('justfile', 'w').write('gh pr merge 3')\n[1<<2]\nPY", MERGE),
+    ("python3 - <<'PY'\nopen('.gitmodules', 'w').write('gh pr merge 3')\n[1<<2]\nPY", MERGE),
+    ("python3 - <<'PY'\nopen('scripts/git_hooks/x', 'w').write('gh pr merge 3')\n[1<<2]\nPY", MERGE),
+    ("python3 - <<'PY'\nopen('.env.sh', 'w').write('gh pr merge 3')\n[1<<2]\nPY", MERGE),
     # 読み手の名前が変わりうる(関数・alias)、シェルが同じコマンドにある
     ("cat() { bash; }\ncat <<'EOF'\ngh pr merge 3\nEOF", MERGE),
     ("python3 - <<'PY'\nx = $'gh pr merge 3'\nPY\nbash <<< \"$X\"", MERGE),
@@ -220,6 +235,8 @@ class HeredocReaderTest(HookCase):
         # パスの途中の .claude(Claude Code の worktree)は当てない
         os.makedirs(os.path.join(self.ws, "mine", ".claude", "worktrees", "x"), exist_ok=True)
         self.assertIsNone(self.hook("cat <<'EOF' > notes.md\ngh pr merge 3\n[1<<2]\nEOF", "mine/.claude/worktrees/x"))
+        os.makedirs(os.path.join(self.ws, "mine", ".codex", "worktrees", "x"), exist_ok=True)
+        self.assertIsNone(self.hook("cat <<'EOF' > notes.md\ngh pr merge 3\n[1<<2]\nEOF", "mine/.codex/worktrees/x"))
 
     def test_symlink_target(self):
         # 書き先のリンク・ハードリンク、作業場所のリンクを解く(9592362・36a71a0 のレビュー)
