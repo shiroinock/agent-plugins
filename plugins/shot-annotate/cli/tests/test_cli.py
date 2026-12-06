@@ -227,6 +227,16 @@ class CliTest(Base):
         regions = detect_regions(before, after, 24, 16, 12)
         self.assertEqual(len(regions), 1)
 
+    def test_squares_farther_than_merge_gap_stay_apart(self):
+        before = Image.new("RGB", (200, 60), (255, 255, 255))
+        for gap_px in (14, 16, 18, 20):
+            after = before.copy()
+            d = ImageDraw.Draw(after)
+            d.rectangle([10, 10, 29, 29], fill=(0, 0, 0))
+            d.rectangle([30 + gap_px, 10, 49 + gap_px, 29], fill=(0, 0, 0))
+            self.assertEqual(len(detect_regions(before, after, 24, 16, 12)), 2, gap_px)
+            self.assertEqual(len(detect_regions(before, after, 24, 16, gap_px + 2)), 1, gap_px)
+
     def test_nan_zoom_is_rejected(self):
         a = self.save(screen("light"), "a.png")
         self.assertEqual(main(["--after", a, "--box", "1,1,5,5", "--zoom", "nan"]), 2)

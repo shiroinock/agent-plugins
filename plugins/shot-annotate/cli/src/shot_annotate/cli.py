@@ -86,11 +86,12 @@ def _dilate(mask: np.ndarray, r: int) -> np.ndarray:
 
 def _components(mask: np.ndarray, reach: int) -> list[tuple[int, int, int, int, int]]:
     """Group changed pixels that lie within about `reach` px of each other (the mask is grown by
-    reach/2 first, then connected on a coarse grid), return (x1, y1, x2, y2, pixels)."""
+    reach/4 first, then connected on a coarse grid; the exact distance is settled by the caller), return (x1, y1, x2, y2, pixels)."""
     h, w = mask.shape
     reach = min(reach, max(h, w))
-    cell = max(reach // 2, 1)
-    grown = _dilate(mask, reach // 2)
+    # grown by reach/4 and joined over cells of reach/4 (8-neighbour): together that stays within reach
+    cell = max(reach // 4, 1)
+    grown = _dilate(mask, reach // 4)
     gh, gw = -(-h // cell), -(-w // cell)
     padded = np.zeros((gh * cell, gw * cell), dtype=bool)
     padded[:h, :w] = mask
@@ -267,7 +268,7 @@ def _output_name(out_dir: Path, prefix: str):
     return lambda f: f.parent == out_dir and (f.name in exact or crop.fullmatch(f.name) is not None)
 
 
-def clear_outputs(out_dir: Path, prefix: str, inputs: set[Path], n_regions: int) -> None:
+def check_outputs(out_dir: Path, prefix: str, inputs: set[Path], n_regions: int) -> None:
     is_output = _output_name(out_dir, prefix)
     names = [f"{prefix}-annotated.png", f"{prefix}-annotated-before.png", f"{prefix}-annotations.md"]
     names += [f"{prefix}-crop-{k}.png" for k in range(1, n_regions + 1)] + [f"{prefix}-crop-before-{k}.png" for k in range(1, n_regions + 1)]
@@ -279,8 +280,15 @@ def clear_outputs(out_dir: Path, prefix: str, inputs: set[Path], n_regions: int)
         # compare by file identity: case-insensitive file systems and symlinks must not hide an input
         if any(os.path.samefile(f, i) for f in candidates for i in inputs if i.exists()) or any(is_output(i) for i in inputs):
             raise UsageError("入力の画像が出力と同じ名前になる。--prefix か --out-dir を変える")
-        for f in candidates:  # a rerun must not leave the previous run's images behind
-            f.unlink()
+
+
+def prune_outputs(out_dir: Path, prefix: str, written: set[str]) -> None:
+    """Remove the previous run's images that this run did not write again (after the new ones are saved)."""
+    is_output = _output_name(out_dir, prefix)
+    if out_dir.is_dir():
+        for f in out_dir.iterdir():
+            if f.is_file() and is_output(f) and f.name not in written:
+                f.unlink()
 
 
 def run(args: argparse.Namespace) -> int:
@@ -310,19 +318,22 @@ def run(args: argparse.Namespace) -> int:
     for n, _ in labels:
         if regions and n > len(regions):
             raise UsageError(f"--label {n} に当たる枠が無い(枠は {len(regions)} 個)")
-    clear_outputs(out_dir, prefix, {args.after.resolve()} | ({args.before.resolve()} if args.before else set()), len(regions))
+    check_outputs(out_dir, prefix, {args.after.resolve()} | ({args.before.resolve()} if args.before else set()), len(regions))
 
     if not regions:
+        prune_outputs(out_dir, prefix, set())
         print("差分なし: 印を付ける範囲が無かった(しきい値は --threshold と --min-pixels)", file=sys.stderr)
         return 0
     for n, label in labels:
         regions[n - 1].label = " ".join(label.split())
     out_dir.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
+    written: set[str] = set()
 
     def save(img: Image.Image, name: str) -> Path:
         path = out_dir / name
         img.save(path)
+        written.add(name)
         return path
 
     path = save(draw_frames(after, regions), f"{prefix}-annotated.png")
@@ -342,6 +353,8 @@ def run(args: argparse.Namespace) -> int:
     lines += [f"- {circled(i)} {r.label or '変わった範囲'}(x={r.x}, y={r.y}, {r.w}x{r.h})" for i, r in enumerate(regions, 1)]
     md = "\n".join(lines) + "\n"
     (out_dir / f"{prefix}-annotations.md").write_text(md, encoding="utf-8")
+    written.add(f"{prefix}-annotations.md")
+    prune_outputs(out_dir, prefix, written)
     sys.stdout.write(md)
     return 0
 
