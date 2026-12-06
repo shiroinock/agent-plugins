@@ -53,7 +53,7 @@
             ]))
           ];
           shellHook = ''
-            export PYTHONPATH="$PWD/plugins/shot-annotate/cli/src''${PYTHONPATH:+:$PYTHONPATH}"
+            export PYTHONPATH="$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")/plugins/shot-annotate/cli/src''${PYTHONPATH:+:$PYTHONPATH}"
           '';
         };
       });

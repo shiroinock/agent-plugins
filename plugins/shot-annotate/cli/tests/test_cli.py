@@ -128,6 +128,25 @@ class CliTest(Base):
         self.assertEqual(main(["--after", a, "--box", "bad"]), 2)
         self.assertEqual(main(["--after", a, "--box", "1,1,5,5", "--label", "3:x", "--out-dir", str(self.dir / "o")]), 2)
         self.assertEqual(main(["--after", str(self.dir / "none.png"), "--box", "1,1,5,5"]), 2)
+        self.assertEqual(main(["--after", a, "--box", "inf,0,5,5"]), 2)
+        self.assertEqual(main(["--after", a, "--box", "1,1,5,5", "--label", "²:x"]), 2)
+        self.assertEqual(main(["--after", a, "--box", "1,1,5,5", "--zoom", "0"]), 2)
+
+    def test_annotate_before_without_before_leaves_no_output(self):
+        a = self.save(screen("light"), "a.png")
+        out = self.dir / "o"
+        self.assertEqual(main(["--after", a, "--box", "1,1,5,5", "--annotate-before", "--out-dir", str(out)]), 2)
+        self.assertFalse(out.exists())
+
+    def test_overlapping_components_are_not_double_counted(self):
+        before = screen("light")
+        after = before.copy()
+        d = ImageDraw.Draw(after)
+        d.rectangle([100, 100, 160, 104], fill=(0, 0, 0))  # big component's frame spans the lone pixel
+        d.rectangle([100, 160, 160, 164], fill=(0, 0, 0))
+        after.putpixel((130, 132), (0, 0, 0))  # isolated noise inside the bounding box
+        regions = detect_regions(before, after, 24, 16, 2)
+        self.assertEqual(len(regions), 2)
 
 
 if __name__ == "__main__":

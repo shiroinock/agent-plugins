@@ -69,7 +69,8 @@ def _components(mask: np.ndarray, cell: int) -> list[tuple[int, int, int, int, i
     gh, gw = -(-h // cell), -(-w // cell)
     padded = np.zeros((gh * cell, gw * cell), dtype=bool)
     padded[:h, :w] = mask
-    grid = padded.reshape(gh, cell, gw, cell).any(axis=(1, 3))
+    counts = padded.reshape(gh, cell, gw, cell).sum(axis=(1, 3))
+    grid = counts > 0
     seen = np.zeros_like(grid)
     out = []
     for gy, gx in zip(*np.nonzero(grid)):
@@ -90,8 +91,9 @@ def _components(mask: np.ndarray, cell: int) -> list[tuple[int, int, int, int, i
         xs = [c[1] for c in cells]
         sub = mask[min(ys) * cell : (max(ys) + 1) * cell, min(xs) * cell : (max(xs) + 1) * cell]
         py, px = np.nonzero(sub)
+        own = int(sum(counts[cy, cx] for cy, cx in cells))
         x0, y0 = min(xs) * cell, min(ys) * cell
-        out.append((x0 + int(px.min()), y0 + int(py.min()), x0 + int(px.max()) + 1, y0 + int(py.max()) + 1, int(sub.sum())))
+        out.append((x0 + int(px.min()), y0 + int(py.min()), x0 + int(px.max()) + 1, y0 + int(py.max()) + 1, own))
     return out
 
 
@@ -102,19 +104,28 @@ def _near(a: list[int], b: list[int], gap: int) -> bool:
 def detect_regions(before: Image.Image, after: Image.Image, threshold: int, min_pixels: int, merge_gap: int) -> list[Region]:
     mask = changed_mask(before, after, threshold)
     boxes = [[x1, y1, x2, y2, n] for x1, y1, x2, y2, n in _components(mask, max(merge_gap // 2, 1))]
-    merged = True
-    while merged:
-        merged = False
+    changed = True
+    while changed and len(boxes) > 1:
+        parent = list(range(len(boxes)))
+
+        def find(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
         for i in range(len(boxes)):
             for j in range(i + 1, len(boxes)):
                 if _near(boxes[i], boxes[j], merge_gap):
-                    a, b = boxes[i], boxes[j]
-                    boxes[i] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]), a[4] + b[4]]
-                    del boxes[j]
-                    merged = True
-                    break
-            if merged:
-                break
+                    parent[find(j)] = find(i)
+        groups: dict[int, list[list[int]]] = {}
+        for i, b in enumerate(boxes):
+            groups.setdefault(find(i), []).append(b)
+        changed = len(groups) < len(boxes)
+        boxes = [
+            [min(b[0] for b in g), min(b[1] for b in g), max(b[2] for b in g), max(b[3] for b in g), sum(b[4] for b in g)]
+            for g in groups.values()
+        ]
     boxes = [b for b in boxes if b[4] >= min_pixels]
     boxes.sort(key=lambda b: (b[1], b[0]))
     return [Region(b[0], b[1], b[2] - b[0], b[3] - b[1]) for b in boxes]
@@ -135,7 +146,7 @@ def draw_frames(img: Image.Image, regions: list[Region], scale: float = 1.0, off
     coordinates; scale/offset map them into img (used for crops)."""
     out = img.copy()
     d = ImageDraw.Draw(out)
-    r = max(12, min(out.size) // 60)
+    r = min(max(12, min(out.size) // 60), max(min(out.size) // 2 - 2, 3))
     font = _font(int(r * 1.5))
     margin = STROKE + 2
     for idx, reg in enumerate(regions):
@@ -181,7 +192,7 @@ def parse_box(text: str) -> Region:
     spec, _, label = text.partition(":")
     try:
         x, y, w, h = (int(float(p)) for p in spec.split(","))
-    except ValueError as e:
+    except (ValueError, OverflowError) as e:
         raise UsageError(f"--box は x,y,w,h:\"説明\" の形で渡す: {text!r}") from e
     if w <= 0 or h <= 0 or x < 0 or y < 0:
         raise UsageError(f"--box の位置と大きさが不正: {text!r}")
@@ -190,9 +201,13 @@ def parse_box(text: str) -> Region:
 
 def parse_label(text: str) -> tuple[int, str]:
     num, sep, label = text.partition(":")
-    if not sep or not num.strip().isdigit() or int(num) < 1:
+    try:
+        n = int(num.strip())
+    except ValueError:
+        n = 0
+    if not sep or n < 1:
         raise UsageError(f"--label は 番号:\"説明\" の形で渡す: {text!r}")
-    return int(num), label.strip()
+    return n, label.strip()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -217,6 +232,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.zoom <= 0 or min(args.padding, args.merge_gap, args.threshold, args.min_pixels) < 0:
+        raise UsageError("--zoom は 0 より大きく、--padding・--merge-gap・--threshold・--min-pixels は 0 以上にする")
+    if args.annotate_before and not args.before:
+        raise UsageError("--annotate-before には --before が要る")
     after = load_rgb(args.after)
     before = load_rgb(args.before) if args.before else None
     if before is not None and before.size != after.size:
@@ -256,8 +275,6 @@ def run(args: argparse.Namespace) -> int:
     if args.annotate_before and before is not None:
         path = save(draw_frames(before, regions), f"{prefix}-before-annotated.png")
         lines.append(f"(画像:before・after と同じ位置に枠と番号 {path})")
-    elif args.annotate_before:
-        raise UsageError("--annotate-before には --before が要る")
     if not args.no_crops:
         for i, reg in enumerate(regions, 1):
             what = f"{circled(i)} {reg.label}".rstrip()
