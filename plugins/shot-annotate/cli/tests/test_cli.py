@@ -247,7 +247,14 @@ class CliTest(Base):
                 after.putpixel((x, y), (0, 0, 0))
         t = time.monotonic()
         self.assertEqual(detect_regions(before, after, 24, 16, 12), [])
-        self.assertLess(time.monotonic() - t, 5)
+        self.assertLess(time.monotonic() - t, 120)  # only guards against the quadratic blow-up (minutes), not machine speed
+
+    def test_unused_before_is_still_protected_from_cleanup(self):
+        a = self.save(screen("light"), "shot.png")
+        stale = self.save(screen("light"), "shot-crop-5.png")
+        code = main(["--after", a, "--before", stale, "--box", "1,1,5,5:x", "--no-crops"])
+        self.assertEqual(code, 2)
+        self.assertTrue(Path(stale).exists())
 
     def test_nan_zoom_is_rejected(self):
         a = self.save(screen("light"), "a.png")

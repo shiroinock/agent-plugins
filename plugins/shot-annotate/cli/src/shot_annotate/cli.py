@@ -321,7 +321,7 @@ def run(args: argparse.Namespace) -> int:
     for n, _ in labels:
         if regions and n > len(regions):
             raise UsageError(f"--label {n} に当たる枠が無い(枠は {len(regions)} 個)")
-    check_outputs(out_dir, prefix, {args.after.resolve()} | ({args.before.resolve()} if before is not None else set()), len(regions))
+    check_outputs(out_dir, prefix, {args.after.resolve()} | ({args.before.resolve()} if args.before else set()), len(regions))
 
     if not regions:
         prune_outputs(out_dir, prefix, set())
