@@ -4,6 +4,7 @@ numbered frames, crop each region enlarged, and print a Markdown fragment for a 
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import re
 import sys
@@ -69,16 +70,33 @@ def changed_mask(before: Image.Image, after: Image.Image, threshold: int) -> np.
     return np.abs(a - b).max(axis=2) > threshold
 
 
-def _components(mask: np.ndarray, cell: int) -> list[tuple[int, int, int, int, int]]:
-    """Group changed pixels by coarse cells (8-neighbour: cells at most 2*cell px apart join),
-    return (x1, y1, x2, y2, pixels)."""
+def _dilate(mask: np.ndarray, r: int) -> np.ndarray:
+    """Grow every changed pixel by r px in each direction (box filter via cumulative sums)."""
+    if r <= 0:
+        return mask
+    out = mask
+    for axis in (0, 1):
+        pad = [(0, 0), (0, 0)]
+        pad[axis] = (r + 1, r)
+        c = np.pad(out.astype(np.int32), pad).cumsum(axis=axis)
+        n = out.shape[axis]
+        out = (np.take(c, range(2 * r + 1, 2 * r + 1 + n), axis=axis) - np.take(c, range(n), axis=axis)) > 0
+    return out
+
+
+def _components(mask: np.ndarray, reach: int) -> list[tuple[int, int, int, int, int]]:
+    """Group changed pixels that lie within about `reach` px of each other (the mask is grown by
+    reach/2 first, then connected on a coarse grid), return (x1, y1, x2, y2, pixels)."""
     h, w = mask.shape
-    cell = min(cell, max(h, w))
+    reach = min(reach, max(h, w))
+    cell = max(reach // 2, 1)
+    grown = _dilate(mask, reach // 2)
     gh, gw = -(-h // cell), -(-w // cell)
     padded = np.zeros((gh * cell, gw * cell), dtype=bool)
     padded[:h, :w] = mask
     counts = padded.reshape(gh, cell, gw, cell).sum(axis=(1, 3))
-    grid = counts > 0
+    padded[:h, :w] = grown
+    grid = padded.reshape(gh, cell, gw, cell).any(axis=(1, 3))
     seen = np.zeros_like(grid)
     out = []
     for gy, gx in zip(*np.nonzero(grid)):
@@ -111,7 +129,7 @@ def _near(a: list[int], b: list[int], gap: int) -> bool:
 
 def detect_regions(before: Image.Image, after: Image.Image, threshold: int, min_pixels: int, merge_gap: int) -> list[Region]:
     mask = changed_mask(before, after, threshold)
-    boxes = [[x1, y1, x2, y2, n] for x1, y1, x2, y2, n in _components(mask, max(merge_gap // 2, 1)) if n >= max(1, min_pixels // 4)]  # specks too small to matter must not bridge or widen real changes
+    boxes = [[x1, y1, x2, y2, n] for x1, y1, x2, y2, n in _components(mask, merge_gap)]
     changed = True
     while changed and len(boxes) > 1:
         parent = list(range(len(boxes)))
@@ -249,8 +267,13 @@ def _output_name(out_dir: Path, prefix: str):
     return lambda f: f.parent == out_dir and (f.name in exact or crop.fullmatch(f.name) is not None)
 
 
-def clear_outputs(out_dir: Path, prefix: str, inputs: set[Path]) -> None:
+def clear_outputs(out_dir: Path, prefix: str, inputs: set[Path], n_regions: int) -> None:
     is_output = _output_name(out_dir, prefix)
+    names = [f"{prefix}-annotated.png", f"{prefix}-annotated-before.png", f"{prefix}-annotations.md"]
+    names += [f"{prefix}-crop-{k}.png" for k in range(1, n_regions + 1)] + [f"{prefix}-crop-before-{k}.png" for k in range(1, n_regions + 1)]
+    for name in names:  # a file that will be written must not be an input under another spelling of the name
+        if any((out_dir / name).exists() and os.path.samefile(out_dir / name, i) for i in inputs if i.exists()):
+            raise UsageError(f"入力の画像が出力 {name} と同じファイルになる。--prefix か --out-dir を変える")
     if out_dir.is_dir():
         candidates = [f for f in out_dir.iterdir() if f.is_file() and is_output(f)]
         # compare by file identity: case-insensitive file systems and symlinks must not hide an input
@@ -263,7 +286,7 @@ def clear_outputs(out_dir: Path, prefix: str, inputs: set[Path]) -> None:
 def run(args: argparse.Namespace) -> int:
     if args.prefix is not None and (not args.prefix or Path(args.prefix).name != args.prefix):
         raise UsageError("--prefix にはディレクトリの区切りを含めない(出力先は --out-dir で渡す)")
-    if args.zoom < 1 or min(args.padding, args.merge_gap, args.threshold, args.min_pixels) < 0:
+    if not math.isfinite(args.zoom) or args.zoom < 1 or min(args.padding, args.merge_gap, args.threshold, args.min_pixels) < 0:
         raise UsageError("--zoom は 1 以上にし、--padding・--merge-gap・--threshold・--min-pixels は 0 以上にする")
     if args.annotate_before and not args.before:
         raise UsageError("--annotate-before には --before が要る")
@@ -287,7 +310,7 @@ def run(args: argparse.Namespace) -> int:
     for n, _ in labels:
         if regions and n > len(regions):
             raise UsageError(f"--label {n} に当たる枠が無い(枠は {len(regions)} 個)")
-    clear_outputs(out_dir, prefix, {args.after.resolve()} | ({args.before.resolve()} if args.before else set()))
+    clear_outputs(out_dir, prefix, {args.after.resolve()} | ({args.before.resolve()} if args.before else set()), len(regions))
 
     if not regions:
         print("差分なし: 印を付ける範囲が無かった(しきい値は --threshold と --min-pixels)", file=sys.stderr)
