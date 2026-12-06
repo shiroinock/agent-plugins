@@ -75,7 +75,7 @@ class CliTest(Base):
         self.assertEqual(
             names,
             sorted(["after-annotated.png", "after-crop-1.png", "after-crop-2.png", "after-annotations.md",
-                    "after-before-annotated.png", "after-before-crop-1.png", "after-before-crop-2.png"]),
+                    "after-annotated-before.png", "after-crop-before-1.png", "after-crop-before-2.png"]),
         )
         md = (out / "after-annotations.md").read_text(encoding="utf-8")
         self.assertIn(f"{out.resolve()}/after-annotated.png", md)
@@ -171,9 +171,9 @@ class CliTest(Base):
         before = self.save(screen("light"), "x-annotated.png")  # an input that looks like an output
         after = self.save(screen("light", [(100, 100, 160, 140)]), "after.png")
         out = self.dir
-        other = out / "after-before-crop-9.png"
+        other = out / "after-crop-before-9.png"
         other.write_bytes(b"x")
-        mine = out / "after-before-crop-2.png"
+        mine = out / "after-crop-before-2.png"
         mine.write_bytes(b"x")
         code = main(["--before", before, "--after", after, "--out-dir", str(out), "--prefix", "y", "--no-crops"])
         self.assertEqual(code, 0)

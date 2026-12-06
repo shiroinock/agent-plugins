@@ -127,7 +127,6 @@ def detect_regions(before: Image.Image, after: Image.Image, threshold: int, min_
             [min(b[0] for b in g), min(b[1] for b in g), max(b[2] for b in g), max(b[3] for b in g), sum(b[4] for b in g)]
             for g in groups.values()
         ]
-    boxes = [b for b in boxes if b[4] >= min_pixels]
     boxes.sort(key=lambda b: (b[1], b[0]))
     return [Region(b[0], b[1], b[2] - b[0], b[3] - b[1]) for b in boxes]
 
@@ -237,8 +236,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _output_name(out_dir: Path, prefix: str):
-    exact = {f"{prefix}-annotated.png", f"{prefix}-before-annotated.png", f"{prefix}-annotations.md"}
-    crop = re.compile(rf"{re.escape(prefix)}-(before-)?crop-\d+\.png")
+    exact = {f"{prefix}-annotated.png", f"{prefix}-annotated-before.png", f"{prefix}-annotations.md"}
+    crop = re.compile(rf"{re.escape(prefix)}-crop-(before-)?\d+\.png")
     return lambda f: f.parent == out_dir and (f.name in exact or crop.fullmatch(f.name) is not None)
 
 
@@ -297,7 +296,7 @@ def run(args: argparse.Namespace) -> int:
     path = save(draw_frames(after, regions), f"{prefix}-annotated.png")
     lines.append(f"(画像:after・変わった範囲に枠と番号 {path})")
     if args.annotate_before and before is not None:
-        path = save(draw_frames(before, regions), f"{prefix}-before-annotated.png")
+        path = save(draw_frames(before, regions), f"{prefix}-annotated-before.png")
         lines.append(f"(画像:before・after と同じ位置に枠と番号 {path})")
     if not args.no_crops:
         for i, reg in enumerate(regions, 1):
@@ -305,7 +304,7 @@ def run(args: argparse.Namespace) -> int:
             path = save(crop_region(after, reg, i, args.padding, args.zoom), f"{prefix}-crop-{i}.png")
             lines.append(f"(画像:after・{what} のまわりを拡大 {path})")
             if args.annotate_before and before is not None:
-                path = save(crop_region(before, reg, i, args.padding, args.zoom), f"{prefix}-before-crop-{i}.png")
+                path = save(crop_region(before, reg, i, args.padding, args.zoom), f"{prefix}-crop-before-{i}.png")
                 lines.append(f"(画像:before・{what} のまわりを拡大 {path})")
     lines.append("")
     lines += [f"- {circled(i)} {r.label or '変わった範囲'}(x={r.x}, y={r.y}, {r.w}x{r.h})" for i, r in enumerate(regions, 1)]
@@ -319,6 +318,6 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return run(args)
-    except UsageError as e:
+    except (UsageError, OSError) as e:
         print(f"shot-annotate: {e}", file=sys.stderr)
         return 2

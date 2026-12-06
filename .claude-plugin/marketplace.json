@@ -28,7 +28,7 @@
     {
       "name": "shot-annotate",
       "source": "./plugins/shot-annotate",
-      "description": "PR に貼る before/after のスクショに、変わった範囲の枠と番号を付ける CLI(Nix で動く)と、その使い方のスキル。枠ごとの拡大画像と、本文に貼れる Markdown の断片も出す。Claude Code 専用"
+      "description": "PR に貼る before/after のスクショに、変わった範囲の枠と番号を付ける CLI(Nix で動く)と、その使い方のスキル。枠ごとの拡大画像と、本文に貼る画像の置き場の行(Markdown の断片)も出す。Claude Code 専用"
     }
   ]
 }
