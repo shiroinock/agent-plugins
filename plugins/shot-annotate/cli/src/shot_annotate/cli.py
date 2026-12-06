@@ -4,6 +4,7 @@ numbered frames, crop each region enlarged, and print a Markdown fragment for a 
 from __future__ import annotations
 
 import argparse
+import glob
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -135,10 +136,7 @@ def detect_regions(before: Image.Image, after: Image.Image, threshold: int, min_
 
 
 def _font(size: int) -> ImageFont.ImageFont:
-    try:
-        return ImageFont.load_default(size=size)
-    except TypeError:  # very old Pillow: fixed-size bitmap font
-        return ImageFont.load_default()
+    return ImageFont.load_default(size=size)
 
 
 def draw_frames(img: Image.Image, regions: list[Region], scale: float = 1.0, offset: tuple[int, int] = (0, 0), numbers: list[int] | None = None) -> Image.Image:
@@ -146,22 +144,28 @@ def draw_frames(img: Image.Image, regions: list[Region], scale: float = 1.0, off
     coordinates; scale/offset map them into img (used for crops)."""
     out = img.copy()
     d = ImageDraw.Draw(out)
-    r = min(max(12, min(out.size) // 60), max(min(out.size) // 2 - 2, 3))
-    font = _font(int(r * 1.5))
     margin = STROKE + 2
+    halo = 2  # outer reach of the black halo beyond the frame box
+    base_r = min(max(12, min(out.size) // 60), max(min(out.size) // 2 - 2, 3))
     for idx, reg in enumerate(regions):
         n = numbers[idx] if numbers else idx + 1
+        r = int(base_r * (1 + 0.4 * (len(str(n)) - 1)))  # wider badge for 2+ digit numbers
+        font = _font(int(base_r * 1.5))
         x1 = (reg.x - offset[0]) * scale - margin
         y1 = (reg.y - offset[1]) * scale - margin
         x2 = (reg.x2 - offset[0]) * scale + margin
         y2 = (reg.y2 - offset[1]) * scale + margin
+        # keep the whole frame (halos included) inside the image so edge-touching regions still show all sides
+        x1, y1 = max(x1, halo), max(y1, halo)
+        x2, y2 = min(x2, out.width - 1 - halo), min(y2, out.height - 1 - halo)
         for color, grow in ((HALO_OUTER, 2), (HALO_INNER, 1), (FRAME_COLOR, 0)):
             # PIL draws the outline inward from the box, so each halo is a bigger box with a thicker stroke
             d.rectangle([x1 - grow, y1 - grow, x2 + grow, y2 + grow], outline=color, width=STROKE + 2 * grow)
-        cx = min(max(x1, r + 1), out.width - r - 1)
-        cy = min(max(y1 - r, r + 1), out.height - r - 1)
-        if y1 - r < r + 1:  # no room above: sit inside the top-left corner
-            cy = min(y1 + r + 2, out.height - r - 1)
+        lo = r + halo + 1
+        cx = min(max(x1, lo), max(out.width - lo, lo))
+        cy = min(max(y1 - r, lo), max(out.height - lo, lo))
+        if y1 - r < lo:  # no room above: sit inside the top-left corner
+            cy = min(max(y1 + r + 2, lo), max(out.height - lo, lo))
         for color, grow in ((HALO_OUTER, 2), (HALO_INNER, 1), (FRAME_COLOR, 0)):
             d.ellipse([cx - r - grow, cy - r - grow, cx + r + grow, cy + r + grow], fill=color)
         d.text((cx, cy), str(n), fill=(255, 255, 255), font=font, anchor="mm", stroke_width=1, stroke_fill=(90, 0, 50))
@@ -223,7 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-pixels", type=int, default=16, help="変わった画素がこれ未満の範囲はノイズとして捨てる(既定 16)")
     p.add_argument("--merge-gap", type=int, default=12, help="この px 以内に近い範囲を 1 つにまとめる(既定 12)")
     p.add_argument("--padding", type=int, default=24, help="拡大の切り抜きで枠のまわりに足す px(既定 24)")
-    p.add_argument("--zoom", type=float, default=3.0, help="拡大の倍率(既定 3。長辺が 1600px を超えない範囲)")
+    p.add_argument("--zoom", type=float, default=3.0, help="拡大の倍率(1 以上。既定 3。長辺が 1600px を超えない範囲)")
     p.add_argument("--no-crops", action="store_true", help="拡大の切り抜きを出さない")
     p.add_argument("--annotate-before", action="store_true", help="before にも同じ枠を付けた画像(と切り抜き)を出す")
     p.add_argument("--out-dir", type=Path, help="出力先(既定は --after の隣)")
@@ -231,15 +235,25 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def clear_outputs(out_dir: Path, prefix: str) -> None:
+    if not out_dir.is_dir():
+        return
+    esc = glob.escape(prefix)
+    patterns = [f"{esc}-annotated.png", f"{esc}-before-annotated.png", f"{esc}-crop-*.png", f"{esc}-before-crop-*.png", f"{esc}-annotations.md"]
+    for pat in patterns:
+        for f in out_dir.glob(pat):
+            f.unlink()
+
+
 def run(args: argparse.Namespace) -> int:
-    if args.zoom <= 0 or min(args.padding, args.merge_gap, args.threshold, args.min_pixels) < 0:
-        raise UsageError("--zoom は 0 より大きく、--padding・--merge-gap・--threshold・--min-pixels は 0 以上にする")
+    if args.zoom < 1 or min(args.padding, args.merge_gap, args.threshold, args.min_pixels) < 0:
+        raise UsageError("--zoom は 1 以上にし、--padding・--merge-gap・--threshold・--min-pixels は 0 以上にする")
     if args.annotate_before and not args.before:
         raise UsageError("--annotate-before には --before が要る")
     after = load_rgb(args.after)
     before = load_rgb(args.before) if args.before else None
-    if before is not None and before.size != after.size:
-        raise UsageError(f"before と after の大きさが違う: {before.size} と {after.size}。同じ大きさで撮り直すか、--box で位置を渡す")
+    if before is not None and before.size != after.size and (not args.box or args.annotate_before):
+        raise UsageError(f"before と after の大きさが違う: {before.size} と {after.size}。同じ大きさで撮り直す(--box だけで位置を渡すなら --before を外す)")
     if args.box:
         regions = [parse_box(b) for b in args.box]
         for r in regions:
@@ -250,19 +264,19 @@ def run(args: argparse.Namespace) -> int:
         regions = detect_regions(before, after, args.threshold, args.min_pixels, args.merge_gap)
     else:
         raise UsageError("--before か --box のどちらかが要る")
-    for text in args.label:
-        n, label = parse_label(text)
-        if n > len(regions):
-            raise UsageError(f"--label {n} に当たる枠が無い(枠は {len(regions)} 個)")
-        regions[n - 1].label = label
+    labels = [parse_label(t) for t in args.label]
+    out_dir = (args.out_dir or args.after.resolve().parent).resolve()
+    prefix = args.prefix or args.after.stem
+    clear_outputs(out_dir, prefix)  # a rerun must not leave the previous run's images behind
 
     if not regions:
         print("差分なし: 印を付ける範囲が無かった(しきい値は --threshold と --min-pixels)", file=sys.stderr)
         return 0
-
-    out_dir = (args.out_dir or args.after.resolve().parent).resolve()
+    for n, label in labels:
+        if n > len(regions):
+            raise UsageError(f"--label {n} に当たる枠が無い(枠は {len(regions)} 個)")
+        regions[n - 1].label = label
     out_dir.mkdir(parents=True, exist_ok=True)
-    prefix = args.prefix or args.after.stem
     lines: list[str] = []
 
     def save(img: Image.Image, name: str) -> Path:

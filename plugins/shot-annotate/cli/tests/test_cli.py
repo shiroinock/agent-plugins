@@ -132,6 +132,33 @@ class CliTest(Base):
         self.assertEqual(main(["--after", a, "--box", "1,1,5,5", "--label", "²:x"]), 2)
         self.assertEqual(main(["--after", a, "--box", "1,1,5,5", "--zoom", "0"]), 2)
 
+    def test_no_diff_with_label_is_ok(self):
+        code, _ = self.run_cli(screen("light"), screen("light"), "--label", "1:x")
+        self.assertEqual(code, 0)
+
+    def test_edge_region_keeps_frame_and_badge_inside(self):
+        before = screen("light")
+        after = before.copy()
+        ImageDraw.Draw(after).rectangle([0, 0, 399, 10], fill=(0, 0, 0))  # full-width strip on the top edge
+        code, out = self.run_cli(before, after, "--no-crops")
+        self.assertEqual(code, 0)
+        ann = Image.open(out / "after-annotated.png").convert("RGB")
+        for x, y in ((2, 3), (396, 3), (200, 2)):  # pink stroke on top, left/right sides
+            self.assertEqual(ann.getpixel((x, y)), (255, 0, 140), (x, y))
+        self.assertEqual(ann.getpixel((200, 2)), (255, 0, 140))
+
+    def test_rerun_removes_stale_outputs(self):
+        self.run_cli(screen("light"), screen("light", [(100, 100, 160, 140), (300, 200, 330, 230)]))
+        code, out = self.run_cli(screen("light"), screen("light", [(100, 100, 160, 140)]))
+        self.assertFalse((out / "after-crop-2.png").exists())
+        code, out = self.run_cli(screen("light"), screen("light"))
+        self.assertEqual(list(out.iterdir()), [])
+
+    def test_size_mismatch_is_fine_with_box_only(self):
+        b = self.save(Image.new("RGB", (10, 10)), "b.png")
+        a = self.save(screen("light"), "a.png")
+        self.assertEqual(main(["--before", b, "--after", a, "--box", "1,1,5,5", "--out-dir", str(self.dir / "o")]), 0)
+
     def test_annotate_before_without_before_leaves_no_output(self):
         a = self.save(screen("light"), "a.png")
         out = self.dir / "o"
