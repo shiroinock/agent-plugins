@@ -141,8 +141,11 @@ def detect_regions(before: Image.Image, after: Image.Image, threshold: int, min_
                 i = parent[i]
             return i
 
-        for i in range(len(boxes)):
-            for j in range(i + 1, len(boxes)):
+        order = sorted(range(len(boxes)), key=lambda k: boxes[k][0])  # sweep by x: stop once nothing can be near
+        for a, i in enumerate(order):
+            for j in order[a + 1 :]:
+                if boxes[j][0] - merge_gap > boxes[i][2]:
+                    break
                 if _near(boxes[i], boxes[j], merge_gap):
                     parent[find(j)] = find(i)
         groups: dict[int, list[list[int]]] = {}
@@ -318,14 +321,15 @@ def run(args: argparse.Namespace) -> int:
     for n, _ in labels:
         if regions and n > len(regions):
             raise UsageError(f"--label {n} に当たる枠が無い(枠は {len(regions)} 個)")
-    check_outputs(out_dir, prefix, {args.after.resolve()} | ({args.before.resolve()} if args.before else set()), len(regions))
+    check_outputs(out_dir, prefix, {args.after.resolve()} | ({args.before.resolve()} if before is not None else set()), len(regions))
 
     if not regions:
         prune_outputs(out_dir, prefix, set())
         print("差分なし: 印を付ける範囲が無かった(しきい値は --threshold と --min-pixels)", file=sys.stderr)
         return 0
     for n, label in labels:
-        regions[n - 1].label = " ".join(label.split())
+        if label.strip():  # an empty --label keeps the --box description
+            regions[n - 1].label = " ".join(label.split())
     out_dir.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
     written: set[str] = set()

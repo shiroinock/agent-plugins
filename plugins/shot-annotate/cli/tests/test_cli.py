@@ -237,6 +237,18 @@ class CliTest(Base):
             self.assertEqual(len(detect_regions(before, after, 24, 16, 12)), 2, gap_px)
             self.assertEqual(len(detect_regions(before, after, 24, 16, gap_px + 2)), 1, gap_px)
 
+    def test_many_tiny_components_are_fast(self):
+        import time
+
+        before = Image.new("RGB", (2560, 1600), (255, 255, 255))
+        after = before.copy()
+        for y in range(5, 1600, 20):
+            for x in range(5, 2560, 20):
+                after.putpixel((x, y), (0, 0, 0))
+        t = time.monotonic()
+        self.assertEqual(detect_regions(before, after, 24, 16, 12), [])
+        self.assertLess(time.monotonic() - t, 5)
+
     def test_nan_zoom_is_rejected(self):
         a = self.save(screen("light"), "a.png")
         self.assertEqual(main(["--after", a, "--box", "1,1,5,5", "--zoom", "nan"]), 2)
