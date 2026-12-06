@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shot-annotate"
+version = "0.1.0"
+description = "Mark the changed regions of before/after screenshots with numbered frames"
+requires-python = ">=3.10"
+dependencies = ["numpy", "pillow"]
+
+[project.scripts]
+shot-annotate = "shot_annotate.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

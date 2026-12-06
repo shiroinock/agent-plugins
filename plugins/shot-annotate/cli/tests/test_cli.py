@@ -1,0 +1,134 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image, ImageDraw
+
+from shot_annotate.cli import detect_regions, main
+
+
+def screen(theme: str, rects=()) -> Image.Image:
+    bg, fg = ((250, 250, 250), (30, 30, 30)) if theme == "light" else ((20, 20, 24), (230, 230, 230))
+    img = Image.new("RGB", (400, 300), bg)
+    d = ImageDraw.Draw(img)
+    d.rectangle([20, 20, 380, 40], fill=fg)  # a stable header
+    for r in rects:
+        d.rectangle(r, fill=(220, 40, 40))
+    return img
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+
+    def save(self, img, name):
+        p = self.dir / name
+        img.save(p)
+        return str(p)
+
+    def run_cli(self, before, after, *extra):
+        b = self.save(before, "before.png")
+        a = self.save(after, "after.png")
+        out = self.dir / "out"
+        code = main(["--before", b, "--after", a, "--out-dir", str(out), *extra])
+        return code, out
+
+
+class DetectTest(unittest.TestCase):
+    def test_one_region(self):
+        regions = detect_regions(screen("light"), screen("light", [(100, 100, 160, 140)]), 24, 16, 12)
+        self.assertEqual([(r.x, r.y, r.w, r.h) for r in regions], [(100, 100, 61, 41)])
+
+    def test_multiple_regions_in_reading_order(self):
+        after = screen("light", [(300, 200, 330, 230), (50, 100, 90, 130), (60, 250, 80, 270)])
+        regions = detect_regions(screen("light"), after, 24, 16, 12)
+        self.assertEqual([(r.x, r.y) for r in regions], [(50, 100), (300, 200), (60, 250)])
+
+    def test_near_changes_merge(self):
+        after = screen("light", [(100, 100, 120, 120), (126, 100, 146, 120)])
+        self.assertEqual(len(detect_regions(screen("light"), after, 24, 16, 12)), 1)
+        self.assertEqual(len(detect_regions(screen("light"), after, 24, 16, 2)), 2)
+
+    def test_noise_is_dropped(self):
+        after = screen("light")
+        after.putpixel((200, 200), (0, 0, 0))
+        self.assertEqual(detect_regions(screen("light"), after, 24, 16, 12), [])
+
+    def test_threshold(self):
+        before = screen("light")
+        after = before.copy()
+        ImageDraw.Draw(after).rectangle([100, 100, 160, 140], fill=(240, 240, 240))  # small colour shift (10)
+        self.assertEqual(detect_regions(before, after, 24, 16, 12), [])
+        self.assertEqual(len(detect_regions(before, after, 5, 16, 12)), 1)
+
+    def test_no_diff(self):
+        self.assertEqual(detect_regions(screen("light"), screen("light"), 24, 16, 12), [])
+
+
+class CliTest(Base):
+    def test_outputs_and_markdown(self):
+        code, out = self.run_cli(screen("light"), screen("light", [(100, 100, 160, 140), (300, 200, 330, 230)]), "--label", "1:ボタンの色", "--annotate-before")
+        self.assertEqual(code, 0)
+        names = sorted(p.name for p in out.iterdir())
+        self.assertEqual(
+            names,
+            sorted(["after-annotated.png", "after-crop-1.png", "after-crop-2.png", "after-annotations.md",
+                    "after-before-annotated.png", "after-before-crop-1.png", "after-before-crop-2.png"]),
+        )
+        md = (out / "after-annotations.md").read_text(encoding="utf-8")
+        self.assertIn(f"{out.resolve()}/after-annotated.png", md)
+        self.assertIn("① ボタンの色", md)
+        self.assertIn("② 変わった範囲", md)
+        for line in md.splitlines():
+            if line.startswith("(画像:"):
+                self.assertTrue(line.endswith(")"))
+                path = line[:-1].rsplit(" ", 1)[1]
+                self.assertTrue(Path(path).is_absolute() and Path(path).exists(), path)
+        # the frame is drawn on the annotated image and the original is untouched
+        ann = Image.open(out / "after-annotated.png")
+        self.assertEqual(ann.size, (400, 300))
+        self.assertNotEqual(ann.getpixel((97, 120)), screen("light").getpixel((97, 120)))
+
+    def test_no_diff_writes_nothing(self):
+        code, out = self.run_cli(screen("light"), screen("light"))
+        self.assertEqual(code, 0)
+        self.assertFalse(out.exists())
+
+    def test_frame_visible_on_light_and_dark(self):
+        def lum(c):
+            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+        for theme in ("light", "dark"):
+            with self.subTest(theme=theme):
+                code, out = self.run_cli(screen(theme), screen(theme, [(100, 100, 160, 140)]), "--no-crops")
+                self.assertEqual(code, 0)
+                ann = Image.open(out / "after-annotated.png").convert("RGB")
+                base = screen(theme, [(100, 100, 160, 140)])
+                # just outside the frame the halo (white + black strokes) differs strongly from the background
+                bg = lum(base.getpixel((92, 120)))
+                ring = [lum(ann.getpixel((x, 120))) for x in range(88, 97)]
+                self.assertGreater(max(abs(v - bg) for v in ring), 100)
+
+    def test_manual_boxes_without_before(self):
+        a = self.save(screen("dark"), "after.png")
+        out = self.dir / "out"
+        code = main(["--after", a, "--out-dir", str(out), "--box", "10,50,100,60:一覧", "--box", "200,100,50,50:詳細", "--prefix", "p"])
+        self.assertEqual(code, 0)
+        md = (out / "p-annotations.md").read_text(encoding="utf-8")
+        self.assertIn("① 一覧", md)
+        self.assertIn("② 詳細", md)
+
+    def test_errors(self):
+        a = self.save(screen("light"), "a.png")
+        small = self.save(Image.new("RGB", (10, 10)), "s.png")
+        self.assertEqual(main(["--after", a]), 2)
+        self.assertEqual(main(["--after", a, "--before", small]), 2)
+        self.assertEqual(main(["--after", a, "--box", "bad"]), 2)
+        self.assertEqual(main(["--after", a, "--box", "1,1,5,5", "--label", "3:x", "--out-dir", str(self.dir / "o")]), 2)
+        self.assertEqual(main(["--after", str(self.dir / "none.png"), "--box", "1,1,5,5"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

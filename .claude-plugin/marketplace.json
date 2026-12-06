@@ -24,6 +24,11 @@
       "name": "orca-desk",
       "source": "./plugins/orca-desk",
       "description": "Orca の上で、窓口・束ね役・タスクの3つの役に分けて並行作業を進める。窓口は指名で、束ね役とタスクは作業場所で hook が決め、取り返しのつかない外向きの操作(既定ブランチへの push・force push、マージ、他人のリポジトリへの push・PR など)だけを hook が止める。Claude Code 専用"
+    },
+    {
+      "name": "shot-annotate",
+      "source": "./plugins/shot-annotate",
+      "description": "PR に貼る before/after のスクショに、変わった範囲の枠と番号を付ける CLI(Nix で動く)と、その使い方のスキル。枠ごとの拡大画像と、本文に貼れる Markdown の断片も出す。Claude Code 専用"
     }
   ]
 }
