@@ -47,6 +47,11 @@ def load_rgb(path: Path) -> Image.Image:
         img.load()
     except (OSError, ValueError, Image.DecompressionBombError) as e:
         raise UsageError(f"画像を読めない: {path} ({e})") from e
+    if img.mode in ("I", "F"):
+        raise UsageError(f"32 ビットのグレーの画像は未対応: {path}")
+    if img.mode.startswith("I;16"):  # 16-bit grey: scale to 8 bits instead of clipping to white
+        arr = np.asarray(img).astype(np.float64) / 257.0
+        return Image.fromarray(arr.round().astype(np.uint8)).convert("RGB")
     if img.has_transparency_data:
         rgba = img.convert("RGBA")
         bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
@@ -104,7 +109,7 @@ def _near(a: list[int], b: list[int], gap: int) -> bool:
 
 def detect_regions(before: Image.Image, after: Image.Image, threshold: int, min_pixels: int, merge_gap: int) -> list[Region]:
     mask = changed_mask(before, after, threshold)
-    boxes = [[x1, y1, x2, y2, n] for x1, y1, x2, y2, n in _components(mask, max(merge_gap // 2, 1)) if n >= min_pixels]  # drop noise before it can bridge real changes
+    boxes = [[x1, y1, x2, y2, n] for x1, y1, x2, y2, n in _components(mask, max(merge_gap // 2, 1))]
     changed = True
     while changed and len(boxes) > 1:
         parent = list(range(len(boxes)))
@@ -127,8 +132,9 @@ def detect_regions(before: Image.Image, after: Image.Image, threshold: int, min_
             [min(b[0] for b in g), min(b[1] for b in g), max(b[2] for b in g), max(b[3] for b in g), sum(b[4] for b in g)]
             for g in groups.values()
         ]
+    boxes = [b for b in boxes if b[4] >= min_pixels]  # noise = a whole cluster of near changes under min_pixels
     boxes.sort(key=lambda b: (b[1], b[0]))
-    return [Region(b[0], b[1], b[2] - b[0], b[3] - b[1]) for b in boxes]
+    return [Region(int(b[0]), int(b[1]), int(b[2] - b[0]), int(b[3] - b[1])) for b in boxes]
 
 
 # ---- drawing ----------------------------------------------------------------------

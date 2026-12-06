@@ -199,6 +199,25 @@ class CliTest(Base):
             after.putpixel((rng.randrange(400), rng.randrange(60, 300)), (0, 0, 0))
         self.assertEqual(detect_regions(before, after, 24, 16, 12), [])
 
+    def test_small_near_changes_count_together(self):
+        before = Image.new("RGB", (60, 20), (255, 255, 255))
+        after = before.copy()
+        d = ImageDraw.Draw(after)
+        d.rectangle([5, 5, 7, 7], fill=(0, 0, 0))  # 9 px each, 11 px apart: 18 px together
+        d.rectangle([19, 5, 21, 7], fill=(0, 0, 0))
+        self.assertEqual(len(detect_regions(before, after, 24, 16, 12)), 1)
+
+    def test_16bit_grey_png_is_compared(self):
+        import numpy as np
+
+        a = Image.fromarray(np.full((40, 40), 30000, dtype=np.uint16))
+        arr = np.full((40, 40), 30000, dtype=np.uint16)
+        arr[10:20, 10:20] = 60000
+        b = Image.fromarray(arr)
+        code, out = self.run_cli(a, b, "--no-crops")
+        self.assertEqual(code, 0)
+        self.assertTrue((out / "after-annotated.png").exists())
+
     def test_prefix_with_slash_is_rejected(self):
         a = self.save(screen("light"), "a.png")
         self.assertEqual(main(["--after", a, "--box", "1,1,5,5", "--prefix", "../x"]), 2)
