@@ -159,6 +159,36 @@ class CliTest(Base):
         a = self.save(screen("light"), "a.png")
         self.assertEqual(main(["--before", b, "--after", a, "--box", "1,1,5,5", "--out-dir", str(self.dir / "o")]), 0)
 
+    def test_tiny_crop_does_not_crash(self):
+        before = screen("light")
+        after = before.copy()
+        ImageDraw.Draw(after).rectangle([100, 100, 150, 100], fill=(0, 0, 0))  # 1px-high line
+        code, out = self.run_cli(before, after, "--padding", "0", "--zoom", "1")
+        self.assertEqual(code, 0)
+        self.assertTrue((out / "after-crop-1.png").exists())
+
+    def test_cleanup_spares_inputs_and_other_prefixes(self):
+        before = self.save(screen("light"), "x-annotated.png")  # an input that looks like an output
+        after = self.save(screen("light", [(100, 100, 160, 140)]), "after.png")
+        out = self.dir
+        other = out / "after-before-crop-9.png"
+        other.write_bytes(b"x")
+        mine = out / "after-before-crop-2.png"
+        mine.write_bytes(b"x")
+        code = main(["--before", before, "--after", after, "--out-dir", str(out), "--prefix", "y", "--no-crops"])
+        self.assertEqual(code, 0)
+        self.assertTrue(other.exists())
+        self.assertTrue(mine.exists())  # different prefix
+        code = main(["--before", before, "--after", after, "--out-dir", str(out), "--prefix", "x"])
+        self.assertEqual(code, 2)  # x-annotated.png is the input itself
+        self.assertTrue(Path(before).exists())
+
+    def test_label_typo_keeps_previous_outputs(self):
+        self.run_cli(screen("light"), screen("light", [(100, 100, 160, 140)]))
+        code, out = self.run_cli(screen("light"), screen("light", [(100, 100, 160, 140)]), "--label", "5:x")
+        self.assertEqual(code, 2)
+        self.assertTrue((out / "after-annotated.png").exists())
+
     def test_annotate_before_without_before_leaves_no_output(self):
         a = self.save(screen("light"), "a.png")
         out = self.dir / "o"

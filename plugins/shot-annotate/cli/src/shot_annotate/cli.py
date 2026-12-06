@@ -4,7 +4,7 @@ numbered frames, crop each region enlarged, and print a Markdown fragment for a 
 from __future__ import annotations
 
 import argparse
-import glob
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,9 +45,9 @@ def load_rgb(path: Path) -> Image.Image:
     try:
         img = Image.open(path)
         img.load()
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, Image.DecompressionBombError) as e:
         raise UsageError(f"画像を読めない: {path} ({e})") from e
-    if img.mode in ("RGBA", "LA", "P"):
+    if img.has_transparency_data:
         rgba = img.convert("RGBA")
         bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
         return Image.alpha_composite(bg, rgba).convert("RGB")
@@ -158,6 +158,7 @@ def draw_frames(img: Image.Image, regions: list[Region], scale: float = 1.0, off
         # keep the whole frame (halos included) inside the image so edge-touching regions still show all sides
         x1, y1 = max(x1, halo), max(y1, halo)
         x2, y2 = min(x2, out.width - 1 - halo), min(y2, out.height - 1 - halo)
+        x2, y2 = max(x2, x1), max(y2, y1)
         for color, grow in ((HALO_OUTER, 2), (HALO_INNER, 1), (FRAME_COLOR, 0)):
             # PIL draws the outline inward from the box, so each halo is a bigger box with a thicker stroke
             d.rectangle([x1 - grow, y1 - grow, x2 + grow, y2 + grow], outline=color, width=STROKE + 2 * grow)
@@ -235,14 +236,20 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def clear_outputs(out_dir: Path, prefix: str) -> None:
-    if not out_dir.is_dir():
-        return
-    esc = glob.escape(prefix)
-    patterns = [f"{esc}-annotated.png", f"{esc}-before-annotated.png", f"{esc}-crop-*.png", f"{esc}-before-crop-*.png", f"{esc}-annotations.md"]
-    for pat in patterns:
-        for f in out_dir.glob(pat):
-            f.unlink()
+def _output_name(out_dir: Path, prefix: str):
+    exact = {f"{prefix}-annotated.png", f"{prefix}-before-annotated.png", f"{prefix}-annotations.md"}
+    crop = re.compile(rf"{re.escape(prefix)}-(before-)?crop-\d+\.png")
+    return lambda f: f.parent == out_dir and (f.name in exact or crop.fullmatch(f.name) is not None)
+
+
+def clear_outputs(out_dir: Path, prefix: str, inputs: set[Path]) -> None:
+    is_output = _output_name(out_dir, prefix)
+    if any(is_output(f) for f in inputs):
+        raise UsageError("入力の画像が出力と同じ名前になる。--prefix か --out-dir を変える")
+    if out_dir.is_dir():
+        for f in out_dir.iterdir():  # a rerun must not leave the previous run's images behind
+            if f.is_file() and is_output(f):
+                f.unlink()
 
 
 def run(args: argparse.Namespace) -> int:
@@ -267,14 +274,15 @@ def run(args: argparse.Namespace) -> int:
     labels = [parse_label(t) for t in args.label]
     out_dir = (args.out_dir or args.after.resolve().parent).resolve()
     prefix = args.prefix or args.after.stem
-    clear_outputs(out_dir, prefix)  # a rerun must not leave the previous run's images behind
+    for n, _ in labels:
+        if regions and n > len(regions):
+            raise UsageError(f"--label {n} に当たる枠が無い(枠は {len(regions)} 個)")
+    clear_outputs(out_dir, prefix, {args.after.resolve()} | ({args.before.resolve()} if args.before else set()))
 
     if not regions:
         print("差分なし: 印を付ける範囲が無かった(しきい値は --threshold と --min-pixels)", file=sys.stderr)
         return 0
     for n, label in labels:
-        if n > len(regions):
-            raise UsageError(f"--label {n} に当たる枠が無い(枠は {len(regions)} 個)")
         regions[n - 1].label = label
     out_dir.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
