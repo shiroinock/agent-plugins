@@ -218,6 +218,26 @@ class CliTest(Base):
         self.assertEqual(code, 0)
         self.assertTrue((out / "after-annotated.png").exists())
 
+    def test_specks_near_a_real_change_do_not_widen_it(self):
+        before = screen("light")
+        after = before.copy()
+        d = ImageDraw.Draw(after)
+        d.rectangle([100, 100, 140, 120], fill=(0, 0, 0))
+        for x in (152, 164, 176):
+            after.putpixel((x, 130), (0, 0, 0))
+        regions = detect_regions(before, after, 24, 16, 12)
+        self.assertEqual([(r.x, r.y, r.w, r.h) for r in regions], [(100, 100, 41, 21)])
+
+    def test_huge_merge_gap_does_not_blow_up(self):
+        self.assertEqual(len(detect_regions(screen("light"), screen("light", [(10, 100, 40, 140)]), 24, 16, 10**7)), 1)
+
+    def test_input_with_other_case_name_is_not_deleted(self):
+        before = self.save(screen("light"), "SHOT-annotated-before.png")
+        after = self.save(screen("light", [(100, 100, 160, 140)]), "shot.png")
+        (self.dir / "shot-annotated-before.png").write_bytes(b"x") if not (self.dir / "shot-annotated-before.png").exists() else None
+        main(["--before", before, "--after", after, "--out-dir", str(self.dir), "--annotate-before", "--prefix", "shot"])
+        self.assertTrue(Path(before).exists())
+
     def test_prefix_with_slash_is_rejected(self):
         a = self.save(screen("light"), "a.png")
         self.assertEqual(main(["--after", a, "--box", "1,1,5,5", "--prefix", "../x"]), 2)

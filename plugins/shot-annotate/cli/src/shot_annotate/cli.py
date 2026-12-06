@@ -4,6 +4,7 @@ numbered frames, crop each region enlarged, and print a Markdown fragment for a 
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -72,6 +73,7 @@ def _components(mask: np.ndarray, cell: int) -> list[tuple[int, int, int, int, i
     """Group changed pixels by coarse cells (8-neighbour: cells at most 2*cell px apart join),
     return (x1, y1, x2, y2, pixels)."""
     h, w = mask.shape
+    cell = min(cell, max(h, w))
     gh, gw = -(-h // cell), -(-w // cell)
     padded = np.zeros((gh * cell, gw * cell), dtype=bool)
     padded[:h, :w] = mask
@@ -109,7 +111,7 @@ def _near(a: list[int], b: list[int], gap: int) -> bool:
 
 def detect_regions(before: Image.Image, after: Image.Image, threshold: int, min_pixels: int, merge_gap: int) -> list[Region]:
     mask = changed_mask(before, after, threshold)
-    boxes = [[x1, y1, x2, y2, n] for x1, y1, x2, y2, n in _components(mask, max(merge_gap // 2, 1))]
+    boxes = [[x1, y1, x2, y2, n] for x1, y1, x2, y2, n in _components(mask, max(merge_gap // 2, 1)) if n >= max(1, min_pixels // 4)]  # specks too small to matter must not bridge or widen real changes
     changed = True
     while changed and len(boxes) > 1:
         parent = list(range(len(boxes)))
@@ -132,7 +134,7 @@ def detect_regions(before: Image.Image, after: Image.Image, threshold: int, min_
             [min(b[0] for b in g), min(b[1] for b in g), max(b[2] for b in g), max(b[3] for b in g), sum(b[4] for b in g)]
             for g in groups.values()
         ]
-    boxes = [b for b in boxes if b[4] >= min_pixels]  # noise = a whole cluster of near changes under min_pixels
+    boxes = [b for b in boxes if b[4] >= min_pixels]  # noise = a whole cluster of near changes under min_pixels in total
     boxes.sort(key=lambda b: (b[1], b[0]))
     return [Region(int(b[0]), int(b[1]), int(b[2] - b[0]), int(b[3] - b[1])) for b in boxes]
 
@@ -206,7 +208,7 @@ def parse_box(text: str) -> Region:
         raise UsageError(f"--box は x,y,w,h:\"説明\" の形で渡す: {text!r}") from e
     if w <= 0 or h <= 0 or x < 0 or y < 0:
         raise UsageError(f"--box の位置と大きさが不正: {text!r}")
-    return Region(x, y, w, h, label.strip())
+    return Region(x, y, w, h, " ".join(label.split()))
 
 
 def parse_label(text: str) -> tuple[int, str]:
@@ -249,12 +251,13 @@ def _output_name(out_dir: Path, prefix: str):
 
 def clear_outputs(out_dir: Path, prefix: str, inputs: set[Path]) -> None:
     is_output = _output_name(out_dir, prefix)
-    if any(is_output(f) for f in inputs):
-        raise UsageError("入力の画像が出力と同じ名前になる。--prefix か --out-dir を変える")
     if out_dir.is_dir():
-        for f in out_dir.iterdir():  # a rerun must not leave the previous run's images behind
-            if f.is_file() and is_output(f):
-                f.unlink()
+        candidates = [f for f in out_dir.iterdir() if f.is_file() and is_output(f)]
+        # compare by file identity: case-insensitive file systems and symlinks must not hide an input
+        if any(os.path.samefile(f, i) for f in candidates for i in inputs if i.exists()) or any(is_output(i) for i in inputs):
+            raise UsageError("入力の画像が出力と同じ名前になる。--prefix か --out-dir を変える")
+        for f in candidates:  # a rerun must not leave the previous run's images behind
+            f.unlink()
 
 
 def run(args: argparse.Namespace) -> int:
@@ -279,7 +282,7 @@ def run(args: argparse.Namespace) -> int:
     else:
         raise UsageError("--before か --box のどちらかが要る")
     labels = [parse_label(t) for t in args.label]
-    out_dir = (args.out_dir or args.after.resolve().parent).resolve()
+    out_dir = (args.out_dir or args.after.absolute().parent).resolve()
     prefix = args.prefix or args.after.stem
     for n, _ in labels:
         if regions and n > len(regions):
@@ -290,7 +293,7 @@ def run(args: argparse.Namespace) -> int:
         print("差分なし: 印を付ける範囲が無かった(しきい値は --threshold と --min-pixels)", file=sys.stderr)
         return 0
     for n, label in labels:
-        regions[n - 1].label = label
+        regions[n - 1].label = " ".join(label.split())
     out_dir.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
 
