@@ -189,6 +189,20 @@ class CliTest(Base):
         self.assertEqual(code, 2)
         self.assertTrue((out / "after-annotated.png").exists())
 
+    def test_scattered_noise_does_not_bridge_into_one_region(self):
+        import random
+
+        rng = random.Random(1)
+        before = screen("light")
+        after = before.copy()
+        for _ in range(60):  # isolated 1px specks across the screen, each below min_pixels
+            after.putpixel((rng.randrange(400), rng.randrange(60, 300)), (0, 0, 0))
+        self.assertEqual(detect_regions(before, after, 24, 16, 12), [])
+
+    def test_prefix_with_slash_is_rejected(self):
+        a = self.save(screen("light"), "a.png")
+        self.assertEqual(main(["--after", a, "--box", "1,1,5,5", "--prefix", "../x"]), 2)
+
     def test_annotate_before_without_before_leaves_no_output(self):
         a = self.save(screen("light"), "a.png")
         out = self.dir / "o"

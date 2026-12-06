@@ -104,7 +104,7 @@ def _near(a: list[int], b: list[int], gap: int) -> bool:
 
 def detect_regions(before: Image.Image, after: Image.Image, threshold: int, min_pixels: int, merge_gap: int) -> list[Region]:
     mask = changed_mask(before, after, threshold)
-    boxes = [[x1, y1, x2, y2, n] for x1, y1, x2, y2, n in _components(mask, max(merge_gap // 2, 1))]
+    boxes = [[x1, y1, x2, y2, n] for x1, y1, x2, y2, n in _components(mask, max(merge_gap // 2, 1)) if n >= min_pixels]  # drop noise before it can bridge real changes
     changed = True
     while changed and len(boxes) > 1:
         parent = list(range(len(boxes)))
@@ -253,12 +253,14 @@ def clear_outputs(out_dir: Path, prefix: str, inputs: set[Path]) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.prefix is not None and (not args.prefix or Path(args.prefix).name != args.prefix):
+        raise UsageError("--prefix にはディレクトリの区切りを含めない(出力先は --out-dir で渡す)")
     if args.zoom < 1 or min(args.padding, args.merge_gap, args.threshold, args.min_pixels) < 0:
         raise UsageError("--zoom は 1 以上にし、--padding・--merge-gap・--threshold・--min-pixels は 0 以上にする")
     if args.annotate_before and not args.before:
         raise UsageError("--annotate-before には --before が要る")
     after = load_rgb(args.after)
-    before = load_rgb(args.before) if args.before else None
+    before = load_rgb(args.before) if args.before and (not args.box or args.annotate_before) else None
     if before is not None and before.size != after.size and (not args.box or args.annotate_before):
         raise UsageError(f"before と after の大きさが違う: {before.size} と {after.size}。同じ大きさで撮り直す(--box だけで位置を渡すなら --before を外す)")
     if args.box:
