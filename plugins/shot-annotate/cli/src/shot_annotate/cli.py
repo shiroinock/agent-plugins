@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 # Three nested strokes (black, white, hot pink) stay visible on light and dark themes alike.
 FRAME_COLOR = (255, 0, 140)
@@ -47,6 +47,7 @@ def load_rgb(path: Path) -> Image.Image:
     try:
         img = Image.open(path)
         img.load()
+        img = ImageOps.exif_transpose(img)
     except (OSError, ValueError, Image.DecompressionBombError) as e:
         raise UsageError(f"画像を読めない: {path} ({e})") from e
     if img.mode in ("I", "F"):
@@ -285,13 +286,17 @@ def check_outputs(out_dir: Path, prefix: str, inputs: set[Path], n_regions: int)
             raise UsageError("入力の画像が出力と同じ名前になる。--prefix か --out-dir を変える")
 
 
-def prune_outputs(out_dir: Path, prefix: str, written: set[str]) -> None:
-    """Remove the previous run's images that this run did not write again (after the new ones are saved)."""
-    is_output = _output_name(out_dir, prefix)
-    if out_dir.is_dir():
-        for f in out_dir.iterdir():
-            if f.is_file() and is_output(f) and f.name not in written:
-                f.unlink()
+def previous_outputs(out_dir: Path, prefix: str) -> set[Path]:
+    """Images listed in the previous run's annotations.md (only what this tool wrote, never a glob)."""
+    md = out_dir / f"{prefix}-annotations.md"
+    found: set[Path] = set()
+    if md.is_file():
+        for line in md.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("(画像:") and line.endswith(")"):
+                path = Path(line[:-1].rsplit(" ", 1)[-1])
+                if path.parent == out_dir and path.is_file():
+                    found.add(path)
+    return found
 
 
 def run(args: argparse.Namespace) -> int:
@@ -306,6 +311,8 @@ def run(args: argparse.Namespace) -> int:
     if before is not None and before.size != after.size and (not args.box or args.annotate_before):
         raise UsageError(f"before と after の大きさが違う: {before.size} と {after.size}。同じ大きさで撮り直す(--box だけで位置を渡すなら --before を外す)")
     if args.box:
+        if args.before and not args.annotate_before:
+            print("shot-annotate: --box だけのときは --before を使わない(--annotate-before を付けると before にも枠を付ける)", file=sys.stderr)
         regions = [parse_box(b) for b in args.box]
         for r in regions:
             if r.x >= after.width or r.y >= after.height:
@@ -321,10 +328,10 @@ def run(args: argparse.Namespace) -> int:
     for n, _ in labels:
         if regions and n > len(regions):
             raise UsageError(f"--label {n} に当たる枠が無い(枠は {len(regions)} 個)")
-    check_outputs(out_dir, prefix, {args.after.resolve()} | ({args.before.resolve()} if args.before else set()), len(regions))
+    inputs = {args.after.resolve()} | ({args.before.resolve()} if args.before else set())
+    check_outputs(out_dir, prefix, inputs, len(regions))
 
     if not regions:
-        prune_outputs(out_dir, prefix, set())
         print("差分なし: 印を付ける範囲が無かった(しきい値は --threshold と --min-pixels)", file=sys.stderr)
         return 0
     for n, label in labels:
@@ -333,6 +340,7 @@ def run(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
     written: set[str] = set()
+    stale = previous_outputs(out_dir, prefix)
 
     def save(img: Image.Image, name: str) -> Path:
         path = out_dir / name
@@ -358,7 +366,9 @@ def run(args: argparse.Namespace) -> int:
     md = "\n".join(lines) + "\n"
     (out_dir / f"{prefix}-annotations.md").write_text(md, encoding="utf-8")
     written.add(f"{prefix}-annotations.md")
-    prune_outputs(out_dir, prefix, written)
+    for f in stale:  # images the previous run listed and this run did not write again
+        if f.name not in written and not any(f.samefile(i) for i in inputs if i.exists()):
+            f.unlink()
     sys.stdout.write(md)
     return 0
 

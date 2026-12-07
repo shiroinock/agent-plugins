@@ -151,8 +151,18 @@ class CliTest(Base):
         self.run_cli(screen("light"), screen("light", [(100, 100, 160, 140), (300, 200, 330, 230)]))
         code, out = self.run_cli(screen("light"), screen("light", [(100, 100, 160, 140)]))
         self.assertFalse((out / "after-crop-2.png").exists())
-        code, out = self.run_cli(screen("light"), screen("light"))
-        self.assertEqual(list(out.iterdir()), [])
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["after-annotated.png", "after-annotations.md", "after-crop-1.png"])
+        code, out = self.run_cli(screen("light"), screen("light"))  # nothing to mark: the earlier images are left alone
+        self.assertEqual(code, 0)
+        self.assertTrue((out / "after-annotated.png").exists())
+
+    def test_hand_made_file_with_output_like_name_is_not_deleted(self):
+        before, after = screen("light"), screen("light", [(100, 100, 160, 140)])
+        self.run_cli(before, after, "--no-crops")
+        mine = self.dir / "out" / "after-crop-1.png"
+        mine.write_bytes(b"hand made")
+        self.run_cli(before, after, "--no-crops")
+        self.assertTrue(mine.exists())
 
     def test_size_mismatch_is_fine_with_box_only(self):
         b = self.save(Image.new("RGB", (10, 10)), "b.png")

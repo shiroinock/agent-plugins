@@ -69,7 +69,7 @@ codex plugin add smart-pr@shiroinock
 nix run github:shiroinock/agent-plugins#shot-annotate -- --before before.png --after after.png --label 1:"説明"
 ```
 
-使い方は[スキル](plugins/shot-annotate/skills/shot-annotate/SKILL.md)を参照。リポジトリのルートの `flake.nix` が `packages.default`・`apps.default`・`devShells.default` を出す。`nix build` は試験も流す。
+依存は nixpkgs の版(`flake.lock`)で固定し、`nix build` / `nix run` で動かす前提(pip 用のロックファイルは置かない)。使い方は[スキル](plugins/shot-annotate/skills/shot-annotate/SKILL.md)を参照。リポジトリのルートの `flake.nix` が `packages.default`・`apps.default`・`devShells.default` を出す。`nix build` は試験も流す。
 
 ## 構成
 
