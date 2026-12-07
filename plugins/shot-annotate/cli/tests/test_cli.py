@@ -99,7 +99,7 @@ class CliTest(Base):
         # the frame is drawn on the annotated image and the original is untouched
         ann = Image.open(out / "after-annotated.png")
         self.assertEqual(ann.size, (400, 300))
-        self.assertNotEqual(ann.getpixel((97, 120)), screen("light").getpixel((97, 120)))
+        self.assertTrue(has_pink(ann, (88, 115, 96, 125)))  # the frame stands 8px away from the part (which starts at x=100)
 
     def test_no_diff_writes_nothing(self):
         code, out = self.run_cli(screen("light"), screen("light"))

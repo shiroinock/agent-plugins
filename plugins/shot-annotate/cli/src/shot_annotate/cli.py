@@ -235,7 +235,7 @@ def draw_frames(
     out = img.copy()
     ui = auto_ui_scale(out.size) if ui is None else ui
     stroke, edge = 2.0 * ui, 1.0 * ui  # pink line, thin white rim outside (and inside) it
-    gap, corner = 4.0 * ui, 4.0 * ui  # air between the part and the frame, rounded corner
+    gap, corner = 8.0 * ui, 5.0 * ui  # air between the part and the frame, rounded corner
     reach = stroke / 2 + edge + 1
     frames: list[tuple[float, float, float, float]] = []
     boxes = [((r.x - offset[0]) * scale, (r.y - offset[1]) * scale, (r.x2 - offset[0]) * scale, (r.y2 - offset[1]) * scale) for r in regions]
