@@ -266,6 +266,30 @@ class CliTest(Base):
         self.assertEqual(code, 2)
         self.assertTrue(Path(stale).exists())
 
+    def test_rerun_cleanup_works_with_spaces_in_paths(self):
+        before = self.save(screen("light"), "b.png")
+        after = self.save(screen("light", [(100, 100, 160, 140), (300, 200, 330, 230)]), "a.png")
+        out = self.dir / "sp ace"
+        args = ["--before", before, "--after", after, "--out-dir", str(out), "--prefix", "Screen Shot 1"]
+        self.assertEqual(main(args), 0)
+        self.assertTrue((out / "Screen Shot 1-crop-2.png").exists())
+        after2 = self.save(screen("light", [(100, 100, 160, 140)]), "a.png")
+        self.assertEqual(main(args), 0)
+        self.assertFalse((out / "Screen Shot 1-crop-2.png").exists())
+
+    def test_edited_markdown_cannot_delete_other_files(self):
+        before = self.save(screen("light"), "b.png")
+        after = self.save(screen("light", [(100, 100, 160, 140)]), "a.png")
+        out = self.dir / "o"
+        args = ["--before", before, "--after", after, "--out-dir", str(out), "--prefix", "p", "--no-crops"]
+        self.assertEqual(main(args), 0)
+        keep = out / "reference.png"
+        keep.write_bytes(b"x")
+        md = out / "p-annotations.md"
+        md.write_text(md.read_text(encoding="utf-8") + f"(画像:after・参考 {keep})\n", encoding="utf-8")
+        self.assertEqual(main(args), 0)
+        self.assertTrue(keep.exists())
+
     def test_nan_zoom_is_rejected(self):
         a = self.save(screen("light"), "a.png")
         self.assertEqual(main(["--after", a, "--box", "1,1,5,5", "--zoom", "nan"]), 2)

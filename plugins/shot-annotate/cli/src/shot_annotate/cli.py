@@ -290,11 +290,16 @@ def previous_outputs(out_dir: Path, prefix: str) -> set[Path]:
     """Images listed in the previous run's annotations.md (only what this tool wrote, never a glob)."""
     md = out_dir / f"{prefix}-annotations.md"
     found: set[Path] = set()
+    is_output = _output_name(out_dir, prefix)
     if md.is_file():
         for line in md.read_text(encoding="utf-8", errors="replace").splitlines():
             if line.startswith("(画像:") and line.endswith(")"):
-                path = Path(line[:-1].rsplit(" ", 1)[-1])
-                if path.parent == out_dir and path.is_file():
+                marker = f" {out_dir}{os.sep}"  # the path may contain spaces, so cut at the out dir, not at the last space
+                at = line.rfind(marker)
+                if at < 0:
+                    continue
+                path = Path(line[at + 1 : -1])
+                if path.parent == out_dir and path.is_file() and is_output(path):
                     found.add(path)
     return found
 
