@@ -7,6 +7,16 @@ from PIL import Image, ImageDraw
 from shot_annotate.cli import detect_regions, main
 
 
+def pinkness(c) -> float:
+    """1 for the frame colour, 0 for far from it."""
+    d = ((c[0] - 255) ** 2 + c[1] ** 2 + (c[2] - 140) ** 2) ** 0.5
+    return max(0.0, 1 - d / 120)
+
+
+def has_pink(img, box) -> bool:
+    return any(pinkness(img.getpixel((x, y))) > 0.7 for x in range(box[0], box[2]) for y in range(box[1], box[3]))
+
+
 def screen(theme: str, rects=()) -> Image.Image:
     bg, fg = ((250, 250, 250), (30, 30, 30)) if theme == "light" else ((20, 20, 24), (230, 230, 230))
     img = Image.new("RGB", (400, 300), bg)
@@ -143,9 +153,43 @@ class CliTest(Base):
         code, out = self.run_cli(before, after, "--no-crops")
         self.assertEqual(code, 0)
         ann = Image.open(out / "after-annotated.png").convert("RGB")
-        for x, y in ((2, 3), (396, 3), (200, 2)):  # pink stroke on top, left/right sides
-            self.assertEqual(ann.getpixel((x, y)), (255, 0, 140), (x, y))
-        self.assertEqual(ann.getpixel((200, 2)), (255, 0, 140))
+        self.assertTrue(has_pink(ann, (0, 0, 8, 30)), "left side")
+        self.assertTrue(has_pink(ann, (392, 0, 400, 30)), "right side")
+        self.assertTrue(has_pink(ann, (100, 0, 300, 6)), "top side")
+        self.assertTrue(has_pink(ann, (100, 14, 300, 30)), "bottom side")
+
+    def test_marks_are_anti_aliased(self):
+        code, out = self.run_cli(screen("light"), screen("light", [(100, 100, 160, 140)]), "--no-crops")
+        self.assertEqual(code, 0)
+        ann = Image.open(out / "after-annotated.png").convert("RGB")
+        # around the top-left rounded corner of the frame: a jagged line would only have the background,
+        # the rim and the pink; smooth edges and the curve add many in-between colours
+        colours = {ann.getpixel((x, y)) for x in range(88, 108) for y in range(88, 108)}
+        self.assertGreater(len(colours), 8)
+        # the badge circle and its digit are smooth too
+        badge = {ann.getpixel((x, y)) for x in range(90, 116) for y in range(66, 92)}
+        self.assertGreater(len(badge), 12)
+
+    def test_marks_keep_their_look_on_retina_screenshots(self):
+        one_before = Image.new("RGB", (600, 420), (250, 250, 250))
+        one_after = one_before.copy()
+        ImageDraw.Draw(one_after).rectangle([200, 150, 300, 250], fill=(220, 40, 40))
+        wide = {}
+        for k, (bi, ai, y) in (("1x", (one_before, one_after, 200)), ("2x", (one_before.resize((1200, 840), Image.NEAREST), one_after.resize((1200, 840), Image.NEAREST), 400))):
+            self.dir.joinpath(k).mkdir(exist_ok=True)
+            b = self.save(bi, f"{k}/before.png")
+            a = self.save(ai, f"{k}/after.png")
+            out = self.dir / f"out{k}"
+            self.assertEqual(main(["--before", b, "--after", a, "--out-dir", str(out), "--no-crops"]), 0)
+            ann = Image.open(out / "after-annotated.png").convert("RGB")
+            wide[k] = sum(pinkness(ann.getpixel((x, y))) for x in range(0, ann.width // 2))  # total pink along a row
+        self.assertGreaterEqual(wide["2x"], wide["1x"] * 1.6)
+        self.assertLessEqual(wide["2x"], wide["1x"] * 2.6)
+
+    def test_scale_option(self):
+        a = self.save(screen("light"), "a.png")
+        for sc in ("0", "nan", "99"):
+            self.assertEqual(main(["--after", a, "--box", "1,1,5,5", "--scale", sc]), 2)
 
     def test_rerun_removes_stale_outputs(self):
         self.run_cli(screen("light"), screen("light", [(100, 100, 160, 140), (300, 200, 330, 230)]))

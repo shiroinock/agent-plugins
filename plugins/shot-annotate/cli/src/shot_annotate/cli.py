@@ -14,11 +14,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-# Three nested strokes (black, white, hot pink) stay visible on light and dark themes alike.
+# Hot pink with a thin white rim stays visible on light and dark themes alike.
 FRAME_COLOR = (255, 0, 140)
-HALO_OUTER = (0, 0, 0)
-HALO_INNER = (255, 255, 255)
-STROKE = 3
 MAX_CROP_SIDE = 1600
 
 
@@ -169,41 +166,111 @@ def _font(size: int) -> ImageFont.ImageFont:
     return ImageFont.load_default(size=size)
 
 
-def draw_frames(img: Image.Image, regions: list[Region], scale: float = 1.0, offset: tuple[int, int] = (0, 0), numbers: list[int] | None = None) -> Image.Image:
+def auto_ui_scale(size: tuple[int, int]) -> float:
+    """Marks are sized in "points": 1 point = 1 px on an ordinary screenshot, 2 px on a Retina one.
+    The scale is guessed from the short side (420 px of short side = 1x), capped at 4x."""
+    return min(max(min(size) / 420.0, 1.0), 4.0)
+
+
+SS = 4  # supersampling factor for the marks: drawn this much larger, then shrunk with LANCZOS
+
+
+def _layers(w: int, h: int) -> dict[str, Image.Image]:
+    return {k: Image.new("L", (w * SS, h * SS), 0) for k in ("edge", "color", "text")}
+
+
+def _place_badge(frame, r, size, taken):
+    """Centre of a numbered circle of radius r placed outside the frame, clear of other frames/badges."""
+    x1, y1, x2, y2 = frame
+    gap = r * 0.25
+    w, h = size
+    candidates = [
+        (x1 + r, y1 - r - gap),  # above the top-left corner
+        (x1 + r, y2 + r + gap),  # below the bottom-left corner
+        (x1 - r - gap, y1 + r),  # left of the top-left corner
+        (x2 + r + gap, y1 + r),  # right of the top-right corner
+        (x1 + r, y1 - r - gap),
+    ]
+    inside = [c for c in candidates[:4] if r <= c[0] <= w - r and r <= c[1] <= h - r]
+
+    def clear(c):
+        return not any(c[0] + r > t[0] and c[0] - r < t[2] and c[1] + r > t[1] and c[1] - r < t[3] for t in taken)
+
+    for c in inside:
+        if clear(c):
+            return c
+    if inside:
+        return inside[0]
+    return (min(max(x1 + r, r), max(w - r, r)), min(max(y1 - r - gap, r), max(h - r, r)))
+
+
+def draw_frames(
+    img: Image.Image,
+    regions: list[Region],
+    scale: float = 1.0,
+    offset: tuple[int, int] = (0, 0),
+    numbers: list[int] | None = None,
+    ui: float | None = None,
+) -> Image.Image:
     """Return a copy of img with each region framed and numbered. Regions are in source
-    coordinates; scale/offset map them into img (used for crops)."""
+    coordinates; scale/offset map them into img (used for crops); ui is the mark size scale.
+
+    The marks are anti-aliased: each one is drawn SS times larger into masks, shrunk, and pasted."""
     out = img.copy()
-    d = ImageDraw.Draw(out)
-    margin = STROKE + 2
-    halo = 2  # outer reach of the black halo beyond the frame box
-    base_r = min(max(12, min(out.size) // 60), max(min(out.size) // 2 - 2, 3))
-    for idx, reg in enumerate(regions):
+    ui = auto_ui_scale(out.size) if ui is None else ui
+    stroke, edge = 2.0 * ui, 1.0 * ui  # pink line, thin white rim outside (and inside) it
+    gap, corner = 4.0 * ui, 4.0 * ui  # air between the part and the frame, rounded corner
+    reach = stroke / 2 + edge + 1
+    frames: list[tuple[float, float, float, float]] = []
+    for reg in regions:
+        x1 = (reg.x - offset[0]) * scale - gap
+        y1 = (reg.y - offset[1]) * scale - gap
+        x2 = (reg.x2 - offset[0]) * scale + gap
+        y2 = (reg.y2 - offset[1]) * scale + gap
+        # keep the whole frame (rim included) inside the image so edge-touching regions still show all sides
+        x1, y1 = max(x1, reach), max(y1, reach)
+        x2, y2 = min(x2, out.width - reach), min(y2, out.height - reach)
+        frames.append((x1, y1, max(x2, x1), max(y2, y1)))
+    taken = list(frames)
+    for idx, (x1, y1, x2, y2) in enumerate(frames):
         n = numbers[idx] if numbers else idx + 1
-        r = int(base_r * (1 + 0.4 * (len(str(n)) - 1)))  # wider badge for 2+ digit numbers
-        font = _font(int(base_r * 1.5))
-        x1 = (reg.x - offset[0]) * scale - margin
-        y1 = (reg.y - offset[1]) * scale - margin
-        x2 = (reg.x2 - offset[0]) * scale + margin
-        y2 = (reg.y2 - offset[1]) * scale + margin
-        # keep the whole frame (halos included) inside the image so edge-touching regions still show all sides
-        x1, y1 = max(x1, halo), max(y1, halo)
-        x2, y2 = min(x2, out.width - 1 - halo), min(y2, out.height - 1 - halo)
-        x2, y2 = max(x2, x1), max(y2, y1)
-        for color, grow in ((HALO_OUTER, 2), (HALO_INNER, 1), (FRAME_COLOR, 0)):
-            # PIL draws the outline inward from the box, so each halo is a bigger box with a thicker stroke
-            d.rectangle([x1 - grow, y1 - grow, x2 + grow, y2 + grow], outline=color, width=STROKE + 2 * grow)
-        lo = r + halo + 1
-        cx = min(max(x1, lo), max(out.width - lo, lo))
-        cy = min(max(y1 - r, lo), max(out.height - lo, lo))
-        if y1 - r < lo:  # no room above: sit inside the top-left corner
-            cy = min(max(y1 + r + 2, lo), max(out.height - lo, lo))
-        for color, grow in ((HALO_OUTER, 2), (HALO_INNER, 1), (FRAME_COLOR, 0)):
-            d.ellipse([cx - r - grow, cy - r - grow, cx + r + grow, cy + r + grow], fill=color)
-        d.text((cx, cy), str(n), fill=(255, 255, 255), font=font, anchor="mm", stroke_width=1, stroke_fill=(90, 0, 50))
+        r = max(min(10.0 * ui * (1 + 0.35 * (len(str(n)) - 1)), min(out.size) / 2 - 1), 2.0)
+        cx, cy = _place_badge((x1, y1, x2, y2), r, out.size, taken)
+        taken.append((cx - r, cy - r, cx + r, cy + r))
+        # patch around the frame and the badge, so large images are not supersampled as a whole
+        px1 = max(int(min(x1, cx - r) - reach - 2), 0)
+        py1 = max(int(min(y1, cy - r) - reach - 2), 0)
+        px2 = min(int(max(x2, cx + r) + reach + 3), out.width)
+        py2 = min(int(max(y2, cy + r) + reach + 3), out.height)
+        if px2 <= px1 or py2 <= py1:
+            continue
+        L = _layers(px2 - px1, py2 - py1)
+
+        def S(v: float, o: int) -> float:
+            return (v - o) * SS
+
+        rect = lambda g: [S(x1 - g, px1), S(y1 - g, py1), S(x2 + g, px1), S(y2 + g, py1)]  # noqa: E731
+        ds = {k: ImageDraw.Draw(v) for k, v in L.items()}
+        e = stroke / 2 + edge
+        ds["edge"].rounded_rectangle(rect(e), radius=(corner + e) * SS, outline=255, width=max(1, round((stroke + 2 * edge) * SS)))
+        ds["color"].rounded_rectangle(rect(stroke / 2), radius=(corner + stroke / 2) * SS, outline=255, width=max(1, round(stroke * SS)))
+        circle = lambda rr: [S(cx - rr, px1), S(cy - rr, py1), S(cx + rr, px1), S(cy + rr, py1)]  # noqa: E731
+        ds["edge"].ellipse(circle(r + edge), fill=255)
+        ds["color"].ellipse(circle(r), fill=255)
+        font = _font(max(6, round(r * 1.25 * SS)))
+        ds["text"].text((S(cx, px1), S(cy, py1)), str(n), fill=255, font=font, anchor="mm")
+        size = (px2 - px1, py2 - py1)
+        masks = {k: v.resize(size, Image.LANCZOS) for k, v in L.items()}
+        patch = out.crop((px1, py1, px2, py2))
+        patch.paste((255, 255, 255), mask=masks["edge"])
+        patch.paste(FRAME_COLOR, mask=masks["color"])
+        patch.paste((255, 255, 255), mask=masks["text"])
+        out.paste(patch, (px1, py1))
     return out
 
 
-def crop_region(img: Image.Image, reg: Region, number: int, padding: int, zoom: float) -> Image.Image:
+def crop_region(img: Image.Image, reg: Region, number: int, padding: int, zoom: float, ui: float | None = None) -> Image.Image:
+    ui = auto_ui_scale(img.size) if ui is None else ui
     x1, y1 = max(reg.x - padding, 0), max(reg.y - padding, 0)
     x2, y2 = min(reg.x2 + padding, img.width), min(reg.y2 + padding, img.height)
     crop = img.crop((x1, y1, x2, y2))
@@ -211,7 +278,7 @@ def crop_region(img: Image.Image, reg: Region, number: int, padding: int, zoom: 
     scale = max(scale, 1.0) if max(crop.size) <= MAX_CROP_SIDE else scale
     if scale != 1.0:
         crop = crop.resize((max(1, round(crop.width * scale)), max(1, round(crop.height * scale))), Image.LANCZOS)
-    return draw_frames(crop, [reg], scale=scale, offset=(x1, y1), numbers=[number])
+    return draw_frames(crop, [reg], scale=scale, offset=(x1, y1), numbers=[number], ui=ui * min(scale, 2.0))
 
 
 # ---- CLI --------------------------------------------------------------------------
@@ -259,6 +326,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--merge-gap", type=int, default=12, help="この px 以内に近い範囲を 1 つにまとめる(既定 12)")
     p.add_argument("--padding", type=int, default=24, help="拡大の切り抜きで枠のまわりに足す px(既定 24)")
     p.add_argument("--zoom", type=float, default=3.0, help="拡大の倍率(1 以上。既定 3。長辺が 1600px を超えない範囲)")
+    p.add_argument("--scale", type=float, help="印の大きさの倍率(1 = ふつうの画面、2 = Retina)。既定は画像の短辺から決める")
     p.add_argument("--no-crops", action="store_true", help="拡大の切り抜きを出さない")
     p.add_argument("--annotate-before", action="store_true", help="before にも同じ枠を付けた画像(と切り抜き)を出す")
     p.add_argument("--out-dir", type=Path, help="出力先(既定は --after の隣)")
@@ -307,8 +375,8 @@ def previous_outputs(out_dir: Path, prefix: str) -> set[Path]:
 def run(args: argparse.Namespace) -> int:
     if args.prefix is not None and (not args.prefix or Path(args.prefix).name != args.prefix):
         raise UsageError("--prefix にはディレクトリの区切りを含めない(出力先は --out-dir で渡す)")
-    if not math.isfinite(args.zoom) or args.zoom < 1 or min(args.padding, args.merge_gap, args.threshold, args.min_pixels) < 0:
-        raise UsageError("--zoom は 1 以上にし、--padding・--merge-gap・--threshold・--min-pixels は 0 以上にする")
+    if not math.isfinite(args.zoom) or args.zoom < 1 or (args.scale is not None and not (math.isfinite(args.scale) and 0.25 <= args.scale <= 8)) or min(args.padding, args.merge_gap, args.threshold, args.min_pixels) < 0:
+        raise UsageError("--zoom は 1 以上、--scale は 0.25〜8 にし、--padding・--merge-gap・--threshold・--min-pixels は 0 以上にする")
     if args.annotate_before and not args.before:
         raise UsageError("--annotate-before には --before が要る")
     after = load_rgb(args.after)
@@ -353,18 +421,18 @@ def run(args: argparse.Namespace) -> int:
         written.add(name)
         return path
 
-    path = save(draw_frames(after, regions), f"{prefix}-annotated.png")
+    path = save(draw_frames(after, regions, ui=args.scale), f"{prefix}-annotated.png")
     lines.append(f"(画像:after・変わった範囲に枠と番号 {path})")
     if args.annotate_before and before is not None:
-        path = save(draw_frames(before, regions), f"{prefix}-annotated-before.png")
+        path = save(draw_frames(before, regions, ui=args.scale), f"{prefix}-annotated-before.png")
         lines.append(f"(画像:before・after と同じ位置に枠と番号 {path})")
     if not args.no_crops:
         for i, reg in enumerate(regions, 1):
             what = f"{circled(i)} {reg.label}".rstrip()
-            path = save(crop_region(after, reg, i, args.padding, args.zoom), f"{prefix}-crop-{i}.png")
+            path = save(crop_region(after, reg, i, args.padding, args.zoom, args.scale), f"{prefix}-crop-{i}.png")
             lines.append(f"(画像:after・{what} のまわりを拡大 {path})")
             if args.annotate_before and before is not None:
-                path = save(crop_region(before, reg, i, args.padding, args.zoom), f"{prefix}-crop-before-{i}.png")
+                path = save(crop_region(before, reg, i, args.padding, args.zoom, args.scale), f"{prefix}-crop-before-{i}.png")
                 lines.append(f"(画像:before・{what} のまわりを拡大 {path})")
     lines.append("")
     lines += [f"- {circled(i)} {r.label or '変わった範囲'}(x={r.x}, y={r.y}, {r.w}x{r.h})" for i, r in enumerate(regions, 1)]
