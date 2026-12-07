@@ -175,13 +175,15 @@ def auto_ui_scale(size: tuple[int, int]) -> float:
 
 
 def dpi_scale(path: Path) -> float | None:
-    """2 for a screenshot saved at 144 dpi (what macOS writes for Retina), 3 at 216 dpi, ...; None when the
-    dpi is unknown or below 110 (72 dpi is what ordinary screens write, and is no better than a guess)."""
+    """2 for a screenshot saved at about 144 dpi (what macOS writes for Retina), 3 at 216, 4 at 288; None when the
+    dpi is unknown or anything else (72 dpi is what ordinary screens write, and says nothing)."""
     try:
         with Image.open(path) as img:
             dpi = img.info.get("dpi")
-        if dpi and float(dpi[0]) >= 110:
-            return min(float(round(float(dpi[0]) / 72)), 4.0)
+        if dpi:
+            k = round(float(dpi[0]) / 72)
+            if 2 <= k <= 4 and abs(float(dpi[0]) - 72 * k) <= 8:  # 144 / 216 / 288, not an arbitrary print dpi such as 300
+                return float(k)
     except (OSError, ValueError, TypeError, Image.DecompressionBombError):
         pass
     return None
@@ -297,7 +299,8 @@ def crop_region(img: Image.Image, reg: Region, number: int, padding: int, zoom: 
         scale = min(zoom, MAX_CROP_SIDE / max(x2 - x1, y2 - y1))
         scale = max(scale, 1.0) if max(x2 - x1, y2 - y1) <= MAX_CROP_SIDE else scale
         ui_c = ui * min(scale, 2.0)
-        need = math.ceil(30 * ui_c / scale)
+        r_c = 10.0 * ui_c * (1 + 0.35 * (len(str(number)) - 1))  # badge radius in the crop
+        need = math.ceil((8.0 * ui_c + 2.5 * r_c + 5.0 * ui_c + 2) / scale)  # air + badge above the frame + rims
         if padding >= need:
             break
         padding = need

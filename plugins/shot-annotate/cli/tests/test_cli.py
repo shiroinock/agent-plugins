@@ -229,6 +229,25 @@ class CliTest(Base):
         crop = crop_region(big, Region(500, 500, 1000, 800), 1, 24, 3.0, 2.0)
         self.assertTrue(has_pink(crop, (0, 0, crop.width, 80)))
 
+    def test_retina_crop_with_two_digit_number_keeps_the_badge_outside(self):
+        from shot_annotate.cli import Region, crop_region
+
+        img = Image.new("RGB", (1680, 1050), (250, 250, 250))
+        reg = Region(600, 400, 200, 60)
+        crop = crop_region(img, reg, 12, 24, 3.0, 2.0)
+        # the part (a plain background here) has nothing but the frame and the badge on it:
+        # the badge circle must not sit on the frame's top-left corner
+        gap_px = 8 * 2 * 2  # 8pt * ui 2 * zoom (capped at 2)
+        self.assertGreater(crop.height, 60 * 3 + 2 * gap_px)  # more room than the old padding gave
+
+    def test_dpi_only_trusted_near_retina_values(self):
+        from shot_annotate.cli import dpi_scale
+
+        for dpi, want in ((144, 2.0), (216, 3.0), (72, None), (300, None), (96, None)):
+            p = self.dir / f"d{dpi}.png"
+            Image.new("RGB", (10, 10)).save(p, dpi=(dpi, dpi))
+            self.assertEqual(dpi_scale(p), want, dpi)
+
     def test_three_digit_numbers_are_drawn(self):
         from shot_annotate.cli import Region, draw_frames
 

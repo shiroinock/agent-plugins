@@ -35,6 +35,10 @@
         default = shot-annotate;
       });
 
+      checks = forAllSystems (pkgs: {
+        shot-annotate = self.packages.${pkgs.stdenv.hostPlatform.system}.shot-annotate;
+      });
+
       apps = forAllSystems (pkgs: {
         default = {
           type = "app";
