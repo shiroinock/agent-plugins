@@ -33,9 +33,9 @@ class Base(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.dir = Path(self._tmp.name)
 
-    def save(self, img, name):
+    def save(self, img, name, **kw):
         p = self.dir / name
-        img.save(p)
+        img.save(p, **kw)
         return str(p)
 
     def run_cli(self, before, after, *extra):
@@ -177,14 +177,53 @@ class CliTest(Base):
         wide = {}
         for k, (bi, ai, y) in (("1x", (one_before, one_after, 200)), ("2x", (one_before.resize((1200, 840), Image.NEAREST), one_after.resize((1200, 840), Image.NEAREST), 400))):
             self.dir.joinpath(k).mkdir(exist_ok=True)
-            b = self.save(bi, f"{k}/before.png")
-            a = self.save(ai, f"{k}/after.png")
+            dpi = (72, 72) if k == "1x" else (144, 144)  # what macOS writes for ordinary and Retina screenshots
+            b = self.save(bi, f"{k}/before.png", dpi=dpi)
+            a = self.save(ai, f"{k}/after.png", dpi=dpi)
             out = self.dir / f"out{k}"
             self.assertEqual(main(["--before", b, "--after", a, "--out-dir", str(out), "--no-crops"]), 0)
             ann = Image.open(out / "after-annotated.png").convert("RGB")
             wide[k] = sum(pinkness(ann.getpixel((x, y))) for x in range(0, ann.width // 2))  # total pink along a row
         self.assertGreaterEqual(wide["2x"], wide["1x"] * 1.6)
         self.assertLessEqual(wide["2x"], wide["1x"] * 2.6)
+
+    def test_full_hd_screenshot_without_dpi_gets_ordinary_marks(self):
+        from shot_annotate.cli import auto_ui_scale
+
+        self.assertEqual(auto_ui_scale((1920, 1080)), 1.0)
+        self.assertEqual(auto_ui_scale((2880, 1800)), 2.25)
+
+    def test_retina_crop_badge_stays_outside_the_frame(self):
+        from shot_annotate.cli import Region, crop_region
+
+        img = Image.new("RGB", (1680, 1050), (250, 250, 250))
+        crop = crop_region(img, Region(600, 400, 200, 60), 1, 24, 3.0, 2.0)
+        # the badge sits above the frame: the row of pixels straight above the frame's top-left has pink, the frame's inside corner does not
+        self.assertTrue(has_pink(crop, (0, 0, crop.width // 2, crop.height // 3)))
+        w, h = crop.size
+        pad = 24 * 3
+        self.assertGreater(w, 200 * 3 + 2 * 24 * 3 - 1)  # padding grew for the bigger marks, never shrank
+
+    def test_close_regions_do_not_get_crossing_frames(self):
+        before = Image.new("RGB", (400, 300), (250, 250, 250))
+        after = before.copy()
+        d = ImageDraw.Draw(after)
+        d.rectangle([40, 140, 100, 180], fill=(0, 0, 0))
+        d.rectangle([116, 140, 176, 180], fill=(0, 0, 0))  # 15px apart: two regions at the default merge gap
+        code, out = self.run_cli(before, after, "--no-crops", "--scale", "2")
+        self.assertEqual(code, 0)
+        ann = Image.open(out / "after-annotated.png").convert("RGB")
+        # each frame stays on its own side of the 15px gap, so the middle column between them is clean
+        self.assertFalse(has_pink(ann, (107, 150, 110, 170)))
+        self.assertTrue(has_pink(ann, (99, 150, 106, 170)))
+        self.assertTrue(has_pink(ann, (111, 150, 117, 170)))
+
+    def test_three_digit_numbers_are_drawn(self):
+        from shot_annotate.cli import Region, draw_frames
+
+        img = Image.new("RGB", (300, 120), (250, 250, 250))
+        out = draw_frames(img, [Region(100, 60, 40, 30)], numbers=[123])
+        self.assertNotEqual(list(out.getdata()), list(img.getdata()))
 
     def test_scale_option(self):
         a = self.save(screen("light"), "a.png")
