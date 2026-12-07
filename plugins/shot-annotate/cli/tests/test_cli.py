@@ -218,6 +218,17 @@ class CliTest(Base):
         self.assertTrue(has_pink(ann, (99, 150, 106, 170)))
         self.assertTrue(has_pink(ann, (111, 150, 117, 170)))
 
+    def test_badges_avoid_each_other_and_big_crops_keep_room(self):
+        from shot_annotate.cli import Region, crop_region, draw_frames
+
+        img = Image.new("RGB", (400, 300), (250, 250, 250))
+        regs = [Region(100, 100, 80, 30), Region(100, 140, 80, 30)]  # one above the other, close
+        out = draw_frames(img, regs, ui=1.0)
+        self.assertGreater(len({out.getpixel((x, y)) for x in range(90, 130) for y in range(60, 100)}), 3)
+        big = Image.new("RGB", (2000, 1500), (250, 250, 250))
+        crop = crop_region(big, Region(500, 500, 1000, 800), 1, 24, 3.0, 2.0)
+        self.assertTrue(has_pink(crop, (0, 0, crop.width, 80)))
+
     def test_three_digit_numbers_are_drawn(self):
         from shot_annotate.cli import Region, draw_frames
 

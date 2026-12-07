@@ -175,7 +175,8 @@ def auto_ui_scale(size: tuple[int, int]) -> float:
 
 
 def dpi_scale(path: Path) -> float | None:
-    """2 for a screenshot saved at 144 dpi (what macOS writes for Retina), 1 at 72 dpi; None when unknown."""
+    """2 for a screenshot saved at 144 dpi (what macOS writes for Retina), 3 at 216 dpi, ...; None when the
+    dpi is unknown or below 110 (72 dpi is what ordinary screens write, and is no better than a guess)."""
     try:
         with Image.open(path) as img:
             dpi = img.info.get("dpi")
@@ -204,7 +205,6 @@ def _place_badge(frame, r, size, taken):
         (x1 + r, y2 + r + gap),  # below the bottom-left corner
         (x1 - r - gap, y1 + r),  # left of the top-left corner
         (x2 + r + gap, y1 + r),  # right of the top-right corner
-        (x1 + r, y1 - r - gap),
     ]
     inside = [c for c in candidates[:4] if r <= c[0] <= w - r and r <= c[1] <= h - r]
 
@@ -240,22 +240,22 @@ def draw_frames(
     frames: list[tuple[float, float, float, float]] = []
     boxes = [((r.x - offset[0]) * scale, (r.y - offset[1]) * scale, (r.x2 - offset[0]) * scale, (r.y2 - offset[1]) * scale) for r in regions]
     for i, (bx1, by1, bx2, by2) in enumerate(boxes):
-        g = gap  # shrink the air around a part when another region is close, so two frames never cross
+        g = gap  # shrink the air around a part when another region is close (frames only touch if the parts are closer than two line widths)
         for j, o in enumerate(boxes):
             if i != j:
                 sep = max(o[0] - bx2, bx1 - o[2], o[1] - by2, by1 - o[3])  # < 0 when they overlap on both axes
-                g = min(g, max((sep - 2 * reach) / 2, 0.5))
+                g = min(g, max((sep - 2 * reach) / 2, 0.0))
         x1, y1, x2, y2 = bx1 - g, by1 - g, bx2 + g, by2 + g
         # keep the whole frame (rim included) inside the image so edge-touching regions still show all sides
         x1, y1 = max(x1, reach), max(y1, reach)
         x2, y2 = min(x2, out.width - reach), min(y2, out.height - reach)
         frames.append((x1, y1, max(x2, x1), max(y2, y1)))
-    taken = list(frames)
+    badges: list[tuple[float, float, float, float]] = []
     for idx, (x1, y1, x2, y2) in enumerate(frames):
         n = numbers[idx] if numbers else idx + 1
         r = max(min(10.0 * ui * (1 + 0.35 * (len(str(n)) - 1)), min(out.size) / 2 - 1), 2.0)
-        cx, cy = _place_badge((x1, y1, x2, y2), r, out.size, taken)
-        taken.append((cx - r, cy - r, cx + r, cy + r))
+        cx, cy = _place_badge((x1, y1, x2, y2), r, out.size, [f for k, f in enumerate(frames) if k != idx] + badges)
+        badges.append((cx - r, cy - r, cx + r, cy + r))
         # patch around the frame and the badge, so large images are not supersampled as a whole
         px1 = max(int(min(x1, cx - r) - reach - 2), 0)
         py1 = max(int(min(y1, cy - r) - reach - 2), 0)
@@ -291,13 +291,17 @@ def draw_frames(
 
 def crop_region(img: Image.Image, reg: Region, number: int, padding: int, zoom: float, ui: float | None = None) -> Image.Image:
     ui = auto_ui_scale(img.size) if ui is None else ui
-    ui_c = ui * min(zoom, 2.0)  # marks in the crop are as big as at the zoom (at most 2x), and need room for the badge
-    padding = max(padding, math.ceil(30 * ui_c / max(zoom, 1.0)))
-    x1, y1 = max(reg.x - padding, 0), max(reg.y - padding, 0)
-    x2, y2 = min(reg.x2 + padding, img.width), min(reg.y2 + padding, img.height)
+    for _ in range(4):  # the marks need room for the badge; the room depends on the zoom actually reached
+        x1, y1 = max(reg.x - padding, 0), max(reg.y - padding, 0)
+        x2, y2 = min(reg.x2 + padding, img.width), min(reg.y2 + padding, img.height)
+        scale = min(zoom, MAX_CROP_SIDE / max(x2 - x1, y2 - y1))
+        scale = max(scale, 1.0) if max(x2 - x1, y2 - y1) <= MAX_CROP_SIDE else scale
+        ui_c = ui * min(scale, 2.0)
+        need = math.ceil(30 * ui_c / scale)
+        if padding >= need:
+            break
+        padding = need
     crop = img.crop((x1, y1, x2, y2))
-    scale = min(zoom, MAX_CROP_SIDE / max(crop.size))
-    scale = max(scale, 1.0) if max(crop.size) <= MAX_CROP_SIDE else scale
     if scale != 1.0:
         crop = crop.resize((max(1, round(crop.width * scale)), max(1, round(crop.height * scale))), Image.LANCZOS)
     return draw_frames(crop, [reg], scale=scale, offset=(x1, y1), numbers=[number], ui=ui_c)
