@@ -379,13 +379,6 @@ def run(args: argparse.Namespace) -> int:
     if bool(args.body_file) != bool(args.body_out):
         raise UsageError("--body-file と --body-out は一緒に渡す")
     body = args.body_file.read_text(encoding="utf-8") if args.body_file else None
-    if args.body_out:
-        if args.body_file.resolve() == args.body_out.resolve() or (
-            args.body_out.exists() and os.path.samefile(args.body_file, args.body_out)  # case-insensitive file systems, hard links
-        ):
-            raise UsageError("--body-out は --body-file と別のファイルにする(失敗した回に元の本文を消さないため)")
-        args.body_out.unlink(missing_ok=True)  # a failed run must not leave an old body for `gh pr edit` to send
-
     deny_path = args.deny_file or default_deny_file()
     if deny_path.is_file():
         deny = load_deny(deny_path)
@@ -394,6 +387,13 @@ def run(args: argparse.Namespace) -> int:
         deny = []
     else:
         raise UsageError(f"禁止の語の一覧が無い: {deny_path}(作るか、--deny-file で渡す。無しで進めるなら --allow-missing-deny-file)")
+
+    if args.body_out:
+        # never delete or overwrite an input (body, deny list, image) — also through another name (case, hard link)
+        for other in (args.body_file, deny_path, *args.image):
+            if other.resolve() == args.body_out.resolve() or (args.body_out.exists() and other.exists() and os.path.samefile(other, args.body_out)):
+                raise UsageError("--body-out は入力(--body-file・禁止の語の一覧・--image)と別のファイルにする")
+        args.body_out.unlink(missing_ok=True)  # a failed run must not leave an old body for `gh pr edit` to send
 
     captions = [" ".join(c.split()) for c in args.caption] or [safe_stem(p) for p in args.image]
     if len(set(captions)) != len(captions):

@@ -547,6 +547,14 @@ class BodyTest(Base):
         self.assertEqual(code, 2)
         self.assertEqual(self.body.read_text(), "(画像:shot)\n")
 
+    def test_body_out_must_not_be_the_deny_list_or_an_image(self):
+        self.body.write_text("(画像:shot)\n")
+        for victim in (self.deny, Path(self.image("shot.png"))):
+            before = victim.read_bytes()
+            code, _, _ = self.publish("--allow-missing-deny-file", "--body-file", str(self.body), "--body-out", str(victim), captions=["shot"])
+            self.assertEqual(code, 2)
+            self.assertEqual(victim.read_bytes(), before)
+
     def test_body_and_out_go_together(self):
         self.body.write_text("(画像:shot)\n")
         self.assertEqual(self.publish("--body-file", str(self.body))[0], 2)
