@@ -725,6 +725,16 @@ class BodyTest(Base):
         self.assertTrue(lines[6].startswith("\t1. ![c]"))
         self.assertTrue(lines[7].startswith("- [x] ![d]"))
 
+    def test_markerless_indented_placeholder_stays_under_its_list_item(self):
+        text = "1. 手順\n   (画像:a)\n    - (画像:b)\n\n(画像:c)\n"
+        imgs = [self.image(f"{n}.png", (n * 30, 9, 9)) for n in range(1, 4)]
+        code, _, err = self.run_body(text, ["a", "b", "c"], imgs)
+        self.assertEqual(code, 0, err)
+        lines = self.out.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], "1. 手順")
+        self.assertTrue(lines[1].startswith("   ![a]") and lines[2].startswith("    - ![b]"))
+        self.assertTrue(lines[4].startswith("![c]"))
+
     def test_image_without_placeholder_is_refused_before_push(self):
         code, _, err = self.run_body("no placeholder here\n", ["after"])
         self.assertEqual(code, 2)

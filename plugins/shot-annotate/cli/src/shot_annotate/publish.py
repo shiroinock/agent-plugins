@@ -417,9 +417,10 @@ def rewrite_body(body: str, images: dict[str, str]) -> tuple[str, set[str], list
                 # Only a list item keeps its indent, and only when it is not deep enough to be an indented code block
                 # (4 spaces or a tab) unless it is nested under a list above.
                 indent, mark = m.group("indent"), m.group("mark")
-                keep = bool(mark) and (in_list or (len(indent) < 4 and "\t" not in indent))
-                out.append((indent if keep else "") + (mark if mark else "") + images[cap])
-                in_list = bool(mark)
+                shallow = len(indent) < 4 and "\t" not in indent
+                keep = in_list or (bool(mark) and shallow)
+                out.append((indent if keep else "") + mark + images[cap])  # an image under a list item stays under it
+                in_list = bool(mark) or (in_list and bool(indent))
                 continue
             left.append(cap)
         if line.strip():
