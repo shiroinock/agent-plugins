@@ -27,7 +27,7 @@
       packages = forAllSystems (pkgs: rec {
         shot-annotate = pkgs.python3Packages.buildPythonApplication {
           pname = "shot-annotate";
-          version = "0.2.0";
+          version = "0.2.1";
           pyproject = true;
           src = ./plugins/shot-annotate/cli;
           build-system = [ pkgs.python3Packages.setuptools ];

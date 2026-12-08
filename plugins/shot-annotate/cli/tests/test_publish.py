@@ -693,6 +693,54 @@ class BodyTest(Base):
         self.assertTrue(new.startswith("## 変更\n本文\n") and new.endswith("\n末尾\n"))
         self.assertNotIn(str(self.dir), new)
 
+    def test_placeholders_in_list_items_keep_their_marker(self):
+        imgs = [self.image(f"{n}.png", (n * 20, 9, 9)) for n in range(1, 6)]
+        caps = ["a(Paper)。x", "b", "c", "d", "e"]
+        text = "## 画像\n- (画像:a(Paper)。x)\n  * (画像:b)\n+ (画像:c)\n1. (画像:d)\n2) (画像:e)\n\n- 普通の項目 (画像:zz)\n"
+        code, _, err = self.run_body(text, caps, imgs)
+        self.assertEqual(code, 0, err)
+        lines = self.out.read_text(encoding="utf-8").splitlines()
+        self.assertEqual([ln.split("![")[0] for ln in lines[1:6]], ["- ", "  * ", "+ ", "1. ", "2) "])
+        self.assertTrue(all(ln.split("![")[1].startswith(c) for ln, c in zip(lines[1:6], ["a(Paper)。x", "b", "c", "d", "e"])))
+        self.assertEqual(lines[-1], "- 普通の項目 (画像:zz)")  # text before the placeholder: not a placeholder line
+        self.assertEqual(lines[0], "## 画像")
+
+    def test_indented_placeholder_outside_a_list_is_not_a_code_block(self):
+        code, _, err = self.run_body("    (画像:a)\n\t(画像:b)\n- [ ] (画像:c)\n- (画像:left)\n", ["a", "b", "c"], [self.image("a.png"), self.image("b.png", (9, 9, 99)), self.image("c.png", (99, 9, 9))])
+        self.assertEqual(code, 0, err)
+        lines = self.out.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(lines[0].startswith("![a]") and lines[1].startswith("![b]"))
+        self.assertTrue(lines[2].startswith("- [ ] ![c]"))
+        self.assertEqual(lines[3], "- (画像:left)")  # unknown caption in a list item: left as it was
+        self.assertIn("置き場の行が 1 個残った", err)
+
+    def test_deep_indent_keeps_only_under_a_list(self):
+        text = "段落\n\n    - (画像:a)\n\n- 項目\n    - (画像:b)\n\t1. (画像:c)\n- [x] (画像:d)\n"
+        imgs = [self.image(f"{n}.png", (n * 30, 9, 9)) for n in range(1, 5)]
+        code, _, err = self.run_body(text, ["a", "b", "c", "d"], imgs)
+        self.assertEqual(code, 0, err)
+        lines = self.out.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(lines[2].startswith("- ![a]"))  # deep indent with no list above: dropped
+        self.assertTrue(lines[5].startswith("    - ![b]"))  # nested under a list item: kept
+        self.assertTrue(lines[6].startswith("\t1. ![c]"))
+        self.assertTrue(lines[7].startswith("- [x] ![d]"))
+
+    def test_markerless_indented_placeholder_stays_under_its_list_item(self):
+        text = "1. 手順\n   (画像:a)\n    - (画像:b)\n\n(画像:c)\n"
+        imgs = [self.image(f"{n}.png", (n * 30, 9, 9)) for n in range(1, 4)]
+        code, _, err = self.run_body(text, ["a", "b", "c"], imgs)
+        self.assertEqual(code, 0, err)
+        lines = self.out.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], "1. 手順")
+        self.assertTrue(lines[1].startswith("   ![a]") and lines[2].startswith("    - ![b]"))
+        self.assertTrue(lines[4].startswith("![c]"))
+
+    def test_full_width_space_before_a_placeholder_still_matches(self):
+        code, _, err = self.run_body("\u3000(画像:a)\n\u3000- (画像:b)\n", ["a", "b"], [self.image("a.png"), self.image("b.png", (9, 9, 99))])
+        self.assertEqual(code, 0, err)
+        lines = self.out.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(lines[0].startswith("![a]") and lines[1].startswith("- ![b]"))
+
     def test_image_without_placeholder_is_refused_before_push(self):
         code, _, err = self.run_body("no placeholder here\n", ["after"])
         self.assertEqual(code, 2)
