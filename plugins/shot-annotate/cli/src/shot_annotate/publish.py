@@ -147,7 +147,7 @@ def load_deny(path: Path) -> list[tuple[int, str]]:
     return words
 
 
-_BASIC_RE = re.compile(r"authorization[\"']?[: ]+[\"']?basic[: ]+([A-Za-z0-9+/=]{6,})", re.I)
+_BASIC_RE = re.compile(rf"{_loose('authorization')}[\"']?[: ]+[\"']?basic[: ]+([A-Za-z0-9+/=]{{6,}})", re.I)
 
 
 def _basic_credentials(text: str) -> bool:
@@ -334,7 +334,6 @@ def run_git(cwd: Path, *args: str, check: bool = True, input: bytes | None = Non
     env["GIT_TERMINAL_PROMPT"] = "0"
     # Credential helpers stay; an askpass program (a GUI prompt, a hung script) must not be started.
     env["GIT_ASKPASS"] = env["SSH_ASKPASS"] = "false"
-    env["GIT_SSH_COMMAND"] = (env.get("GIT_SSH_COMMAND") or "ssh") + " -o BatchMode=yes"  # no host-key / passphrase prompt on a terminal
     env.update(extra or {})
     cmd = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.askPass=false", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", *args]
     try:

@@ -80,6 +80,7 @@ class HitsTest(unittest.TestCase):
             "Authorization: Basic ZGVtbzpleGFtcGxlMTIz",
             '"Authorization": "Basic ZGVtbzpleGFtcGxlMTIz"',
             "Authorization: Basic ZGV2OnB3",
+            "Author1zation: Basic ZGV2OnB3",
             "Authorization: Basic dXNlcjpwYXNz",
             "dev@例え.jp",
             "https://example.invalid/?q=sampleperson%40example.invalid",
@@ -496,7 +497,7 @@ class PublishGitTest(Base):
         self.assertEqual(seen["GIT_ASKPASS"], "false")
         self.assertEqual(seen["SSH_ASKPASS"], "false")
         self.assertIn("core.askPass=false", seen["cmd"])
-        self.assertIn("BatchMode=yes", seen["GIT_SSH_COMMAND"])
+        self.assertNotIn("GIT_SSH_COMMAND", seen)  # the user's own ssh setup is left alone
         self.assertFalse(marker.exists())
 
     def test_dry_run_does_not_push(self):
