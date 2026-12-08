@@ -107,7 +107,7 @@ def _f(literal: str) -> str:
 
 
 # `Authorization: `, also as a quoted JSON/header pair ("Authorization": "Bearer ...") or with ; read for :
-_AUTH_HEADER = rf"{_loose('authorization')}[\"']?[:;= ]+[\"']?"
+_AUTH_HEADER = rf"{_loose('authorization')}[\"']? ?[:;=] ?[\"']? ?"
 
 # Matched against fold(text) (spaced_only ones against the unfolded text), so every folded literal goes through _f().
 DEFAULT_PATTERNS = [
@@ -349,6 +349,10 @@ def push_images(remote: str, pr: int, staged: list[Staged]) -> bool:
             work = Path(tmp)
             run_git(work, "init", "-q")
             run_git(work, "remote", "add", "origin", remote)
+            fetch_to = out(run_git(work, "remote", "get-url", "--all", "origin")).split()
+            push_to = out(run_git(work, "remote", "get-url", "--push", "--all", "origin")).split()
+            if len(fetch_to) != 1 or push_to != fetch_to:  # pushInsteadOf / pushurl would send the push elsewhere than the check
+                raise UsageError("push 先が取得元と一致しない(url.<base>.pushInsteadOf や pushurl の設定を確かめる)")
             exists = bool(out(run_git(work, "ls-remote", "--heads", "origin", f"refs/heads/{BRANCH}")).strip())
             parent: list[str] = []
             if exists:

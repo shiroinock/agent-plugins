@@ -131,6 +131,7 @@ class HitsTest(unittest.TestCase):
             self.assertTrue(self.hits(text, []), text)
         self.assertEqual(self.hits("Authorization is required for this endpoint", []), [])
         self.assertEqual(self.hits("Basic plan and Bearer of good news", []), [])
+        self.assertEqual(self.hits("## Authorization\n\nBasic access now requires a project role.", []), [])
 
     def test_pieces_are_checked_one_by_one(self):
         # words from two OCR passes must not glue into one token
@@ -449,6 +450,19 @@ class PublishGitTest(Base):
         blob = subprocess.run(["git", "show", f"pr-images:{name}"], cwd=self.remote, capture_output=True).stdout
         self.assertEqual(Image.open(io.BytesIO(blob)).size, (60, 40))  # stored as checked, not through any filter
         self.assertFalse(marker.exists())
+
+    def test_push_url_rewrite_is_refused(self):
+        cfg = self.dir / "gitconfig2"
+        other = self.dir / "elsewhere.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(other)], check=True)
+        cfg.write_text(f'[url "{other}/"]\n\tpushInsteadOf = {self.remote}\n')
+        env = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(cfg)})
+        env.start()
+        self.addCleanup(env.stop)
+        code, _, err = self.publish()
+        self.assertEqual(code, 2)
+        self.assertIn("push 先が取得元と一致しない", err)
+        self.assertEqual(subprocess.run(["git", "branch", "--list", "pr-images"], cwd=other, capture_output=True, text=True).stdout.strip(), "")
 
     def test_branch_made_from_main_is_refused(self):
         w = self.dir / "frommain"
