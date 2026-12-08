@@ -85,6 +85,7 @@ class HitsTest(unittest.TestCase):
             "/Users/some one",
             "sk-ant-api03-ab cd ef gh",
             "s k-ant-api03-abcdefgh",
+            "sk -proj-abcd12efgh34ijkl",
             "Authorization: Bearer abcd1234 efgh5678 ijkl",
             "Authorization: Bearer abcdefghij klmnopqrstuvwxyz",
             "Authorizat1on: Bearer abcdefghij klmnopqrstuvwxyz",
@@ -131,6 +132,24 @@ class HitsTest(unittest.TestCase):
         reasons = self.hits("zzuser ghp_abcdefghijkl")
         self.assertTrue(reasons)
         self.assertFalse(any("zzuser" in r or "abcdefghijkl" in r for r in reasons))
+
+
+class TilesTest(unittest.TestCase):
+    def test_small_image_is_one_tile(self):
+        self.assertEqual(publish.tiles((2000, 1200)), [(0, 0, 2000, 1200)])
+
+    def test_big_image_is_covered_with_overlap_and_every_tile_can_be_enlarged(self):
+        for size in [(2001, 300), (3456, 2234), (5120, 2880), (4000, 4000)]:
+            boxes = publish.tiles(size)
+            self.assertGreater(len(boxes), 1)
+            covered_x = sorted({(b[0], b[2]) for b in boxes})
+            self.assertEqual(covered_x[0][0], 0)
+            self.assertEqual(covered_x[-1][1], size[0])
+            for (a0, a1), (b0, b1) in zip(covered_x, covered_x[1:]):
+                self.assertGreaterEqual(a1 - b0, publish.TILE_OVERLAP)  # a word on the seam is whole in one tile
+            for b in boxes:
+                self.assertLessEqual(max(b[2] - b[0], b[3] - b[1]) * 2, publish.MAX_OCR_SIDE)
+            self.assertEqual(max(b[3] for b in boxes), size[1])
 
 
 class DenyFileTest(unittest.TestCase):
@@ -641,6 +660,18 @@ class RealOcrTest(unittest.TestCase):
             self.assertTrue(publish.find_hits(text, DENY), (dark, text))
             text = publish.ocr_text(self.shot("Save the settings", dark), "eng")
             self.assertEqual(publish.find_hits(text, DENY), [], (dark, text))
+
+    def test_small_text_in_a_big_image_is_enlarged_tile_by_tile(self):
+        if not self.ocr_ok():
+            self.skipTest("この環境の tesseract は画面の文字を読めない")
+        img = Image.new("RGB", (2600, 400), (250, 250, 250))
+        d = ImageDraw.Draw(img)
+        small = ImageFont.load_default(size=11)
+        d.text((1700, 40), "Repo: sampleperson/private-demo", fill=(40, 40, 40), font=small)
+        d.text((1500, 300), "token ghp_abcdefgh12345678", fill=(40, 40, 40), font=small)
+        text = publish.ocr_text(img, "eng")
+        self.assertTrue(publish.find_hits(text, [(1, "private-demo")]), text)
+        self.assertTrue(publish.find_hits(text, []), text)
 
     def test_reads_text_that_differs_only_in_colour(self):
         if not self.ocr_ok():

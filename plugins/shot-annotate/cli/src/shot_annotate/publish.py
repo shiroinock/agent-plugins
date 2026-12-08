@@ -112,7 +112,7 @@ DEFAULT_PATTERNS = [
     Pattern("GitHub のトークン(ghp_・gho_・ghu_・ghs_・ghr_)", re.compile(rf"{_f('gh')}[pousr]_[a-z0-9]{{6,}}")),
     Pattern("GitHub の fine-grained トークン(github_pat_)", re.compile(rf"{_f('github_pat_')}[a-z0-9_]{{6,}}")),
     # sk- keys may come out of OCR split by spaces; matched on the unfolded text (spaced_only), so \d is a real digit.
-    Pattern("sk- で始まる API キー", re.compile(r"(?<![a-z0-9])s ?k-(?=(?:[a-z_ -]*\d){2})[ ]?(?:[a-z0-9_-][ ]?){12,}"), spaced_only=True),
+    Pattern("sk- で始まる API キー", re.compile(r"(?<![a-z0-9])s ?k ?-(?=(?:[a-z_ -]*\d){2})[ ]?(?:[a-z0-9_-][ ]?){12,}"), spaced_only=True),
     Pattern("AWS のアクセスキー", re.compile(rf"{_f('akia')}[a-z0-9]{{12,}}")),
     Pattern("Slack のトークン", re.compile(rf"{_f('xox')}[baprs]-[a-z0-9-]{{6,}}")),
     Pattern("JWT らしい文字列", re.compile(rf"{_f('eyj')}[a-z0-9_-]{{10,}}\.[a-z0-9_-]{{6,}}")),
@@ -217,14 +217,40 @@ def check_ocr_languages(lang: str) -> None:
         raise CheckFailed(f"tesseract に言語 {', '.join(missing) or lang} が入っていない。OCR の検査が欠けるので上げない")
 
 
+TILE = 1600  # a side above 2 * this is cut into overlapping tiles so small text can still be enlarged
+TILE_OVERLAP = 240
+
+
+def tiles(size: tuple[int, int]) -> list[tuple[int, int, int, int]]:
+    """Crop boxes covering the image: just the whole of it when it is small enough to enlarge as is."""
+    w, h = size
+    if max(w, h) * 2 <= MAX_OCR_SIDE:
+        return [(0, 0, w, h)]
+
+    def spans(n: int) -> list[tuple[int, int]]:
+        if n <= TILE:
+            return [(0, n)]
+        step = TILE - TILE_OVERLAP
+        starts = list(range(0, n - TILE, step)) + [n - TILE]
+        return [(a, a + TILE) for a in starts]
+
+    return [(x0, y0, x1, y1) for y0, y1 in spans(h) for x0, x1 in spans(w)]
+
+
 def ocr_text(img: Image.Image, lang: str) -> list[str]:
-    """The text of each tesseract pass, over several contrast variants (light, dark, per colour channel)."""
+    """The text of each tesseract pass: per tile, over contrast variants (light, dark, per colour channel)."""
     check_ocr_languages(lang)
+    chunks: list[str] = []
+    for box in tiles(img.size):
+        chunks += _ocr_tile(img.crop(box) if box != (0, 0, *img.size) else img, lang)
+    return chunks
+
+
+def _ocr_tile(img: Image.Image, lang: str) -> list[str]:
     # Text can differ from its background in hue only (same luminance): read each colour channel as well.
     rgb = img.convert("RGB")
     planes = [rgb.convert("L"), *rgb.split()]
-    if max(rgb.size) * 2 <= MAX_OCR_SIDE:
-        planes = [p.resize((p.width * 2, p.height * 2), Image.LANCZOS) for p in planes]
+    planes = [p.resize((p.width * 2, p.height * 2), Image.LANCZOS) for p in planes]
     planes = [ImageOps.autocontrast(p) for p in planes]
     chunks: list[str] = []
     for i, picture in enumerate([x for p in planes for x in (p, ImageOps.invert(p))]):
