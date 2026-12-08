@@ -68,6 +68,8 @@ class HitsTest(unittest.TestCase):
             "key sk-ant-abcdefgh1234",
             "AKIAABCDEFGHIJKLMNOP",
             "ASIAABCDEFGHIJKLMNOP",
+            "AKIAABCDEFGH\nIJKLMNOP",
+            "ASIAABCD EFGHIJKLMNOP",
             "AWS_SECRET_ACCESS_KEY=redacted",
             "export AWS_SESSION_TOKEN=redacted",
             '"SecretAccessKey": "wJalrXUtnFEMI"',
