@@ -87,6 +87,8 @@ class HitsTest(unittest.TestCase):
             "s k-ant-api03-abcdefgh",
             "Authorization: Bearer abcd1234 efgh5678 ijkl",
             "Authorization: Bearer abcdefghij klmnopqrstuvwxyz",
+            "Authorizat1on: Bearer abcdefghij klmnopqrstuvwxyz",
+            "Authorization: Bearer ab12cd34 efghijkl",
             "Authorization: Bearer /abcdefg hijklmnopqrstuvwxyz1",
             "sk- ant-api03-abcdefgh",
             "-----BEG1N PR1VATE KEY-----",
@@ -95,6 +97,12 @@ class HitsTest(unittest.TestCase):
                 self.assertTrue(self.hits(text, []), text)
         for ok in ["Bearer token authentication is described below", "SK-1 settings and more", "Bearer token authentication for OAuth 2.0", "Bearer: token authentication is described below"]:
             self.assertEqual(self.hits(ok, []), [], ok)
+
+    def test_pieces_are_checked_one_by_one(self):
+        # "Authorization: Bearer REDACTED" in one pass and "Authorization" in the next must not glue into a token
+        self.assertEqual(self.hits(["Authorization: Bearer REDACTED", "Authorization: Bearer REDACTED"], []), [])
+        self.assertTrue(self.hits(["clean", "zzuser"]))
+        self.assertEqual(self.hits("Authorization: Bearer REDACTED\nContent-Type: application/json", []), [])
 
     def test_invisible_filler_between_base_and_combining_mark(self):
         self.assertTrue(self.hits("か\u034f\u3099く", [(1, "がく")]))
@@ -553,7 +561,7 @@ class RealOcrTest(unittest.TestCase):
 
     def ocr_ok(self):
         try:
-            return "hello" in publish.norm(publish.ocr_text(self.shot("hello world"), "eng"))
+            return "hello" in publish.norm("\n".join(publish.ocr_text(self.shot("hello world"), "eng")))
         except publish.CheckFailed:
             return False
 

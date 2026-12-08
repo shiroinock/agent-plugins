@@ -86,6 +86,11 @@ class Pattern:
     spaced_only: bool = False  # needs word boundaries, so never run on whitespace-less text
 
 
+def _loose(word: str) -> str:
+    """A word as a regex that also accepts the usual OCR look-alikes of its i/l/o letters."""
+    return "".join("[il1|!]" if ch in "il" else "[o0]" if ch == "o" else re.escape(ch) for ch in word)
+
+
 def _f(literal: str) -> str:
     """A literal piece of a pattern, folded the same way as the text it is matched against."""
     return re.escape(fold(literal))
@@ -105,7 +110,10 @@ DEFAULT_PATTERNS = [
     Pattern("秘密鍵のヘッダー", re.compile(rf"-----{_f('begin')}[a-z ]*{_f('private key')}")),
     Pattern("1Password の参照(op://)", re.compile(rf"{_f('op://')}[a-z0-9]")),
     # a bare "Bearer <20+ chars in a row>", or (split by OCR spaces) a token after "Authorization: Bearer"
-    Pattern("Bearer トークン", re.compile(r"bearer[: ]+[a-z0-9._~+/=-]{20,}|authorization[: ]+bearer[: ]+(?:[a-z0-9._~+/=-][ ]?){20,}"), spaced_only=True),
+    Pattern("Bearer トークン", re.compile(
+        rf"bearer[: ]+[a-z0-9._~+/=-]{{20,}}"
+        rf"|{_loose('authorization')}[: ]+bearer[: ]+(?:(?:[a-z0-9._~+/=-][ ]?){{20,}}|(?=(?:[a-z_. -]*\d){{2}})(?:[a-z0-9._~+/=-][ ]?){{15,}})"
+    ), spaced_only=True),
 ]
 
 
@@ -127,16 +135,22 @@ def load_deny(path: Path) -> list[tuple[int, str]]:
     return words
 
 
-def find_hits(text: str, deny: list[tuple[int, str]]) -> list[str]:
-    """Reasons (rule names only; the matched text is never echoed) for refusing `text`."""
-    spaced = " ".join(norm(text).split())
+def find_hits(text: str | list[str], deny: list[tuple[int, str]]) -> list[str]:
+    """Reasons (rule names only; the matched text is never echoed) for refusing `text`.
+
+    A list is checked piece by piece (one piece per OCR pass), so a rule never runs on words
+    that came from two different passes glued together."""
+    if isinstance(text, list):
+        return list(dict.fromkeys(h for t in text for h in find_hits(t, deny)))
+    normed = norm(text)
+    spaced = " ".join(normed.split())
     tight = squash(spaced)
     hits: list[str] = []
     folded_spaced = fold(spaced)
     folded = fold(tight)
     for p in DEFAULT_PATTERNS:
-        if p.spaced_only:
-            if p.regex.search(spaced):
+        if p.spaced_only:  # per line: a token does not run over a line break
+            if any(p.regex.search(" ".join(line.split())) for line in normed.splitlines()):
                 hits.append(p.name)
         elif p.regex.search(folded_spaced) or p.regex.search(folded):
             hits.append(p.name)
@@ -191,8 +205,8 @@ def check_ocr_languages(lang: str) -> None:
         raise CheckFailed(f"tesseract に言語 {', '.join(missing) or lang} が入っていない。OCR の検査が欠けるので上げない")
 
 
-def ocr_text(img: Image.Image, lang: str) -> str:
-    """All text tesseract can find, over a few contrast variants (light and dark themes)."""
+def ocr_text(img: Image.Image, lang: str) -> list[str]:
+    """The text of each tesseract pass, over several contrast variants (light, dark, per colour channel)."""
     check_ocr_languages(lang)
     # Text can differ from its background in hue only (same luminance): read each colour channel as well.
     rgb = img.convert("RGB")
@@ -219,7 +233,7 @@ def ocr_text(img: Image.Image, lang: str) -> str:
             if re.search(r"failed loading language|could not initialize tesseract|error opening data file", err, re.I):
                 raise CheckFailed("tesseract が言語を読み込めなかった。OCR の検査が欠けるので上げない")
             chunks.append(r.stdout.decode("utf-8", "replace"))
-    return "\n".join(chunks)
+    return chunks
 
 
 # ---- git -------------------------------------------------------------------------------
