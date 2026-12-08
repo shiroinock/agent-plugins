@@ -390,8 +390,11 @@ def push_images(remote: str, pr: int, staged: list[Staged]) -> bool:
 
 # A placeholder line may sit in a list item ("- ", "* ", "+ ", "1. ", "1) ", "- [ ] "): the marker is kept when the image goes in.
 PLACEHOLDER_RE = re.compile(
-    r"^(?P<indent>\s*)(?P<mark>(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?)[(（]画像[:：]\s*(?P<cap>.*?)\s*[)）]\s*$"
+    r"^(?P<indent>[ \t]*)(?P<mark>(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?)[(（]画像[:：]\s*(?P<cap>.*?)\s*[)）]\s*$"
 )
+
+
+LIST_ITEM_RE = re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+")
 
 
 def md_image(caption: str, url: str) -> str:
@@ -404,16 +407,23 @@ def rewrite_body(body: str, images: dict[str, str]) -> tuple[str, set[str], list
     used: set[str] = set()
     left: list[str] = []
     out: list[str] = []
+    in_list = False  # the last non-blank line was a list item (or indented under one)
     for line in body.splitlines():
         m = PLACEHOLDER_RE.match(line)
         if m:
             cap = " ".join(m.group("cap").split())
             if cap in images:
                 used.add(cap)
-                # outside a list the indent is dropped (4 spaces or a tab would turn the image into a code block)
-                out.append((m.group("indent") + m.group("mark") if m.group("mark") else "") + images[cap])
+                # Only a list item keeps its indent, and only when it is not deep enough to be an indented code block
+                # (4 spaces or a tab) unless it is nested under a list above.
+                indent, mark = m.group("indent"), m.group("mark")
+                keep = bool(mark) and (in_list or (len(indent) < 4 and "\t" not in indent))
+                out.append((indent if keep else "") + (mark if mark else "") + images[cap])
+                in_list = bool(mark)
                 continue
             left.append(cap)
+        if line.strip():
+            in_list = bool(LIST_ITEM_RE.match(line)) or (in_list and line[0] in " \t")
         out.append(line)
     return "\n".join(out) + ("\n" if body.endswith("\n") else ""), used, left
 

@@ -714,6 +714,17 @@ class BodyTest(Base):
         self.assertEqual(lines[3], "- (画像:left)")  # unknown caption in a list item: left as it was
         self.assertIn("置き場の行が 1 個残った", err)
 
+    def test_deep_indent_keeps_only_under_a_list(self):
+        text = "段落\n\n    - (画像:a)\n\n- 項目\n    - (画像:b)\n\t1. (画像:c)\n- [x] (画像:d)\n"
+        imgs = [self.image(f"{n}.png", (n * 30, 9, 9)) for n in range(1, 5)]
+        code, _, err = self.run_body(text, ["a", "b", "c", "d"], imgs)
+        self.assertEqual(code, 0, err)
+        lines = self.out.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(lines[2].startswith("- ![a]"))  # deep indent with no list above: dropped
+        self.assertTrue(lines[5].startswith("    - ![b]"))  # nested under a list item: kept
+        self.assertTrue(lines[6].startswith("\t1. ![c]"))
+        self.assertTrue(lines[7].startswith("- [x] ![d]"))
+
     def test_image_without_placeholder_is_refused_before_push(self):
         code, _, err = self.run_body("no placeholder here\n", ["after"])
         self.assertEqual(code, 2)
