@@ -48,7 +48,8 @@ class CheckFailed(Exception):
 def norm(s: str) -> str:
     """NFKC (full-width -> ASCII), no invisible characters, case-folded, katakana -> hiragana."""
     s = unicodedata.normalize("NFKC", s)
-    s = "".join(ch for ch in s if unicodedata.category(ch) != "Cf")
+    # format/control characters and stray combining marks (zero-width joiners, variation selectors, U+034F ...)
+    s = "".join(ch for ch in s if ch.isspace() or unicodedata.category(ch) not in ("Cf", "Cc", "Mn", "Me"))
     s = s.casefold()
     return "".join(chr(ord(ch) - 0x60) if "\u30a1" <= ch <= "\u30f6" else ch for ch in s)
 
@@ -77,20 +78,20 @@ def _f(literal: str) -> str:
     return re.escape(fold(literal))
 
 
-# Matched against fold(text), so every literal goes through _f().
+# Matched against fold(text) (spaced_only ones against the unfolded text), so every folded literal goes through _f().
 DEFAULT_PATTERNS = [
     Pattern("ホームディレクトリのパス(/Users/・/home/・C:\\Users\\)", re.compile(rf"(?:{_f('/users/')}|{_f('/home/')}[a-z0-9_.-]|[a-z]:[\\/]{_f('users')}[\\/])")),
     Pattern("メールアドレス", re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+")),
     Pattern("GitHub のトークン(ghp_・gho_・ghu_・ghs_・ghr_)", re.compile(rf"{_f('gh')}[pousr]_[a-z0-9]{{6,}}")),
     Pattern("GitHub の fine-grained トークン(github_pat_)", re.compile(rf"{_f('github_pat_')}[a-z0-9_]{{6,}}")),
-    # sk- keys and bearer tokens may come out of OCR split by spaces, so the body allows them.
-    Pattern("sk- で始まる API キー", re.compile(r"(?<![a-z0-9])sk-[a-z0-9_-][a-z0-9_ -]{7,}"), spaced_only=True),
+    # sk- keys may come out of OCR split by spaces; matched on the unfolded text (spaced_only), so \d is a real digit.
+    Pattern("sk- で始まる API キー", re.compile(r"(?<![a-z0-9])sk-(?=(?:[a-z_ -]*\d){2})[ ]?(?:[a-z0-9_-][ ]?){12,}"), spaced_only=True),
     Pattern("AWS のアクセスキー", re.compile(rf"{_f('akia')}[a-z0-9]{{12,}}")),
     Pattern("Slack のトークン", re.compile(rf"{_f('xox')}[baprs]-[a-z0-9-]{{6,}}")),
     Pattern("JWT らしい文字列", re.compile(rf"{_f('eyj')}[a-z0-9_-]{{10,}}\.[a-z0-9_-]{{6,}}")),
     Pattern("秘密鍵のヘッダー", re.compile(rf"-----{_f('begin')}[a-z ]*{_f('private key')}")),
     Pattern("1Password の参照(op://)", re.compile(rf"{_f('op://')}[a-z0-9]")),
-    Pattern("Bearer トークン", re.compile(rf"{_f('bearer')}[: ]+(?:[a-z0-9._~+/=-]{{20,}}|(?=[a-z0-9._~+/= -]{{0,60}}\d)[a-z0-9._~+/=-][a-z0-9._~+/= -]{{17,}})"), spaced_only=True),
+    Pattern("Bearer トークン", re.compile(rf"{_f('bearer')}[: ]+[a-z0-9._~+/=-]{{20,}}")),
 ]
 
 
@@ -120,7 +121,10 @@ def find_hits(text: str, deny: list[tuple[int, str]]) -> list[str]:
     folded_spaced = fold(spaced)
     folded = fold(tight)
     for p in DEFAULT_PATTERNS:
-        if p.regex.search(folded_spaced) or (not p.spaced_only and p.regex.search(folded)):
+        if p.spaced_only:
+            if p.regex.search(spaced):
+                hits.append(p.name)
+        elif p.regex.search(folded_spaced) or p.regex.search(folded):
             hits.append(p.name)
     for n, word in deny:
         if fold(squash(norm(word))) in folded:
@@ -176,14 +180,17 @@ def check_ocr_languages(lang: str) -> None:
 def ocr_text(img: Image.Image, lang: str) -> str:
     """All text tesseract can find, over a few contrast variants (light and dark themes)."""
     check_ocr_languages(lang)
-    gray = ImageOps.autocontrast(img.convert("L"))
-    if max(gray.size) * 2 <= MAX_OCR_SIDE:
-        gray = gray.resize((gray.width * 2, gray.height * 2), Image.LANCZOS)
+    # Text can differ from its background in hue only (same luminance): read each colour channel as well.
+    rgb = img.convert("RGB")
+    planes = [rgb.convert("L"), *rgb.split()]
+    if max(rgb.size) * 2 <= MAX_OCR_SIDE:
+        planes = [p.resize((p.width * 2, p.height * 2), Image.LANCZOS) for p in planes]
+    planes = [ImageOps.autocontrast(p) for p in planes]
     chunks: list[str] = []
-    for picture in (gray, ImageOps.invert(gray)):
+    for i, picture in enumerate([x for p in planes for x in (p, ImageOps.invert(p))]):
         buf = io.BytesIO()
         picture.save(buf, format="PNG")
-        for psm in ("11", "6"):
+        for psm in ("11", "6") if i < 2 else ("11",):
             try:  # the image goes in on stdin: tesseract mis-reads some temp-dir paths
                 r = subprocess.run(
                     ["tesseract", "stdin", "stdout", "-l", lang, "--psm", psm],
@@ -211,11 +218,12 @@ _GIT_ENV_DROP = re.compile(
 )
 
 
-def run_git(cwd: Path, *args: str, check: bool = True, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+def run_git(cwd: Path, *args: str, check: bool = True, input: bytes | None = None, extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
     # Never let the caller's repository (GIT_DIR and friends) or extra config leak into the scratch repo;
     # the user's ordinary config files (credential helper, url rewrites) stay.
     env = {k: v for k, v in os.environ.items() if not _GIT_ENV_DROP.match(k)}
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env.update(extra or {})
     cmd = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", *args]
     try:
         r = subprocess.run(cmd, cwd=cwd, env=env, input=input, capture_output=True, timeout=300)
@@ -260,11 +268,9 @@ def push_images(remote: str, pr: int, staged: list[Staged]) -> bool:
             if exists and tree == out(run_git(work, "rev-parse", f"{head}^{{tree}}")).strip():
                 return False
             name, email = COMMIT_IDENTITY
-            commit = out(
-                run_git(
-                    work, "-c", f"user.name={name}", "-c", f"user.email={email}",
-                    "commit-tree", tree, *parent, "-m", f"shot-annotate publish: PR #{pr} の画像",
-                )
+            who = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email}
+            commit = out(  # the environment wins over user.name, so a caller's GIT_AUTHOR_* must be overwritten, not left alone
+                run_git(work, "commit-tree", tree, *parent, "-m", f"shot-annotate publish: PR #{pr} の画像", extra=who)
             ).strip()
             r = run_git(work, "push", "-q", "origin", f"{commit}:refs/heads/{BRANCH}", check=False)
             if r.returncode == 0:
@@ -338,6 +344,8 @@ def run(args: argparse.Namespace) -> int:
     if bool(args.body_file) != bool(args.body_out):
         raise UsageError("--body-file と --body-out は一緒に渡す")
     body = args.body_file.read_text(encoding="utf-8") if args.body_file else None
+    if args.body_out:
+        args.body_out.unlink(missing_ok=True)  # a failed run must not leave an old body for `gh pr edit` to send
 
     deny_path = args.deny_file or default_deny_file()
     if deny_path.is_file():
@@ -377,18 +385,18 @@ def run(args: argparse.Namespace) -> int:
     base = f"https://github.com/{args.repo}/blob/{BRANCH}/{args.pr}"
     urls = {s.caption: f"{base}/{s.name}?raw=true" for s in staged}
     lines = {cap: md_image(cap, url) for cap, url in urls.items()}
-    new_body = None
+    new_body, left = None, []
     if body is not None:
         new_body, used, left = rewrite_body(body, lines)
-        missing = [s.caption for s in staged if s.caption not in used]
+        missing = [str(n) for n, s in enumerate(staged, 1) if s.caption not in used]
         if missing:
-            raise UsageError("本文に置き場の行 (画像:<説明>) が無い画像がある: " + " / ".join(missing))
+            raise UsageError(f"本文に置き場の行 (画像:<説明>) が無い画像がある(--image の {', '.join(missing)} 枚目。--caption を本文の説明に合わせる)")
         for reason in find_hits(new_body, deny):
             problems.append(f"本文が {reason} に当たった")
-        for cap in left:
-            print(f"shot-annotate: 画像を渡していない置き場の行が残った: (画像:{cap})", file=sys.stderr)
     if problems:
         raise CheckFailed("検査に引っかかったので何も上げない:\n  " + "\n  ".join(dict.fromkeys(problems)))
+    if new_body is not None and left:  # only after the checks: the text of a placeholder may be what was caught
+        print(f"shot-annotate: 画像を渡していない置き場の行が {len(left)} 個残った", file=sys.stderr)
 
     if args.dry_run:
         print("shot-annotate: --dry-run なので push しない", file=sys.stderr)

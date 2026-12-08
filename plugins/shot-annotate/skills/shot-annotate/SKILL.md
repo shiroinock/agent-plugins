@@ -48,11 +48,11 @@ nix run github:shiroinock/agent-plugins#shot-annotate -- \
 
 ```sh
 # 1. 今の本文を読む(read の資格)。本文に (画像:<説明>) の置き場の行を 1 枚 1 行で書いておく
-gh pr view <PR> -R <owner>/<name> --json body -q .body > body.md
+gh pr view <PR> -R <owner>/<name> --json body -q .body > body.md &&
 # 2. 検査して push し、置き場の行を画像に差し替えた本文を作る(push は git の資格)
 nix run github:shiroinock/agent-plugins#shot-annotate -- publish --repo <owner>/<name> --pr <PR> \
   --image after.png --caption "after・明るいテーマ" --image before.png --caption "before・明るいテーマ" \
-  --body-file body.md --body-out body-new.md
+  --body-file body.md --body-out body-new.md &&
 # 3. 本文を書く(write の資格)
 gh pr edit <PR> -R <owner>/<name> --body-file body-new.md
 ```

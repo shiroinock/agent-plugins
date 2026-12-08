@@ -76,15 +76,15 @@ nix run github:shiroinock/agent-plugins#shot-annotate -- --before before.png --a
 `gh pr edit --attach` は GitHub App のトークンでは GitHub の側で断られる(cli/cli #14309・#14495)。そこで画像は、リポジトリの孤立した枝 `pr-images`(main とつながらず、`.github` も無いので push しても Actions は動かない)の `<PR 番号>/<ファイル>` に普通の `git push` で置く。push の資格は、ふだんの git の credential helper が決める。PR の本文は GitHub の API を使わずに組み立て、`gh pr edit --body-file` で書く。
 
 ```
-gh pr view 123 -R owner/name --json body -q .body > body.md
+gh pr view 123 -R owner/name --json body -q .body > body.md &&
 nix run github:shiroinock/agent-plugins#shot-annotate -- publish \
   --repo owner/name --pr 123 \
   --image after.png --caption "after・明るいテーマ" \
-  --body-file body.md --body-out body-new.md
+  --body-file body.md --body-out body-new.md &&
 gh pr edit 123 -R owner/name --body-file body-new.md
 ```
 
-- 本文(`--body-file`)の `(画像:<説明>)` だけの行を、`![説明](https://github.com/owner/name/blob/pr-images/123/<ファイル>?raw=true)` に差し替える。`--caption` が本文の置き場の行と一致しない画像があると、何も上げずに止まる。`--body-file` を渡さなければ、Markdown を標準出力に出すだけ。
+- 本文(`--body-file`)の `(画像:<説明>)` だけの行を、`![説明](https://github.com/owner/name/blob/pr-images/123/<ファイル>?raw=true)` に差し替える。`--caption` が本文の置き場の行と一致しない画像があると、何も上げずに止まる。`--body-file` を渡さなければ、Markdown を標準出力に出すだけ。検査で止まった回は `--body-out` の古いファイルも消す(`&&` でつなぐので、止まった回に前の本文を PR に送ることは無い)。
 - 上げる前の検査(1 つでも当たれば何も上げず、終わりのコード 3 で止まる。理由は規則の名前だけを出し、当たった文字は出さない):
   - 画像の中の文字を OCR(tesseract、日本語と英語。明るい画面と暗い画面の両方)で読み、**禁止の語の一覧**と組み込みの形(`/Users/`・`/home/` のパス、メールアドレス、`ghp_`・`github_pat_`・`sk-`・AWS・Slack のトークン、JWT、秘密鍵、`op://`、Bearer)に当たらないかを見る。大文字小文字・全角半角・カタカナとひらがな・空白・見えない文字・`1`/`l`/`i`/`|`/`0`/`o` の読み違いは同じものとして比べる。
   - 画像のファイル名・説明・出来上がった本文も同じ検査にかける。

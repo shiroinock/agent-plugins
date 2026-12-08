@@ -65,7 +65,7 @@ class HitsTest(unittest.TestCase):
             "token ghp_abcdefghijkl",
             "GHU_ABCDEFGH1234",
             "github_pat_11ABCDEFG",
-            "key sk-ant-abcdefghijkl",
+            "key sk-ant-abcdefgh1234",
             "AKIAABCDEFGHIJKLMNOP",
             "xoxb-1234567890-abc",
             "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIx",
@@ -83,13 +83,19 @@ class HitsTest(unittest.TestCase):
             "AK1AABCDEFGHIJKLMNOP",
             "eyJhbGci0iJIUzI1NiJ9.eyJzdWIiOiIx",
             "/Users/some one",
-            "sk-ant-abcd efgh ijkl",
-            "Bearer abcdefgh ijklmnop 12345",
+            "sk-ant-api03-ab cd ef gh",
+            "sk- ant-api03-abcdefgh",
             "-----BEG1N PR1VATE KEY-----",
         ]:
             with self.subTest(text=text):
                 self.assertTrue(self.hits(text, []), text)
-        self.assertEqual(self.hits("Bearer token authentication is described below", []), [])
+        for ok in ["Bearer token authentication is described below", "SK-1 settings and more", "Bearer token authentication for OAuth 2.0"]:
+            self.assertEqual(self.hits(ok, []), [], ok)
+
+    def test_invisible_characters_inside_a_word(self):
+        for sep in ["\u034f", "\ufe0f", "\u200d", "\u00ad", "\u2060"]:
+            with self.subTest(sep=repr(sep)):
+                self.assertTrue(self.hits(f"zz{sep}user"))
 
     def test_sk_needs_a_word_boundary(self):
         self.assertEqual(self.hits("risk-assessments are fine", []), [])
@@ -285,9 +291,15 @@ class PublishGitTest(Base):
         subprocess.run(["git", "init", "-q", "-b", "pr-images", str(w)], check=True)
         (w / "7").symlink_to(outside)  # "7" is a symlink on the branch
         (w / ".gitattributes").write_text("* filter=evil\n")
+        marker = self.dir / "filter-ran"
+        cfg = self.dir / "gitconfig"
+        cfg.write_text(f'[filter "evil"]\n\tclean = touch {marker}; cat\n\trequired = true\n')
         git(w, "add", "-A")
         git(w, "commit", "-q", "-m", "x")
         git(w, "push", "-q", str(self.remote), "pr-images")
+        env = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(cfg)})  # only for publish, not for the seeding above
+        env.start()
+        self.addCleanup(env.stop)
         code, _, err = self.publish(pr="7")
         self.assertNotEqual(code, 0)  # a symlink where the directory should be: refuse, never follow
         self.assertEqual(list(outside.iterdir()), [])
@@ -296,6 +308,7 @@ class PublishGitTest(Base):
         name = [t for t in self.remote_tree() if t.startswith("8/")][0]
         blob = subprocess.run(["git", "show", f"pr-images:{name}"], cwd=self.remote, capture_output=True).stdout
         self.assertEqual(Image.open(io.BytesIO(blob)).size, (60, 40))  # stored as checked, not through any filter
+        self.assertFalse(marker.exists())
 
     def test_non_ascii_dot_github_path_is_still_found(self):
         w = self.dir / "uni"
@@ -308,6 +321,16 @@ class PublishGitTest(Base):
         code, _, err = self.publish()
         self.assertEqual(code, 2)
         self.assertIn(".github", err)
+
+    def test_commit_identity_ignores_the_callers_environment(self):
+        env = {"GIT_AUTHOR_NAME": "Real Person", "GIT_AUTHOR_EMAIL": "real@example.invalid",
+               "GIT_COMMITTER_NAME": "Real Person", "GIT_COMMITTER_EMAIL": "real@example.invalid"}
+        with mock.patch.dict(os.environ, env):
+            code, _, err = self.publish()
+        self.assertEqual(code, 0, err)
+        log = git(self.remote, "log", "-1", "--format=%an <%ae> / %cn <%ce>", "pr-images")
+        self.assertNotIn("Real Person", log)
+        self.assertNotIn("real@example.invalid", log)
 
     def test_dry_run_does_not_push(self):
         code, out, err = self.publish("--dry-run")
@@ -384,6 +407,26 @@ class PublishCheckTest(Base):
         self.assertEqual(code, 3)
         self.assertNotIn("zzuser", err.lower())
         self.assertIn("1 枚目", err)
+
+    def test_stale_body_out_is_removed_when_the_run_fails(self):
+        body, out = self.dir / "b.md", self.dir / "o.md"
+        body.write_text("(画像:after)\n")
+        out.write_text("old body from an earlier run\n")
+        self.ocr.write_text("zzuser\n")
+        code, _, _ = self.publish("--body-file", str(body), "--body-out", str(out), captions=["after"])
+        self.assertEqual(code, 3)
+        self.assertFalse(out.exists())
+
+    def test_messages_do_not_echo_a_caption_taken_from_the_file_name(self):
+        bad = self.image("zzuser-shot.png")
+        body = self.dir / "b.md"
+        body.write_text("(画像:other)\n")
+        code, _, err = self.publish("--body-file", str(body), "--body-out", str(self.dir / "o.md"), images=[bad])
+        self.assertNotIn("zzuser", err.lower())
+        body.write_text("(画像:zzuser-shot)\n(画像:zzuser left over)\n")
+        code, _, err = self.publish("--body-file", str(body), "--body-out", str(self.dir / "o.md"), images=[bad])
+        self.assertEqual(code, 3)
+        self.assertNotIn("zzuser", err.lower().replace("禁止の語の一覧", ""))
 
     def test_missing_deny_file_is_refused_unless_allowed(self):
         self.deny.unlink()
@@ -475,6 +518,17 @@ class RealOcrTest(unittest.TestCase):
             self.assertTrue(publish.find_hits(text, DENY), (dark, text))
             text = publish.ocr_text(self.shot("Save the settings", dark), "eng")
             self.assertEqual(publish.find_hits(text, DENY), [], (dark, text))
+
+    def test_reads_text_that_differs_only_in_colour(self):
+        if not self.ocr_ok():
+            self.skipTest("この環境の tesseract は画面の文字を読めない")
+        # equal luminance (0.299R + 0.587G + 0.114B), different hue: invisible in a plain grey conversion
+        img = Image.new("RGB", (900, 120), (200, 60, 60))
+        ImageDraw.Draw(img).text((20, 30), "project zzuser board", fill=(0, 145, 145), font=ImageFont.load_default(size=40))
+        lum = lambda c: 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
+        self.assertLess(abs(lum((200, 60, 60)) - lum((0, 145, 145))), 15)
+        text = publish.ocr_text(img, "eng")
+        self.assertTrue(publish.find_hits(text, DENY), text)
 
 
 if __name__ == "__main__":
