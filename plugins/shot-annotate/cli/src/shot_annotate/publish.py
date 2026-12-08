@@ -218,7 +218,7 @@ def check_ocr_languages(lang: str) -> None:
 
 
 TILE = 1600  # a side above 2 * this is cut into overlapping tiles so small text can still be enlarged
-TILE_OVERLAP = 240
+TILE_OVERLAP = 400
 
 
 def tiles(size: tuple[int, int]) -> list[tuple[int, int, int, int]]:
@@ -240,17 +240,22 @@ def tiles(size: tuple[int, int]) -> list[tuple[int, int, int, int]]:
 def ocr_text(img: Image.Image, lang: str) -> list[str]:
     """The text of each tesseract pass: per tile, over contrast variants (light, dark, per colour channel)."""
     check_ocr_languages(lang)
-    chunks: list[str] = []
-    for box in tiles(img.size):
-        chunks += _ocr_tile(img.crop(box) if box != (0, 0, *img.size) else img, lang)
+    boxes = tiles(img.size)
+    if len(boxes) == 1:
+        return _ocr_tile(img, lang, 2)
+    # Enlarged tiles read small text; the whole image (not enlarged) reads long words that would straddle a seam.
+    chunks = _ocr_tile(img, lang, 1)
+    for box in boxes:
+        chunks += _ocr_tile(img.crop(box), lang, 2)
     return chunks
 
 
-def _ocr_tile(img: Image.Image, lang: str) -> list[str]:
+def _ocr_tile(img: Image.Image, lang: str, scale: int) -> list[str]:
     # Text can differ from its background in hue only (same luminance): read each colour channel as well.
     rgb = img.convert("RGB")
     planes = [rgb.convert("L"), *rgb.split()]
-    planes = [p.resize((p.width * 2, p.height * 2), Image.LANCZOS) for p in planes]
+    if scale != 1:
+        planes = [p.resize((p.width * scale, p.height * scale), Image.LANCZOS) for p in planes]
     planes = [ImageOps.autocontrast(p) for p in planes]
     chunks: list[str] = []
     for i, picture in enumerate([x for p in planes for x in (p, ImageOps.invert(p))]):

@@ -673,6 +673,14 @@ class RealOcrTest(unittest.TestCase):
         self.assertTrue(publish.find_hits(text, [(1, "private-demo")]), text)
         self.assertTrue(publish.find_hits(text, []), text)
 
+    def test_a_long_word_on_a_tile_seam_is_still_read(self):
+        if not self.ocr_ok():
+            self.skipTest("この環境の tesseract は画面の文字を読めない")
+        img = Image.new("RGB", (2960, 300), (250, 250, 250))
+        ImageDraw.Draw(img).text((1300, 100), "internal-payment-reconciliation", fill=(30, 30, 30), font=ImageFont.load_default(size=24))
+        text = publish.ocr_text(img, "eng")
+        self.assertTrue(publish.find_hits(text, [(1, "internal-payment-reconciliation")]), text)
+
     def test_reads_text_that_differs_only_in_colour(self):
         if not self.ocr_ok():
             self.skipTest("この環境の tesseract は画面の文字を読めない")
