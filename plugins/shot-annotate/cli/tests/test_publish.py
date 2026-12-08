@@ -705,6 +705,15 @@ class BodyTest(Base):
         self.assertEqual(lines[-1], "- 普通の項目 (画像:zz)")  # text before the placeholder: not a placeholder line
         self.assertEqual(lines[0], "## 画像")
 
+    def test_indented_placeholder_outside_a_list_is_not_a_code_block(self):
+        code, _, err = self.run_body("    (画像:a)\n\t(画像:b)\n- [ ] (画像:c)\n- (画像:left)\n", ["a", "b", "c"], [self.image("a.png"), self.image("b.png", (9, 9, 99)), self.image("c.png", (99, 9, 9))])
+        self.assertEqual(code, 0, err)
+        lines = self.out.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(lines[0].startswith("![a]") and lines[1].startswith("![b]"))
+        self.assertTrue(lines[2].startswith("- [ ] ![c]"))
+        self.assertEqual(lines[3], "- (画像:left)")  # unknown caption in a list item: left as it was
+        self.assertIn("置き場の行が 1 個残った", err)
+
     def test_image_without_placeholder_is_refused_before_push(self):
         code, _, err = self.run_body("no placeholder here\n", ["after"])
         self.assertEqual(code, 2)
