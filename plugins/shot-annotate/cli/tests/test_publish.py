@@ -78,6 +78,9 @@ class HitsTest(unittest.TestCase):
             '"AWS_ACCESS_KEY_ID": "AKI AR1BCDEFGH | JKLHMN9"',
             '"aws_access_key_id": "AKI AR1BCDEFGH | JKLHMN9"',
             "Authorization: Basic ZGVtbzpleGFtcGxlMTIz",
+            '"Authorization": "Basic ZGVtbzpleGFtcGxlMTIz"',
+            "Authorization: Basic ZGV2OnB3",
+            "Authorization: Basic dXNlcjpwYXNz",
             "dev@例え.jp",
             "https://example.invalid/?q=sampleperson%40example.invalid",
             "https://example.invalid/?q=sampleperson%\n40example.invalid",
@@ -114,7 +117,7 @@ class HitsTest(unittest.TestCase):
         ]:
             with self.subTest(text=text):
                 self.assertTrue(self.hits(text, []), text)
-        for ok in ["Asia Pacific region", "Asia international business school", "ASIA PACIFIC REGION OVERVIEW", "Session token expiry"]:
+        for ok in ["Authorization: Basic authentication is described below", "Asia Pacific region", "Asia international business school", "ASIA PACIFIC REGION OVERVIEW", "Session token expiry"]:
             self.assertEqual(self.hits(ok, []), [], ok)
         for ok in ["Bearer token authentication is described below", "SK-1 settings and more", "Bearer token authentication for OAuth 2.0", "Bearer: token authentication is described below"]:
             self.assertEqual(self.hits(ok, []), [], ok)
@@ -493,6 +496,7 @@ class PublishGitTest(Base):
         self.assertEqual(seen["GIT_ASKPASS"], "false")
         self.assertEqual(seen["SSH_ASKPASS"], "false")
         self.assertIn("core.askPass=false", seen["cmd"])
+        self.assertIn("BatchMode=yes", seen["GIT_SSH_COMMAND"])
         self.assertFalse(marker.exists())
 
     def test_dry_run_does_not_push(self):
@@ -711,6 +715,14 @@ class BodyTest(Base):
             code, _, _ = self.run_body(f"{text}\n(画像:after)\n", ["after"])
             self.assertEqual(code, 3, text)
         self.assertIsNone(self.remote_tree())
+
+    def test_a_file_named_like_the_old_staging_path_is_left_alone(self):
+        mine = self.dir / "o.md.shot-annotate-tmp"
+        mine.write_text("precious\n")
+        self.body.write_text("(画像:after)\n")
+        code, _, err = self.publish("--body-file", str(self.body), "--body-out", str(self.dir / "o.md"), captions=["after"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(mine.read_text(), "precious\n")
 
     def test_unwritable_body_out_fails_before_anything_is_pushed(self):
         self.body.write_text("(画像:after)\n")

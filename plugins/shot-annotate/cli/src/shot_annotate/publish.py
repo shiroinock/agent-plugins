@@ -125,7 +125,6 @@ DEFAULT_PATTERNS = [
     # Bearer: a bare token of 20+ chars in a row; after "Authorization: Bearer" a token split by OCR spaces
     # (needs two digits, and may wrap onto the next line) or, when it stays on one line, any 20+ chars.
     Pattern("Bearer トークン", re.compile(rf"bearer[: ]+[a-z0-9._~+/=-]{{20,}}|{_loose('authorization')}[: ]+bearer[: ]+(?=(?:[a-z_.~+/= -]*\d){{2}})(?:[a-z0-9._~+/=-][ ]?){{15,}}"), spaced_only=True),
-    Pattern("Authorization の Basic 資格情報", re.compile(rf"{_loose('authorization')}[: ]+basic[: ]+[a-z0-9+/=]{{12,}}"), spaced_only=True),
     Pattern("Bearer トークン(Authorization の行)", re.compile(rf"{_loose('authorization')}[: ]+bearer[: ]+(?:[a-z0-9._~+/=-][ ]?){{20,}}"), spaced_only=True, per_line=True),
 ]
 
@@ -146,6 +145,20 @@ def load_deny(path: Path) -> list[tuple[int, str]]:
             raise UsageError(f"{path} の {n} 行目: 禁止の語は 2 文字以上にする(1 文字だと何でも止まる)")
         words.append((n, line))
     return words
+
+
+_BASIC_RE = re.compile(r"authorization[\"']?[: ]+[\"']?basic[: ]+([A-Za-z0-9+/=]{6,})", re.I)
+
+
+def _basic_credentials(text: str) -> bool:
+    """`Authorization: Basic <base64>` -- checked on the original case, since base64 is mixed-case and an English
+    word (`Basic authentication`) is not."""
+    flat = " ".join(unicodedata.normalize("NFKC", text).split())
+    for m in _BASIC_RE.finditer(flat):
+        tok = m.group(1)
+        if "=" in tok or (re.search(r"[A-Z]", tok) and re.search(r"[a-z0-9]", tok)) or re.search(r"\d", tok):
+            return True
+    return False
 
 
 def find_hits(text: str | list[str], deny: list[tuple[int, str]]) -> list[str]:
@@ -169,6 +182,8 @@ def _find_hits(text: str, deny: list[tuple[int, str]]) -> list[str]:
     spaced = " ".join(normed.split())
     tight = squash(spaced)
     hits: list[str] = []
+    if _basic_credentials(text):
+        hits.append("Authorization の Basic 資格情報")
     folded_spaced = fold(spaced)
     folded = fold(tight)
     for p in DEFAULT_PATTERNS:
@@ -319,6 +334,7 @@ def run_git(cwd: Path, *args: str, check: bool = True, input: bytes | None = Non
     env["GIT_TERMINAL_PROMPT"] = "0"
     # Credential helpers stay; an askpass program (a GUI prompt, a hung script) must not be started.
     env["GIT_ASKPASS"] = env["SSH_ASKPASS"] = "false"
+    env["GIT_SSH_COMMAND"] = (env.get("GIT_SSH_COMMAND") or "ssh") + " -o BatchMode=yes"  # no host-key / passphrase prompt on a terminal
     env.update(extra or {})
     cmd = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.askPass=false", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", *args]
     try:
@@ -514,8 +530,10 @@ def run(args: argparse.Namespace) -> int:
     # the machine; it only takes its real name once the images are up.
     staging = None
     if new_body is not None:
-        staging = args.body_out.with_name(args.body_out.name + ".shot-annotate-tmp")
-        staging.write_text(new_body, encoding="utf-8")
+        fd, tmp_name = tempfile.mkstemp(prefix=args.body_out.name + ".", suffix=".shot-annotate-tmp", dir=args.body_out.parent)
+        staging = Path(tmp_name)  # exclusive: never a file that was already there
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(new_body)
     try:
         if args.dry_run:
             print("shot-annotate: --dry-run なので push しない", file=sys.stderr)
