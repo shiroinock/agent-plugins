@@ -113,8 +113,8 @@ DEFAULT_PATTERNS = [
     Pattern("GitHub の fine-grained トークン(github_pat_)", re.compile(rf"{_f('github_pat_')}[a-z0-9_]{{6,}}")),
     # sk- keys may come out of OCR split by spaces; matched on the unfolded text (spaced_only), so \d is a real digit.
     Pattern("sk- で始まる API キー", re.compile(r"(?<![a-z0-9])s ?k ?-(?=(?:[a-z_ -]*\d){2})[ ]?(?:[a-z0-9_-][ ]?){12,}"), spaced_only=True),
-    # AKIA/ASIA + the rest as one token, possibly wrapped once (not "Asia Pacific region" run together by whitespace removal)
-    Pattern("AWS のアクセスキー", re.compile(rf"(?<![a-z0-9])(?:{_loose('akia')}|{_loose('asia')})(?:[a-z0-9][ ]?){{12,16}}"), spaced_only=True),
+    # AKIA/ASIA + the rest as one token, possibly wrapped once, also right after the prefix (not "Asia Pacific region" run together by whitespace removal)
+    Pattern("AWS のアクセスキー", re.compile(rf"(?<![a-z0-9])(?:{_loose('akia')}|{_loose('asia')})(?:(?:[a-z0-9][ ]?){{12,16}}|[ ][a-z0-9]{{16}}(?![a-z0-9]))"), spaced_only=True),
     Pattern("AWS の秘密の資格情報の名前", re.compile(rf"{_f('aws_secret_access_key')}|{_f('aws_session_token')}|(?:{_f('secretaccesskey')}|{_f('sessiontoken')})\"? ?[:=]")),
     Pattern("Slack のトークン", re.compile(rf"{_f('xox')}[baprs]-[a-z0-9-]{{6,}}")),
     Pattern("JWT らしい文字列", re.compile(rf"{_f('eyj')}[a-z0-9_-]{{10,}}\.[a-z0-9_-]{{6,}}")),

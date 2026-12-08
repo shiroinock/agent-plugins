@@ -70,6 +70,7 @@ class HitsTest(unittest.TestCase):
             "ASIAABCDEFGHIJKLMNOP",
             "AKIAABCDEFGH\nIJKLMNOP",
             "ASIAABCD EFGHIJKLMNOP",
+            "key AKIA\nABCDEFGHIJKLMNOP",
             "AWS_SECRET_ACCESS_KEY=redacted",
             "export AWS_SESSION_TOKEN=redacted",
             '"SecretAccessKey": "wJalrXUtnFEMI"',
@@ -104,7 +105,7 @@ class HitsTest(unittest.TestCase):
         ]:
             with self.subTest(text=text):
                 self.assertTrue(self.hits(text, []), text)
-        for ok in ["Asia Pacific region", "ASIA PACIFIC REGION OVERVIEW", "Session token expiry"]:
+        for ok in ["Asia Pacific region", "Asia international business school", "ASIA PACIFIC REGION OVERVIEW", "Session token expiry"]:
             self.assertEqual(self.hits(ok, []), [], ok)
         for ok in ["Bearer token authentication is described below", "SK-1 settings and more", "Bearer token authentication for OAuth 2.0", "Bearer: token authentication is described below"]:
             self.assertEqual(self.hits(ok, []), [], ok)
