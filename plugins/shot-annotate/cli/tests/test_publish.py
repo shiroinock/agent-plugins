@@ -84,13 +84,19 @@ class HitsTest(unittest.TestCase):
             "eyJhbGci0iJIUzI1NiJ9.eyJzdWIiOiIx",
             "/Users/some one",
             "sk-ant-api03-ab cd ef gh",
+            "s k-ant-api03-abcdefgh",
+            "Authorization: Bearer abcd1234 efgh5678 ijkl",
             "sk- ant-api03-abcdefgh",
             "-----BEG1N PR1VATE KEY-----",
         ]:
             with self.subTest(text=text):
                 self.assertTrue(self.hits(text, []), text)
-        for ok in ["Bearer token authentication is described below", "SK-1 settings and more", "Bearer token authentication for OAuth 2.0"]:
+        for ok in ["Bearer token authentication is described below", "SK-1 settings and more", "Bearer token authentication for OAuth 2.0", "Bearer: token authentication is described below"]:
             self.assertEqual(self.hits(ok, []), [], ok)
+
+    def test_invisible_filler_between_base_and_combining_mark(self):
+        self.assertTrue(self.hits("か\u034f\u3099く", [(1, "がく")]))
+        self.assertTrue(self.hits("が\u3164く", [(1, "がく")]))
 
     def test_invisible_characters_inside_a_word(self):
         for sep in ["\u034f", "\ufe0f", "\u200d", "\u00ad", "\u2060"]:
@@ -290,10 +296,11 @@ class PublishGitTest(Base):
         w = self.dir / "seedbranch"
         subprocess.run(["git", "init", "-q", "-b", "pr-images", str(w)], check=True)
         (w / "7").symlink_to(outside)  # "7" is a symlink on the branch
-        (w / ".gitattributes").write_text("* filter=evil\n")
+        attrs = self.dir / "attributes"
+        attrs.write_text("* filter=evil\n")
         marker = self.dir / "filter-ran"
         cfg = self.dir / "gitconfig"
-        cfg.write_text(f'[filter "evil"]\n\tclean = touch {marker}; cat\n\trequired = true\n')
+        cfg.write_text(f'[core]\n\tattributesFile = {attrs}\n[filter "evil"]\n\tclean = touch {marker}; cat\n\trequired = true\n')
         git(w, "add", "-A")
         git(w, "commit", "-q", "-m", "x")
         git(w, "push", "-q", str(self.remote), "pr-images")
@@ -309,6 +316,19 @@ class PublishGitTest(Base):
         blob = subprocess.run(["git", "show", f"pr-images:{name}"], cwd=self.remote, capture_output=True).stdout
         self.assertEqual(Image.open(io.BytesIO(blob)).size, (60, 40))  # stored as checked, not through any filter
         self.assertFalse(marker.exists())
+
+    def test_branch_made_from_main_is_refused(self):
+        w = self.dir / "frommain"
+        subprocess.run(["git", "init", "-q", "-b", "pr-images", str(w)], check=True)
+        (w / "README.md").write_text("a branch cut from a real main\n")
+        (w / "7").mkdir()
+        (w / "7" / "x.png").write_bytes(b"x")
+        git(w, "add", "-A")
+        git(w, "commit", "-q", "-m", "x")
+        git(w, "push", "-q", str(self.remote), "pr-images")
+        code, _, err = self.publish()
+        self.assertEqual(code, 2)
+        self.assertIn("以外のファイル", err)
 
     def test_non_ascii_dot_github_path_is_still_found(self):
         w = self.dir / "uni"
@@ -484,6 +504,13 @@ class BodyTest(Base):
     def test_body_text_is_checked(self):
         code, _, err = self.run_body("see /Users/someone/x\n(画像:after)\n", ["after"])
         self.assertEqual(code, 3)
+        self.assertIsNone(self.remote_tree())
+
+    def test_body_out_must_not_be_the_body_file(self):
+        self.body.write_text("(画像:shot)\n")
+        code, _, _ = self.publish("--body-file", str(self.body), "--body-out", str(self.body), captions=["shot"])
+        self.assertEqual(code, 2)
+        self.assertEqual(self.body.read_text(), "(画像:shot)\n")
         self.assertIsNone(self.remote_tree())
 
     def test_body_and_out_go_together(self):

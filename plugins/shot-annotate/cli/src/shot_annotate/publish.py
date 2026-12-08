@@ -45,8 +45,21 @@ class CheckFailed(Exception):
 # ---- text normalisation and the forbidden-word check ---------------------------------
 
 
+def _ignorable(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        unicodedata.category(ch) == "Cf"
+        or cp in (0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0)
+        or 0x180B <= cp <= 0x180F
+        or 0xFE00 <= cp <= 0xFE0F
+        or 0xE0100 <= cp <= 0xE01EF
+    )
+
+
 def norm(s: str) -> str:
     """NFKC (full-width -> ASCII), no invisible characters, case-folded, katakana -> hiragana."""
+    # default-ignorable characters go first: left between a base and a combining mark they would stop NFKC composing them
+    s = "".join(ch for ch in s if not _ignorable(ch))
     s = unicodedata.normalize("NFKC", s)
     # format/control characters and stray combining marks (zero-width joiners, variation selectors, U+034F ...)
     s = "".join(ch for ch in s if ch.isspace() or unicodedata.category(ch) not in ("Cf", "Cc", "Mn", "Me"))
@@ -85,13 +98,14 @@ DEFAULT_PATTERNS = [
     Pattern("GitHub のトークン(ghp_・gho_・ghu_・ghs_・ghr_)", re.compile(rf"{_f('gh')}[pousr]_[a-z0-9]{{6,}}")),
     Pattern("GitHub の fine-grained トークン(github_pat_)", re.compile(rf"{_f('github_pat_')}[a-z0-9_]{{6,}}")),
     # sk- keys may come out of OCR split by spaces; matched on the unfolded text (spaced_only), so \d is a real digit.
-    Pattern("sk- で始まる API キー", re.compile(r"(?<![a-z0-9])sk-(?=(?:[a-z_ -]*\d){2})[ ]?(?:[a-z0-9_-][ ]?){12,}"), spaced_only=True),
+    Pattern("sk- で始まる API キー", re.compile(r"(?<![a-z0-9])s ?k-(?=(?:[a-z_ -]*\d){2})[ ]?(?:[a-z0-9_-][ ]?){12,}"), spaced_only=True),
     Pattern("AWS のアクセスキー", re.compile(rf"{_f('akia')}[a-z0-9]{{12,}}")),
     Pattern("Slack のトークン", re.compile(rf"{_f('xox')}[baprs]-[a-z0-9-]{{6,}}")),
     Pattern("JWT らしい文字列", re.compile(rf"{_f('eyj')}[a-z0-9_-]{{10,}}\.[a-z0-9_-]{{6,}}")),
     Pattern("秘密鍵のヘッダー", re.compile(rf"-----{_f('begin')}[a-z ]*{_f('private key')}")),
     Pattern("1Password の参照(op://)", re.compile(rf"{_f('op://')}[a-z0-9]")),
-    Pattern("Bearer トークン", re.compile(rf"{_f('bearer')}[: ]+[a-z0-9._~+/=-]{{20,}}")),
+    # a bare "Bearer <20+ chars>", or any bearer token split by OCR spaces when it follows "Authorization:"
+    Pattern("Bearer トークン", re.compile(r"bearer[: ]+[a-z0-9._~+/=-]{20,}|authorization[: ]+bearer[: ]+(?=(?:[a-z_. -]*\d){2})[a-z0-9._~+/=](?:[a-z0-9._~+/=-][ ]?){14,}"), spaced_only=True),
 ]
 
 
@@ -259,6 +273,8 @@ def push_images(remote: str, pr: int, staged: list[Staged]) -> bool:
                 names = out(run_git(work, "ls-tree", "-r", "-z", "--name-only", head)).split("\0")
                 if any(t == ".github" or t.startswith(".github/") for t in names):
                     raise UsageError(f"{BRANCH} の枝に .github がある(push で Actions が動きうるので上げない)")
+                if any(not re.fullmatch(r"\d+", t.split("/")[0]) for t in names if t):
+                    raise UsageError(f"{BRANCH} の枝に <PR 番号>/ 以外のファイルがある(この道具が作った枝ではない。main から作った枝かもしれないので上げない)")
                 run_git(work, "read-tree", head)
                 parent = ["-p", head]
             for s in staged:
@@ -345,6 +361,8 @@ def run(args: argparse.Namespace) -> int:
         raise UsageError("--body-file と --body-out は一緒に渡す")
     body = args.body_file.read_text(encoding="utf-8") if args.body_file else None
     if args.body_out:
+        if args.body_file.resolve() == args.body_out.resolve():
+            raise UsageError("--body-out は --body-file と別のファイルにする(失敗した回に元の本文を消さないため)")
         args.body_out.unlink(missing_ok=True)  # a failed run must not leave an old body for `gh pr edit` to send
 
     deny_path = args.deny_file or default_deny_file()
