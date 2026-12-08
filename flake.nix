@@ -12,12 +12,22 @@
         "aarch64-linux"
       ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      # Tools `shot-annotate publish` runs: OCR (Japanese + English) and git.
+      runtimeTools = pkgs: [
+        (pkgs.tesseract.override {
+          enableLanguages = [
+            "eng"
+            "jpn"
+          ];
+        })
+        pkgs.git
+      ];
     in
     {
       packages = forAllSystems (pkgs: rec {
         shot-annotate = pkgs.python3Packages.buildPythonApplication {
           pname = "shot-annotate";
-          version = "0.1.0";
+          version = "0.2.0";
           pyproject = true;
           src = ./plugins/shot-annotate/cli;
           build-system = [ pkgs.python3Packages.setuptools ];
@@ -25,6 +35,13 @@
             numpy
             pillow
           ];
+          makeWrapperArgs = [
+            "--prefix"
+            "PATH"
+            ":"
+            (pkgs.lib.makeBinPath (runtimeTools pkgs))
+          ];
+          nativeCheckInputs = runtimeTools pkgs;
           checkPhase = ''
             runHook preCheck
             python -m unittest discover -s tests -v
@@ -55,7 +72,8 @@
               ps.numpy
               ps.pillow
             ]))
-          ];
+          ]
+          ++ runtimeTools pkgs;
           shellHook = ''
             export PYTHONPATH="$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")/plugins/shot-annotate/cli/src''${PYTHONPATH:+:$PYTHONPATH}"
           '';

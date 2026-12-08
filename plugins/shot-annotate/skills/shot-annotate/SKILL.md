@@ -41,3 +41,22 @@ nix run github:shiroinock/agent-plugins#shot-annotate -- \
 ## 試験
 
 リポジトリのルートで `nix build`(ビルド中に試験が流れる)か `nix flake check`。手元で回すなら `nix develop` に入って `python -m unittest discover -s plugins/shot-annotate/cli/tests`。
+
+## PR の本文に画像を入れる(shot-annotate publish)
+
+ユーザーに画像を手で貼らせない。印を付けた画像(上の出力)を `shot-annotate publish` に渡すと、検査(OCR で禁止の語・`/Users/`・メールアドレス・トークンらしい文字列を探す)とメタデータの除去をして、リポジトリの孤立した枝 `pr-images` の `<PR 番号>/` に `git push` し、本文に入れる画像の Markdown を出す。
+
+```sh
+# 1. 今の本文を読む(read の資格)。本文に (画像:<説明>) の置き場の行を 1 枚 1 行で書いておく
+gh pr view <PR> --json body -q .body > body.md
+# 2. 検査して push し、置き場の行を画像に差し替えた本文を作る(push は git の資格)
+nix run github:shiroinock/agent-plugins#shot-annotate -- publish --repo <owner>/<name> --pr <PR> \
+  --image after.png --caption "after・明るいテーマ" --image before.png --caption "before・明るいテーマ" \
+  --body-file body.md --body-out body-new.md
+# 3. 本文を書く(write の資格)
+gh pr edit <PR> --body-file body-new.md
+```
+
+- `--caption` は本文の `(画像:<説明>)` の説明と同じ字にする。合わない画像があると何も上げずに止まる。
+- 終わりのコード 3 は検査に当たった印。何も上げていない。理由(どの規則か)を読み、画像を撮り直す(窓だけを撮る・見本は作り物のデータ)。禁止の語の一覧は `$XDG_CONFIG_HOME/shot-annotate/deny.txt`(1 行 1 語。公開のリポジトリには書かない)。
+- 上がった画像は、マージの前に窓口が目で見る。`pr-images` の枝は消さない(消すと過去の PR の画像が見えなくなる)。

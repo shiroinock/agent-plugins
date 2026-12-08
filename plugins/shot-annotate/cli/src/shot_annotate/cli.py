@@ -479,6 +479,11 @@ def run(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "publish":
+        from . import publish
+
+        return publish.main(argv[1:])
     args = build_parser().parse_args(argv)
     try:
         return run(args)

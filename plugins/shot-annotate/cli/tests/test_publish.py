@@ -1,0 +1,397 @@
+import contextlib
+import io
+import os
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from PIL import Image, ImageDraw, ImageFont
+from PIL.PngImagePlugin import PngInfo
+
+from shot_annotate import publish
+from shot_annotate.cli import main
+
+# Made-up forbidden words (the real list lives in the user's XDG config, never here).
+DENY = [(1, "zzuser"), (2, "Qux-Project"), (3, "ひらがなさん"), (4, "ＦｕｌｌＷｉｄｔｈ")]
+
+FAKE_TESSERACT = """#!/bin/sh
+if [ -n "$FAKE_OCR_EXIT" ]; then echo "boom" >&2; exit "$FAKE_OCR_EXIT"; fi
+cat "$FAKE_OCR_TEXT"
+"""
+
+
+def git(cwd, *args):
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        cwd=cwd, capture_output=True, text=True, check=True,
+    ).stdout
+
+
+class HitsTest(unittest.TestCase):
+    def hits(self, text, deny=DENY):
+        return publish.find_hits(text, deny)
+
+    def test_clean_text(self):
+        self.assertEqual(self.hits("Save the settings\ntask-force assessment /usr/bin"), [])
+
+    def test_deny_word_case_width_and_spaces(self):
+        self.assertTrue(self.hits("hello ZZUser here"))
+        self.assertTrue(self.hits("ｚｚｕｓｅｒ"))  # full-width
+        self.assertTrue(self.hits("zz user"))  # OCR split the word
+        self.assertTrue(self.hits("qux- PROJECT"))
+        self.assertTrue(self.hits("ヒラガナサン"))  # katakana for a hiragana entry
+        self.assertTrue(self.hits("fullwidth"))  # half-width text for a full-width entry
+        self.assertTrue(self.hits("zz\u200buser"))  # zero-width space inside
+
+    def test_deny_word_with_confusable_glyphs(self):
+        self.assertTrue(self.hits("Qux-Pr0ject"))  # 0 for o
+        self.assertTrue(self.hits("zzuser", [(1, "zzuser")]))
+        self.assertTrue(self.hits("ZZ1SER", [(1, "zzlser")]))  # 1 and l are the same glyph to OCR
+        self.assertTrue(self.hits("Qux-Pro|ect".replace("|", "j"), DENY))
+
+    def test_default_patterns(self):
+        for text in [
+            "/Users/someone/Desktop",
+            "/ Users / someone",
+            "C:\\Users\\someone",
+            "/home/someone/x",
+            "mail me at someone@example.invalid",
+            "token ghp_abcdefghijkl",
+            "GHU_ABCDEFGH1234",
+            "github_pat_11ABCDEFG",
+            "key sk-ant-abcdefghijkl",
+            "AKIAABCDEFGHIJKLMNOP",
+            "xoxb-1234567890-abc",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIx",
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "op://AI-Claude/item/field",
+            "Authorization: Bearer abcdefghijklmnopqrstuvwxyz",
+        ]:
+            with self.subTest(text=text):
+                self.assertTrue(self.hits(text, []), text)
+
+    def test_sk_needs_a_word_boundary(self):
+        self.assertEqual(self.hits("risk-assessments are fine", []), [])
+        self.assertEqual(self.hits("the task-force-leaders", []), [])
+
+    def test_reasons_do_not_echo_the_text(self):
+        reasons = self.hits("zzuser ghp_abcdefghijkl")
+        self.assertTrue(reasons)
+        self.assertFalse(any("zzuser" in r or "abcdefghijkl" in r for r in reasons))
+
+
+class DenyFileTest(unittest.TestCase):
+    def test_load(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "deny.txt"
+            p.write_text("# comment\n\nfoo-bar\n  baz  \n", encoding="utf-8")
+            self.assertEqual(publish.load_deny(p), [(3, "foo-bar"), (4, "baz")])
+
+    def test_one_character_entry_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "deny.txt"
+            p.write_text("a\n", encoding="utf-8")
+            with self.assertRaises(publish.UsageError):
+                publish.load_deny(p)
+
+    def test_default_path_follows_xdg(self):
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/xdg"}):
+            self.assertEqual(publish.default_deny_file(), Path("/xdg/shot-annotate/deny.txt"))
+
+
+class MetadataTest(unittest.TestCase):
+    def test_exif_and_text_chunks_are_gone(self):
+        img = Image.new("RGB", (20, 10), (10, 20, 30))
+        exif = Image.Exif()
+        exif[0x010F] = "SecretMaker"
+        meta = PngInfo()
+        meta.add_text("Author", "zzuser")
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", exif=exif, pnginfo=meta, dpi=(144, 144))
+        src = Image.open(io.BytesIO(buf.getvalue()))
+        self.assertTrue(src.info)
+        data = publish.strip_metadata(src)
+        self.assertNotIn(b"zzuser", data)
+        self.assertNotIn(b"SecretMaker", data)
+        out = Image.open(io.BytesIO(data))
+        self.assertEqual(out.info, {})
+        self.assertEqual(out.size, (20, 10))
+        self.assertEqual(out.getpixel((0, 0)), (10, 20, 30))
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        # a fake tesseract in front of PATH; FAKE_OCR_TEXT is what it "reads"
+        self.bin = self.dir / "bin"
+        self.bin.mkdir()
+        t = self.bin / "tesseract"
+        t.write_text(FAKE_TESSERACT)
+        t.chmod(t.stat().st_mode | stat.S_IEXEC)
+        self.ocr = self.dir / "ocr.txt"
+        self.ocr.write_text("Save the settings\n")
+        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_OCR_TEXT": str(self.ocr)}
+        p = mock.patch.dict(os.environ, env)
+        p.start()
+        self.addCleanup(p.stop)
+        os.environ.pop("FAKE_OCR_EXIT", None)
+        self.deny = self.dir / "deny.txt"
+        self.deny.write_text("zzuser\nQux-Project\n", encoding="utf-8")
+        # a bare "remote" that already has a main branch
+        self.remote = self.dir / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.remote)], check=True)
+        seed = self.dir / "seed"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(seed)], check=True)
+        (seed / ".github" / "workflows").mkdir(parents=True)
+        (seed / ".github" / "workflows" / "ci.yml").write_text("on: push\n")
+        (seed / "README.md").write_text("hi\n")
+        git(seed, "add", "-A")
+        git(seed, "commit", "-q", "-m", "seed")
+        git(seed, "push", "-q", str(self.remote), "main")
+
+    def image(self, name, color=(40, 90, 200), size=(60, 40)):
+        p = self.dir / name
+        Image.new("RGB", size, color).save(p)
+        return str(p)
+
+    def publish(self, *extra, pr="7", images=None, captions=None, repo="owner/name", remote=True):
+        images = images or [self.image("shot.png")]
+        argv = ["publish", "--repo", repo, "--pr", pr, "--deny-file", str(self.deny)]
+        for i in images:
+            argv += ["--image", i]
+        for c in captions or []:
+            argv += ["--caption", c]
+        if remote:
+            argv += ["--remote-url", str(self.remote)]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main([*argv, *extra])
+        return code, out.getvalue(), err.getvalue()
+
+    def remote_tree(self, ref="pr-images"):
+        r = subprocess.run(["git", "ls-tree", "-r", "--name-only", ref], cwd=self.remote, capture_output=True, text=True)
+        return r.stdout.split() if r.returncode == 0 else None
+
+
+class PublishGitTest(Base):
+    def test_creates_orphan_branch_and_prints_markdown(self):
+        code, out, err = self.publish(captions=["after・変わった範囲に枠と番号"])
+        self.assertEqual(code, 0, err)
+        tree = self.remote_tree()
+        self.assertEqual(len(tree), 1)
+        self.assertRegex(tree[0], r"^7/shot-[0-9a-f]{10}\.png$")
+        self.assertEqual(out.strip(), f"![after・変わった範囲に枠と番号](https://github.com/owner/name/blob/pr-images/{tree[0]}?raw=true)")
+        # no common history with main, and no .github (so a push there starts no workflow)
+        self.assertEqual(git(self.remote, "rev-list", "--max-parents=0", "pr-images").split().__len__(), 1)
+        mb = subprocess.run(["git", "merge-base", "main", "pr-images"], cwd=self.remote, capture_output=True)
+        self.assertNotEqual(mb.returncode, 0)
+        self.assertFalse(any(t.startswith(".github") for t in tree))
+        self.assertEqual(self.remote_tree("main"), [".github/workflows/ci.yml", "README.md"])
+
+    def test_uploaded_file_is_a_clean_png(self):
+        src = self.dir / "meta.png"
+        meta = PngInfo()
+        meta.add_text("Author", "someone-private")
+        Image.new("RGB", (30, 30), (1, 2, 3)).save(src, pnginfo=meta)
+        self.assertEqual(self.publish(images=[str(src)])[0], 0)
+        blob = subprocess.run(["git", "show", f"pr-images:{self.remote_tree()[0]}"], cwd=self.remote, capture_output=True).stdout
+        self.assertNotIn(b"someone-private", blob)
+        self.assertEqual(Image.open(io.BytesIO(blob)).info, {})
+
+    def test_second_pr_keeps_the_first_and_same_images_do_not_commit_again(self):
+        self.assertEqual(self.publish(pr="7")[0], 0)
+        self.assertEqual(self.publish(pr="8", images=[self.image("other.png", (200, 10, 10))])[0], 0)
+        self.assertEqual(len(self.remote_tree()), 2)
+        before = git(self.remote, "rev-parse", "pr-images")
+        code, _, err = self.publish(pr="8", images=[self.image("other.png", (200, 10, 10))])
+        self.assertEqual(code, 0, err)
+        self.assertIn("push なし", err)
+        self.assertEqual(git(self.remote, "rev-parse", "pr-images"), before)
+        self.assertEqual(len(git(self.remote, "rev-list", "pr-images").split()), 2)
+
+    def test_branch_with_dot_github_is_refused(self):
+        w = self.dir / "bad"
+        subprocess.run(["git", "init", "-q", "-b", "pr-images", str(w)], check=True)
+        (w / ".github" / "workflows").mkdir(parents=True)
+        (w / ".github" / "workflows" / "x.yml").write_text("on: push\n")
+        git(w, "add", "-A")
+        git(w, "commit", "-q", "-m", "bad")
+        git(w, "push", "-q", str(self.remote), "pr-images")
+        code, _, err = self.publish()
+        self.assertEqual(code, 2)
+        self.assertIn(".github", err)
+        self.assertEqual(len(git(self.remote, "rev-list", "pr-images").split()), 1)
+
+    def test_rejected_push_is_retried_from_a_fresh_fetch(self):
+        self.assertEqual(self.publish(pr="7")[0], 0)
+        real = publish.run_git
+        state = {"n": 0}
+
+        def racing(cwd, *args, **kw):
+            if args and args[0] == "push" and state["n"] == 0:
+                state["n"] = 1
+                other = self.dir / "other-clone"
+                subprocess.run(["git", "clone", "-q", "-b", "pr-images", str(self.remote), str(other)], check=True)
+                (other / "9").mkdir()
+                (other / "9" / "x.png").write_bytes(b"x")
+                git(other, "add", "-A")
+                git(other, "commit", "-q", "-m", "race")
+                git(other, "push", "-q", "origin", "pr-images")
+            return real(cwd, *args, **kw)
+
+        with mock.patch.object(publish, "run_git", racing):
+            code, _, err = self.publish(pr="8", images=[self.image("late.png", (9, 9, 9))])
+        self.assertEqual(code, 0, err)
+        tree = self.remote_tree()
+        self.assertEqual(sorted(t.split("/")[0] for t in tree), ["7", "8", "9"])
+
+    def test_dry_run_does_not_push(self):
+        code, out, err = self.publish("--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("![shot]", out)
+        self.assertIsNone(self.remote_tree())
+
+    def test_no_local_path_in_output(self):
+        code, out, err = self.publish("--dry-run")
+        self.assertNotIn(str(self.dir), out + err)
+
+
+class PublishCheckTest(Base):
+    def test_ocr_hit_stops_before_any_push(self):
+        self.ocr.write_text("Welcome ZZ User\n")
+        code, out, err = self.publish()
+        self.assertEqual(code, 3)
+        self.assertEqual(out, "")
+        self.assertIn("禁止の語の一覧の 1 行目", err)
+        self.assertNotIn("zzuser", err.lower().replace(" ", ""))
+        self.assertIsNone(self.remote_tree())
+
+    def test_default_pattern_hit(self):
+        self.ocr.write_text("cd /Users/someone/work\n")
+        code, _, err = self.publish()
+        self.assertEqual(code, 3)
+        self.assertIn("ホームディレクトリ", err)
+        self.assertIsNone(self.remote_tree())
+
+    def test_caption_and_file_name_are_checked(self):
+        code, _, err = self.publish(captions=["screen of zzuser"])
+        self.assertEqual(code, 3)
+        bad = self.image("zzuser-shot.png")
+        code, _, err = self.publish(images=[bad])
+        self.assertEqual(code, 3)
+        self.assertIsNone(self.remote_tree())
+
+    def test_ocr_failure_fails_closed(self):
+        os.environ["FAKE_OCR_EXIT"] = "1"
+        code, _, err = self.publish()
+        self.assertEqual(code, 3)
+        self.assertIn("OCR の検査ができないので上げない", err)
+        self.assertIsNone(self.remote_tree())
+
+    def test_missing_tesseract_fails_closed(self):
+        (self.bin / "tesseract").unlink()
+        with mock.patch.object(shutil, "which", return_value=None):
+            code, _, err = self.publish()
+        self.assertEqual(code, 3)
+        self.assertIsNone(self.remote_tree())
+
+    def test_missing_deny_file_is_refused_unless_allowed(self):
+        self.deny.unlink()
+        code, _, err = self.publish()
+        self.assertEqual(code, 2)
+        self.assertIsNone(self.remote_tree())
+        code, _, err = self.publish("--allow-missing-deny-file")
+        self.assertEqual(code, 0, err)
+        self.assertIn("組み込みの検査だけ", err)
+
+    def test_bad_arguments(self):
+        self.assertEqual(self.publish(repo="not-a-repo")[0], 2)
+        self.assertEqual(self.publish(repo="../x/y")[0], 2)
+        self.assertEqual(self.publish(pr="0")[0], 2)
+        self.assertEqual(self.publish(captions=["a", "b"])[0], 2)
+        self.assertEqual(self.publish(images=[str(self.dir / "missing.png")])[0], 2)
+        self.assertIsNone(self.remote_tree())
+
+
+class BodyTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.body = self.dir / "body.md"
+        self.out = self.dir / "body-out.md"
+
+    def run_body(self, text, captions, images=None):
+        self.body.write_text(text, encoding="utf-8")
+        return self.publish("--body-file", str(self.body), "--body-out", str(self.out), images=images, captions=captions)
+
+    def test_placeholders_become_images(self):
+        a, b = self.image("a.png"), self.image("b.png", (9, 99, 9))
+        text = "## 変更\n本文\n\n(画像:before・明るいテーマ)\n(画像:after・明るいテーマ)\n\n末尾\n"
+        code, out, err = self.run_body(text, ["before・明るいテーマ", "after・明るいテーマ"], [a, b])
+        self.assertEqual(code, 0, err)
+        new = self.out.read_text(encoding="utf-8")
+        self.assertIn("![before・明るいテーマ](https://github.com/owner/name/blob/pr-images/7/a-", new)
+        self.assertIn("![after・明るいテーマ](https://github.com/owner/name/blob/pr-images/7/b-", new)
+        self.assertNotIn("(画像:", new)
+        self.assertTrue(new.startswith("## 変更\n本文\n") and new.endswith("\n末尾\n"))
+        self.assertNotIn(str(self.dir), new)
+
+    def test_image_without_placeholder_is_refused_before_push(self):
+        code, _, err = self.run_body("no placeholder here\n", ["after"])
+        self.assertEqual(code, 2)
+        self.assertIsNone(self.remote_tree())
+        self.assertFalse(self.out.exists())
+
+    def test_leftover_placeholder_warns(self):
+        text = "(画像:after)\n(画像:another)\n"
+        code, _, err = self.run_body(text, ["after"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("(画像:another)", self.out.read_text(encoding="utf-8"))
+        self.assertIn("残った", err)
+
+    def test_body_text_is_checked(self):
+        code, _, err = self.run_body("see /Users/someone/x\n(画像:after)\n", ["after"])
+        self.assertEqual(code, 3)
+        self.assertIsNone(self.remote_tree())
+
+    def test_body_and_out_go_together(self):
+        self.body.write_text("(画像:shot)\n")
+        self.assertEqual(self.publish("--body-file", str(self.body))[0], 2)
+
+
+@unittest.skipUnless(shutil.which("tesseract") and os.environ.get("SHOT_ANNOTATE_REAL_OCR", "1") == "1", "tesseract が無い")
+class RealOcrTest(unittest.TestCase):
+    """The real tesseract (found on PATH, so the fake one from Base is not in play)."""
+
+    def shot(self, text, dark=False):
+        bg, fg = ((18, 18, 22), (235, 235, 235)) if dark else ((250, 250, 250), (20, 20, 20))
+        img = Image.new("RGB", (900, 120), bg)
+        font = ImageFont.load_default(size=40)
+        ImageDraw.Draw(img).text((20, 30), text, fill=fg, font=font)
+        return img
+
+    def ocr_ok(self):
+        try:
+            return "hello" in publish.norm(publish.ocr_text(self.shot("hello world"), "eng"))
+        except publish.CheckFailed:
+            return False
+
+    def test_reads_light_and_dark_text(self):
+        if not self.ocr_ok():
+            self.skipTest("この環境の tesseract は画面の文字を読めない")
+        for dark in (False, True):
+            text = publish.ocr_text(self.shot("cd /Users/someone/work", dark), "eng")
+            self.assertTrue(publish.find_hits(text, []), (dark, text))
+            text = publish.ocr_text(self.shot("project zzuser board", dark), "eng")
+            self.assertTrue(publish.find_hits(text, DENY), (dark, text))
+            text = publish.ocr_text(self.shot("Save the settings", dark), "eng")
+            self.assertEqual(publish.find_hits(text, DENY), [], (dark, text))
+
+
+if __name__ == "__main__":
+    unittest.main()
