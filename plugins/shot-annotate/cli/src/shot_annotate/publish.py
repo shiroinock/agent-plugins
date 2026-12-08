@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -115,6 +116,7 @@ DEFAULT_PATTERNS = [
     Pattern("sk- で始まる API キー", re.compile(r"(?<![a-z0-9])s ?k ?-(?=(?:[a-z_ -]*\d){2})[ ]?(?:[a-z0-9_-][ ]?){12,}"), spaced_only=True),
     # AKIA/ASIA + the rest as one token, possibly wrapped once, also right after the prefix (not "Asia Pacific region" run together by whitespace removal)
     Pattern("AWS のアクセスキー", re.compile(rf"(?<![a-z0-9])(?:{_loose('akia')}|{_loose('asia')})(?:(?:[a-z0-9][ ]?){{12,16}}|[ ][a-z0-9]{{16}}(?![a-z0-9]))"), spaced_only=True),
+    Pattern("AWS のアクセスキー ID の設定行", re.compile(rf"{_f('aws_access_key_id')} ?[:=]|{_f('accesskeyid')}\"? ?[:=]")),
     Pattern("AWS の秘密の資格情報の名前", re.compile(rf"{_f('aws_secret_access_key')}|{_f('aws_session_token')}|(?:{_f('secretaccesskey')}|{_f('sessiontoken')})\"? ?[:=]")),
     Pattern("Slack のトークン", re.compile(rf"{_f('xox')}[baprs]-[a-z0-9-]{{6,}}")),
     Pattern("JWT らしい文字列", re.compile(rf"{_f('eyj')}[a-z0-9_-]{{10,}}\.[a-z0-9_-]{{6,}}")),
@@ -485,7 +487,8 @@ def run(args: argparse.Namespace) -> int:
         # ... and so does "zz**user**" (emphasis), `zz<b></b>user` (tags): check with that markup removed too
         plain = html.unescape(html.unescape(new_body))
         unmarked = re.sub(r"[*_`~\\]|<[^>\n]*>", "", plain)
-        for reason in find_hits([new_body, plain, unmarked], deny):
+        # URLs carry percent-encoded text (?q=name%40example.invalid)
+        for reason in find_hits([new_body, plain, unmarked, urllib.parse.unquote(plain), urllib.parse.unquote(urllib.parse.unquote(unmarked))], deny):
             problems.append(f"本文が {reason} に当たった")
     # the repo name is part of every URL we print (the fixed /blob/ part is not checked)
     for reason in find_hits([args.repo, f"https://github.com/{args.repo}", f"https://github.com/{args.repo}/"], deny):

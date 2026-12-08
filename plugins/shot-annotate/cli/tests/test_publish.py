@@ -73,6 +73,8 @@ class HitsTest(unittest.TestCase):
             "key AKIA\nABCDEFGHIJKLMNOP",
             "AWS_SECRET_ACCESS_KEY=redacted",
             "export AWS_SESSION_TOKEN=redacted",
+            "aws_access_key_id = AKI AR1BCDEFGH | JKLHMN9",
+            '"AccessKeyId": "ASIAX"',
             '"SecretAccessKey": "wJalrXUtnFEMI"',
             '"SessionToken": "IQoJb3JpZ2luX2VjE"',
             "xoxb-1234567890-abc",
@@ -662,6 +664,12 @@ class BodyTest(Base):
             with self.subTest(text=text):
                 code, _, _ = self.run_body(f"{text}\n(画像:after)\n", ["after"])
                 self.assertEqual(code, 3)
+        self.assertIsNone(self.remote_tree())
+
+    def test_percent_encoded_text_in_a_url_in_the_body_is_checked(self):
+        for text in ["https://example.invalid/search?q=zz%75ser", "https://example.invalid/?q=sampleperson%40example.invalid"]:
+            code, _, _ = self.run_body(f"{text}\n(画像:after)\n", ["after"])
+            self.assertEqual(code, 3, text)
         self.assertIsNone(self.remote_tree())
 
     def test_html_character_reference_in_the_body_is_checked(self):
