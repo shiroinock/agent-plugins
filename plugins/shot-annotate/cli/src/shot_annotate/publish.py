@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html
 import io
 import os
 import re
@@ -380,6 +381,13 @@ def run(args: argparse.Namespace) -> int:
         raise UsageError("--body-file と --body-out は一緒に渡す")
     body = args.body_file.read_text(encoding="utf-8") if args.body_file else None
     deny_path = args.deny_file or default_deny_file()
+    if args.body_out:
+        # never delete or overwrite an input (body, deny list, image) — also through another name (case, hard link)
+        for other in (args.body_file, deny_path, *args.image):
+            if other.resolve() == args.body_out.resolve() or (args.body_out.exists() and other.exists() and os.path.samefile(other, args.body_out)):
+                raise UsageError("--body-out は入力(--body-file・禁止の語の一覧・--image)と別のファイルにする")
+        args.body_out.unlink(missing_ok=True)  # a failed run must not leave an old body for `gh pr edit` to send
+
     if deny_path.is_file():
         deny = load_deny(deny_path)
     elif args.allow_missing_deny_file:
@@ -387,13 +395,6 @@ def run(args: argparse.Namespace) -> int:
         deny = []
     else:
         raise UsageError(f"禁止の語の一覧が無い: {deny_path}(作るか、--deny-file で渡す。無しで進めるなら --allow-missing-deny-file)")
-
-    if args.body_out:
-        # never delete or overwrite an input (body, deny list, image) — also through another name (case, hard link)
-        for other in (args.body_file, deny_path, *args.image):
-            if other.resolve() == args.body_out.resolve() or (args.body_out.exists() and other.exists() and os.path.samefile(other, args.body_out)):
-                raise UsageError("--body-out は入力(--body-file・禁止の語の一覧・--image)と別のファイルにする")
-        args.body_out.unlink(missing_ok=True)  # a failed run must not leave an old body for `gh pr edit` to send
 
     captions = [" ".join(c.split()) for c in args.caption] or [safe_stem(p) for p in args.image]
     if len(set(captions)) != len(captions):
@@ -430,8 +431,11 @@ def run(args: argparse.Namespace) -> int:
         missing = [str(n) for n, s in enumerate(staged, 1) if s.caption not in used]
         if missing:
             raise UsageError(f"本文に置き場の行 (画像:<説明>) が無い画像がある(--image の {', '.join(missing)} 枚目。--caption を本文の説明に合わせる)")
-        for reason in find_hits(new_body, deny):
+        # HTML character references (zz&#117;ser) render as the plain word on GitHub: check both forms
+        for reason in find_hits([new_body, html.unescape(html.unescape(new_body))], deny):
             problems.append(f"本文が {reason} に当たった")
+    for reason in find_hits([args.repo, *lines.values()], deny):  # the URLs we print contain the repo name
+        problems.append(f"--repo か出力する URL が {reason} に当たった")
     if problems:
         raise CheckFailed("検査に引っかかったので何も上げない:\n  " + "\n  ".join(dict.fromkeys(problems)))
     if new_body is not None and left:  # only after the checks: the text of a placeholder may be what was caught

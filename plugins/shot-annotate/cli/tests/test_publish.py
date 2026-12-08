@@ -447,6 +447,12 @@ class PublishCheckTest(Base):
         self.assertEqual(code, 3)
         self.assertIsNone(self.remote_tree())
 
+    def test_repo_name_on_the_deny_list_is_caught_without_a_body_file(self):
+        code, out, err = self.publish(repo="owner/zzuser-private")
+        self.assertEqual(code, 3)
+        self.assertEqual(out, "")
+        self.assertIsNone(self.remote_tree())
+
     def test_reasons_do_not_echo_the_file_name(self):
         bad = self.image("zzuser-shot.png")
         code, _, err = self.publish(images=[bad], captions=["after"])
@@ -554,6 +560,20 @@ class BodyTest(Base):
             code, _, _ = self.publish("--allow-missing-deny-file", "--body-file", str(self.body), "--body-out", str(victim), captions=["shot"])
             self.assertEqual(code, 2)
             self.assertEqual(victim.read_bytes(), before)
+
+    def test_html_character_reference_in_the_body_is_checked(self):
+        code, _, err = self.run_body("zz&#117;ser\n(画像:after)\n", ["after"])
+        self.assertEqual(code, 3)
+        self.assertIsNone(self.remote_tree())
+        code, _, err = self.run_body("zz&amp;#117;ser\n(画像:after)\n", ["after"])
+        self.assertEqual(code, 3)
+
+    def test_stale_body_out_is_removed_even_when_the_deny_list_is_bad(self):
+        self.out.write_text("old\n")
+        self.deny.write_text("a\n")
+        code, _, _ = self.run_body("(画像:after)\n", ["after"])
+        self.assertEqual(code, 2)
+        self.assertFalse(self.out.exists())
 
     def test_body_and_out_go_together(self):
         self.body.write_text("(画像:shot)\n")
