@@ -113,7 +113,8 @@ DEFAULT_PATTERNS = [
     Pattern("GitHub の fine-grained トークン(github_pat_)", re.compile(rf"{_f('github_pat_')}[a-z0-9_]{{6,}}")),
     # sk- keys may come out of OCR split by spaces; matched on the unfolded text (spaced_only), so \d is a real digit.
     Pattern("sk- で始まる API キー", re.compile(r"(?<![a-z0-9])s ?k ?-(?=(?:[a-z_ -]*\d){2})[ ]?(?:[a-z0-9_-][ ]?){12,}"), spaced_only=True),
-    Pattern("AWS のアクセスキー", re.compile(rf"{_f('akia')}[a-z0-9]{{12,}}")),
+    Pattern("AWS のアクセスキー", re.compile(rf"(?:{_f('akia')}|{_f('asia')})[a-z0-9]{{12,}}")),
+    Pattern("AWS の秘密の資格情報の名前", re.compile(rf"{_f('aws_secret_access_key')}|{_f('aws_session_token')}")),
     Pattern("Slack のトークン", re.compile(rf"{_f('xox')}[baprs]-[a-z0-9-]{{6,}}")),
     Pattern("JWT らしい文字列", re.compile(rf"{_f('eyj')}[a-z0-9_-]{{10,}}\.[a-z0-9_-]{{6,}}")),
     Pattern("秘密鍵のヘッダー", re.compile(rf"-----{_f('begin')}[a-z ]*{_f('private key')}")),
@@ -220,7 +221,7 @@ def check_ocr_languages(lang: str) -> None:
 TILE = 1600  # a side above 2 * this is cut into overlapping tiles so small text can still be enlarged
 TILE_OVERLAP = 400
 TILE_OVERLAP_BIG = 1000  # no whole-image pass for these, so a word up to this wide must still fit whole in some tile
-MAX_WHOLE_SIDE = 8000  # beyond this the whole-image pass is skipped (tesseract stops at 32767 px); the tiles still cover everything
+MAX_WHOLE_SIDE = 8000  # beyond this the whole-image pass runs on a shrunk copy (tesseract stops at 32767 px); the tiles cover the rest
 
 
 def tiles(size: tuple[int, int]) -> list[tuple[int, int, int, int]]:
@@ -248,7 +249,11 @@ def ocr_text(img: Image.Image, lang: str) -> list[str]:
     if len(boxes) == 1:
         return _ocr_tile(img, lang, 2)
     # Enlarged tiles read small text; the whole image (not enlarged) reads long words that would straddle a seam.
-    chunks = _ocr_tile(img, lang, 1) if max(img.size) <= MAX_WHOLE_SIDE else []
+    whole = img
+    if max(img.size) > MAX_WHOLE_SIDE:  # shrunk, not skipped: it still reads the very long words no tile holds
+        k = MAX_WHOLE_SIDE / max(img.size)
+        whole = img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))), Image.LANCZOS)
+    chunks = _ocr_tile(whole, lang, 1)
     for box in boxes:
         chunks += _ocr_tile(img.crop(box), lang, 2)
     return chunks

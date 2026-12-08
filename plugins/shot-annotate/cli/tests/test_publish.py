@@ -67,6 +67,9 @@ class HitsTest(unittest.TestCase):
             "github_pat_11ABCDEFG",
             "key sk-ant-abcdefgh1234",
             "AKIAABCDEFGHIJKLMNOP",
+            "ASIAABCDEFGHIJKLMNOP",
+            "AWS_SECRET_ACCESS_KEY=redacted",
+            "export AWS_SESSION_TOKEN=redacted",
             "xoxb-1234567890-abc",
             "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIx",
             "-----BEGIN RSA PRIVATE KEY-----",
@@ -184,9 +187,12 @@ class OcrPlanTest(unittest.TestCase):
         self.assertTrue(all(scale == 2 and max(size) <= publish.TILE for size, scale in seen[1:]))
         self.assertGreater(len(seen), 2)
 
-    def test_very_tall_image_skips_the_whole_pass_but_is_still_tiled(self):
+    def test_very_tall_image_gets_a_shrunk_whole_pass_and_tiles(self):
         seen = self.passes((500, 33000))
-        self.assertTrue(seen and all(scale == 2 and max(size) <= publish.TILE for size, scale in seen))
+        self.assertEqual(seen[0][1], 1)
+        self.assertLessEqual(max(seen[0][0]), publish.MAX_WHOLE_SIDE)
+        self.assertGreater(len(seen), 5)
+        self.assertTrue(all(scale == 2 and max(size) <= publish.TILE for size, scale in seen[1:]))
 
 
 class DenyFileTest(unittest.TestCase):
