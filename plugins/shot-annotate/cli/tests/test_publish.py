@@ -109,6 +109,8 @@ class HitsTest(unittest.TestCase):
             "sk -proj-abcd12efgh34ijkl",
             "Authorization: Bearer abcd1234 efgh5678 ijkl",
             "Authorization: Bearer abcdefghij klmnopqrstuvwxyz",
+            '"Authorization": "Bearer abcdefgh12345678\nijklmnop87654321"',
+            "Authorization; Bearer abcdefghij klmnopqrstuvwxyz",
             "Authorization: Bearer a/b+c1\nd/e+f2 ghijklmn",
             "Authorizat1on: Bearer abcdefghij klmnopqrstuvwxyz",
             "Authorization: Bearer ab12cd34 efghijkl",

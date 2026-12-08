@@ -106,6 +106,9 @@ def _f(literal: str) -> str:
     return re.escape(fold(literal))
 
 
+# `Authorization: Bearer `, also as a quoted JSON/header pair ("Authorization": "Bearer ...") or with ; read for :
+_AUTH_BEARER = rf"{_loose('authorization')}[\"']?[:;= ]+[\"']?bearer[: ]+[\"']?"
+
 # Matched against fold(text) (spaced_only ones against the unfolded text), so every folded literal goes through _f().
 DEFAULT_PATTERNS = [
     Pattern("ホームディレクトリのパス(/Users/・/home/・C:\\Users\\)", re.compile(rf"(?:{_f('/users/')}|{_f('/home/')}[a-z0-9_.-]|[a-z]:[\\/]{_f('users')}[\\/])")),
@@ -124,8 +127,8 @@ DEFAULT_PATTERNS = [
     Pattern("1Password の参照(op://)", re.compile(rf"{_f('op://')}[a-z0-9]")),
     # Bearer: a bare token of 20+ chars in a row; after "Authorization: Bearer" a token split by OCR spaces
     # (needs two digits, and may wrap onto the next line) or, when it stays on one line, any 20+ chars.
-    Pattern("Bearer トークン", re.compile(rf"bearer[: ]+[a-z0-9._~+/=-]{{20,}}|{_loose('authorization')}[: ]+bearer[: ]+(?=(?:[a-z_.~+/= -]*\d){{2}})(?:[a-z0-9._~+/=-][ ]?){{15,}}"), spaced_only=True),
-    Pattern("Bearer トークン(Authorization の行)", re.compile(rf"{_loose('authorization')}[: ]+bearer[: ]+(?:[a-z0-9._~+/=-][ ]?){{20,}}"), spaced_only=True, per_line=True),
+    Pattern("Bearer トークン", re.compile(rf"bearer[: ]+[a-z0-9._~+/=-]{{20,}}|{_AUTH_BEARER}(?=(?:[a-z_.~+/= -]*\d){{2}})(?:[a-z0-9._~+/=-][ ]?){{15,}}"), spaced_only=True),
+    Pattern("Bearer トークン(Authorization の行)", re.compile(rf"{_AUTH_BEARER}(?:[a-z0-9._~+/=-][ ]?){{20,}}"), spaced_only=True, per_line=True),
 ]
 
 
