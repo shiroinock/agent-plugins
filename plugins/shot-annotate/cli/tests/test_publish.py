@@ -108,6 +108,10 @@ class HitsTest(unittest.TestCase):
         self.assertTrue(self.hits("Authorization: Bearer ab12cd34\nefghijklmn", []))
         self.assertTrue(self.hits("key sk-ant-api03-abc\ndefghijkl", []))
 
+    def test_gap_before_a_combining_voiced_mark(self):
+        self.assertTrue(self.hits("カ \u3099イド", [(1, "ガイド")]))
+        self.assertTrue(self.hits("カ\u3099 イド", [(1, "ガイド")]))
+
     def test_invisible_filler_between_base_and_combining_mark(self):
         self.assertTrue(self.hits("か\u034f\u3099く", [(1, "がく")]))
         self.assertTrue(self.hits("が\u3164く", [(1, "がく")]))
@@ -459,6 +463,12 @@ class PublishCheckTest(Base):
         self.assertEqual(out, "")
         self.assertIsNone(self.remote_tree())
 
+    def test_repo_url_on_the_deny_list_is_caught(self):
+        self.deny.write_text("https://github.com/demo-org/private-demo\n")
+        code, out, err = self.publish(repo="demo-org/private-demo")
+        self.assertEqual(code, 3)
+        self.assertEqual(out, "")
+
     def test_a_repo_called_home_is_fine(self):
         code, out, err = self.publish("--dry-run", repo="owner/home")
         self.assertEqual(code, 0, err)
@@ -570,6 +580,13 @@ class BodyTest(Base):
             code, _, _ = self.publish("--allow-missing-deny-file", "--body-file", str(self.body), "--body-out", str(victim), captions=["shot"])
             self.assertEqual(code, 2)
             self.assertEqual(victim.read_bytes(), before)
+
+    def test_markdown_and_html_markup_inside_a_word_is_checked(self):
+        for text in ["zz**user**", "zz_user_", "zz`user`", "zz<b></b>user", "z<span>z</span>user"]:
+            with self.subTest(text=text):
+                code, _, _ = self.run_body(f"{text}\n(画像:after)\n", ["after"])
+                self.assertEqual(code, 3)
+        self.assertIsNone(self.remote_tree())
 
     def test_html_character_reference_in_the_body_is_checked(self):
         code, _, err = self.run_body("zz&#117;ser\n(画像:after)\n", ["after"])
