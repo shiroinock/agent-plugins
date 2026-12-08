@@ -88,6 +88,7 @@ class HitsTest(unittest.TestCase):
             "sk -proj-abcd12efgh34ijkl",
             "Authorization: Bearer abcd1234 efgh5678 ijkl",
             "Authorization: Bearer abcdefghij klmnopqrstuvwxyz",
+            "Authorization: Bearer a/b+c1\nd/e+f2 ghijklmn",
             "Authorizat1on: Bearer abcdefghij klmnopqrstuvwxyz",
             "Authorization: Bearer ab12cd34 efghijkl",
             "Authorization: Bearer /abcdefg hijklmnopqrstuvwxyz1",
@@ -150,6 +151,29 @@ class TilesTest(unittest.TestCase):
             for b in boxes:
                 self.assertLessEqual(max(b[2] - b[0], b[3] - b[1]) * 2, publish.MAX_OCR_SIDE)
             self.assertEqual(max(b[3] for b in boxes), size[1])
+
+
+class OcrPlanTest(unittest.TestCase):
+    def passes(self, size):
+        seen = []
+        with mock.patch.object(publish, "check_ocr_languages"), mock.patch.object(
+            publish, "_ocr_tile", side_effect=lambda im, lang, scale: seen.append((im.size, scale)) or ["x"]
+        ):
+            publish.ocr_text(Image.new("RGB", size), "eng")
+        return seen
+
+    def test_small_image_one_enlarged_pass(self):
+        self.assertEqual(self.passes((800, 600)), [((800, 600), 2)])
+
+    def test_big_image_gets_a_whole_pass_and_enlarged_tiles(self):
+        seen = self.passes((2960, 300))
+        self.assertEqual(seen[0], ((2960, 300), 1))
+        self.assertTrue(all(scale == 2 and max(size) <= publish.TILE for size, scale in seen[1:]))
+        self.assertGreater(len(seen), 2)
+
+    def test_very_tall_image_skips_the_whole_pass_but_is_still_tiled(self):
+        seen = self.passes((500, 33000))
+        self.assertTrue(seen and all(scale == 2 and max(size) <= publish.TILE for size, scale in seen))
 
 
 class DenyFileTest(unittest.TestCase):

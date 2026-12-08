@@ -120,7 +120,7 @@ DEFAULT_PATTERNS = [
     Pattern("1Password の参照(op://)", re.compile(rf"{_f('op://')}[a-z0-9]")),
     # Bearer: a bare token of 20+ chars in a row; after "Authorization: Bearer" a token split by OCR spaces
     # (needs two digits, and may wrap onto the next line) or, when it stays on one line, any 20+ chars.
-    Pattern("Bearer トークン", re.compile(rf"bearer[: ]+[a-z0-9._~+/=-]{{20,}}|{_loose('authorization')}[: ]+bearer[: ]+(?=(?:[a-z_. -]*\d){{2}})(?:[a-z0-9._~+/=-][ ]?){{15,}}"), spaced_only=True),
+    Pattern("Bearer トークン", re.compile(rf"bearer[: ]+[a-z0-9._~+/=-]{{20,}}|{_loose('authorization')}[: ]+bearer[: ]+(?=(?:[a-z_.~+/= -]*\d){{2}})(?:[a-z0-9._~+/=-][ ]?){{15,}}"), spaced_only=True),
     Pattern("Bearer トークン(Authorization の行)", re.compile(rf"{_loose('authorization')}[: ]+bearer[: ]+(?:[a-z0-9._~+/=-][ ]?){{20,}}"), spaced_only=True, per_line=True),
 ]
 
@@ -219,6 +219,7 @@ def check_ocr_languages(lang: str) -> None:
 
 TILE = 1600  # a side above 2 * this is cut into overlapping tiles so small text can still be enlarged
 TILE_OVERLAP = 400
+MAX_WHOLE_SIDE = 8000  # beyond this the whole-image pass is skipped (tesseract stops at 32767 px); the tiles still cover everything
 
 
 def tiles(size: tuple[int, int]) -> list[tuple[int, int, int, int]]:
@@ -244,7 +245,7 @@ def ocr_text(img: Image.Image, lang: str) -> list[str]:
     if len(boxes) == 1:
         return _ocr_tile(img, lang, 2)
     # Enlarged tiles read small text; the whole image (not enlarged) reads long words that would straddle a seam.
-    chunks = _ocr_tile(img, lang, 1)
+    chunks = _ocr_tile(img, lang, 1) if max(img.size) <= MAX_WHOLE_SIDE else []
     for box in boxes:
         chunks += _ocr_tile(img.crop(box), lang, 2)
     return chunks
