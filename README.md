@@ -71,6 +71,30 @@ nix run github:shiroinock/agent-plugins#shot-annotate -- --before before.png --a
 
 依存は nixpkgs の版(`flake.lock`)で固定し、`nix build` / `nix run` で動かす前提(pip 用のロックファイルは置かない)。使い方は[スキル](plugins/shot-annotate/skills/shot-annotate/SKILL.md)を参照。リポジトリのルートの `flake.nix` が `packages.default`・`apps.default`・`devShells.default` を出す。`nix build` は試験も流す。
 
+### `shot-annotate publish`:PR の画像を枝に置いて本文に入れる
+
+`gh pr edit --attach` は GitHub App のトークンでは GitHub の側で断られる(cli/cli #14309・#14495)。そこで画像は、リポジトリの孤立した枝 `pr-images`(main とつながらず、`.github` も無いので push しても Actions は動かない)の `<PR 番号>/<ファイル>` に普通の `git push` で置く。push の資格は、ふだんの git の credential helper が決める。PR の本文は GitHub の API を使わずに組み立て、`gh pr edit --body-file` で書く。
+
+```
+gh pr view 123 -R owner/name --json body -q .body > body.md &&
+nix run github:shiroinock/agent-plugins#shot-annotate -- publish \
+  --repo owner/name --pr 123 \
+  --image after.png --caption "after・明るいテーマ" \
+  --body-file body.md --body-out body-new.md &&
+gh pr edit 123 -R owner/name --body-file body-new.md
+```
+
+- 本文(`--body-file`)の `(画像:<説明>)` だけの行を、`![説明](https://github.com/owner/name/blob/pr-images/123/<ファイル>?raw=true)` に差し替える。`--caption` が本文の置き場の行と一致しない画像があると、何も上げずに止まる。`--body-file` を渡さなければ、Markdown を標準出力に出すだけ。検査で止まった回は `--body-out` の古いファイルも消す(`&&` でつなぐので、止まった回に前の本文を PR に送ることは無い)。
+- 上げる前の検査(1 つでも当たれば何も上げず、終わりのコード 3 で止まる。理由は規則の名前だけを出し、当たった文字は出さない):
+  - 画像の中の文字を OCR(tesseract、日本語と英語。明るい画面と暗い画面の両方)で読み、**禁止の語の一覧**と組み込みの形(`/Users/`・`/home/` のパス、メールアドレス、`ghp_`・`github_pat_`・`sk-`・AWS・Slack のトークン、JWT、秘密鍵、`op://`、`Authorization: Bearer|Basic` のヘッダー(値が伏せ字でも止める。折り返しや OCR の読み違いで値を確かめられないため。画像を切り抜く)、AWS のキーや設定行)に当たらないかを見る。画像の辺が 2000px を超えるときは、重なりのあるタイルに分けて拡大してから読む。大文字小文字・全角半角・カタカナとひらがな・空白・見えない文字・`1`/`l`/`i`/`|`/`0`/`o` の読み違いは同じものとして比べる。
+  - 画像のファイル名・説明・出来上がった本文も同じ検査にかける。
+  - tesseract が無い・失敗したときは検査できないので上げない。
+  - 画像は画素から PNG を作り直して上げる(EXIF・テキストのチャンク・ICC プロファイルは残らない)。ファイル名は `<元の名前を安全な字にしたもの>-<内容のハッシュ>.png`。
+- 禁止の語の一覧は、この公開のリポジトリには置かず、`$XDG_CONFIG_HOME/shot-annotate/deny.txt`(無ければ `~/.config/shot-annotate/deny.txt`、`--deny-file` で変えられる)から読む。1 行 1 語で、`#` から始まる行は注釈。ユーザー名や非公開のリポジトリの名前などを自分で入れる。一覧が無いと、組み込みの検査だけで進めてよいと `--allow-missing-deny-file` で言わない限り止まる。
+- OCR は読めない字・潰れた字・装飾した字を取りこぼす。検査は最後の砦ではなく、上げる前に画像を目で見る手間の代わりにはならない。
+- `--dry-run` は検査と出力だけで push しない。`--remote-url` は push 先を差し替える(試験や、別の資格の URL を使うとき)。
+- **`pr-images` の枝は消さない。** 消すと、過去の PR の画像が見えなくなる。
+
 ## 構成
 
 - `.claude-plugin/marketplace.json`:Claude Code のマーケットプレイス
