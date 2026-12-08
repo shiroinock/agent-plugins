@@ -153,6 +153,19 @@ class TilesTest(unittest.TestCase):
             self.assertEqual(max(b[3] for b in boxes), size[1])
 
 
+class BigTilesTest(unittest.TestCase):
+    def test_a_wide_word_fits_whole_in_some_tile_when_there_is_no_whole_pass(self):
+        for size in [(8100, 180), (12000, 3000), (500, 33000)]:
+            boxes = publish.tiles(size)
+            w, h = size
+            for start in range(0, max(w, h) - publish.TILE_OVERLAP_BIG + 1, 97):
+                if w >= h:
+                    ok = any(b[0] <= start and start + publish.TILE_OVERLAP_BIG <= b[2] for b in boxes)
+                else:
+                    ok = any(b[1] <= start and start + publish.TILE_OVERLAP_BIG <= b[3] for b in boxes)
+                self.assertTrue(ok, (size, start))
+
+
 class OcrPlanTest(unittest.TestCase):
     def passes(self, size):
         seen = []

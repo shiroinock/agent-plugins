@@ -219,6 +219,7 @@ def check_ocr_languages(lang: str) -> None:
 
 TILE = 1600  # a side above 2 * this is cut into overlapping tiles so small text can still be enlarged
 TILE_OVERLAP = 400
+TILE_OVERLAP_BIG = 1000  # no whole-image pass for these, so a word up to this wide must still fit whole in some tile
 MAX_WHOLE_SIDE = 8000  # beyond this the whole-image pass is skipped (tesseract stops at 32767 px); the tiles still cover everything
 
 
@@ -228,10 +229,12 @@ def tiles(size: tuple[int, int]) -> list[tuple[int, int, int, int]]:
     if max(w, h) * 2 <= MAX_OCR_SIDE:
         return [(0, 0, w, h)]
 
+    overlap = TILE_OVERLAP_BIG if max(w, h) > MAX_WHOLE_SIDE else TILE_OVERLAP
+
     def spans(n: int) -> list[tuple[int, int]]:
         if n <= TILE:
             return [(0, n)]
-        step = TILE - TILE_OVERLAP
+        step = TILE - overlap
         starts = list(range(0, n - TILE, step)) + [n - TILE]
         return [(a, a + TILE) for a in starts]
 
