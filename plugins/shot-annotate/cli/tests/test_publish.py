@@ -78,6 +78,8 @@ class HitsTest(unittest.TestCase):
             '"AWS_ACCESS_KEY_ID": "AKI AR1BCDEFGH | JKLHMN9"',
             '"aws_access_key_id": "AKI AR1BCDEFGH | JKLHMN9"',
             "https://example.invalid/?q=sampleperson%40example.invalid",
+            "https://example.invalid/?q=sampleperson%\n40example.invalid",
+            "https://example.invalid/?q=sampleperson% 40example.invalid",
             '"SecretAccessKey": "wJalrXUtnFEMI"',
             '"SessionToken": "IQoJb3JpZ2luX2VjE"',
             "xoxb-1234567890-abc",
@@ -130,6 +132,17 @@ class HitsTest(unittest.TestCase):
         self.assertTrue(self.hits("カ\u3099 イド", [(1, "ガイド")]))
         self.assertTrue(self.hits("ｶ ﾞｲﾄﾞ", [(1, "ガイド")]))  # half-width kana with a separate half-width mark
         self.assertTrue(self.hits("カ ゛イド", [(1, "ガイド")]))  # spacing voiced mark
+
+    def test_once_and_twice_decoded_urls_are_both_checked(self):
+        import urllib.parse as up
+
+        link = "https://github.com/demo-org/private-demo"
+        once = up.quote(link, safe="")
+        twice = up.quote(once, safe="")
+        for text in [f"https://example.invalid/login?next={once}", f"https://example.invalid/login?next={twice}"]:
+            self.assertTrue(self.hits(text, [(1, link)]), text)
+        # the deny word itself percent-encoded in a Japanese file name
+        self.assertTrue(self.hits("https://example.invalid/%E3%82%AC%E3%82%A4%E3%83%89", [(1, "ガイド")]))
 
     def test_invisible_filler_between_base_and_combining_mark(self):
         self.assertTrue(self.hits("か\u034f\u3099く", [(1, "がく")]))

@@ -154,10 +154,12 @@ def find_hits(text: str | list[str], deny: list[tuple[int, str]]) -> list[str]:
     that came from two different passes glued together."""
     if isinstance(text, list):
         return list(dict.fromkeys(h for t in text for h in find_hits(t, deny)))
-    if "%" in text:  # a URL on screen carries percent-encoded text (?q=name%40example.invalid)
-        decoded = urllib.parse.unquote(urllib.parse.unquote(text))
-        if decoded != text:
-            return list(dict.fromkeys([*_find_hits(text, deny), *_find_hits(decoded, deny)]))
+    if "%" in text:  # a URL on screen carries percent-encoded text (?q=name%40example.invalid), maybe wrapped inside "%40"
+        closed = re.sub(r"%\s*([0-9a-f])\s*([0-9a-f])", r"%\1\2", text, flags=re.I)
+        once = urllib.parse.unquote(closed)
+        twice = urllib.parse.unquote(once)
+        pieces = list(dict.fromkeys([text, closed, once, twice]))
+        return list(dict.fromkeys(h for t in pieces for h in _find_hits(t, deny)))
     return _find_hits(text, deny)
 
 
