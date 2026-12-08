@@ -84,6 +84,7 @@ class Pattern:
     name: str
     regex: re.Pattern[str]
     spaced_only: bool = False  # needs word boundaries, so never run on whitespace-less text
+    per_line: bool = False  # looser shape: do not let it run over a line break
 
 
 def _loose(word: str) -> str:
@@ -109,11 +110,10 @@ DEFAULT_PATTERNS = [
     Pattern("JWT らしい文字列", re.compile(rf"{_f('eyj')}[a-z0-9_-]{{10,}}\.[a-z0-9_-]{{6,}}")),
     Pattern("秘密鍵のヘッダー", re.compile(rf"-----{_f('begin')}[a-z ]*{_f('private key')}")),
     Pattern("1Password の参照(op://)", re.compile(rf"{_f('op://')}[a-z0-9]")),
-    # a bare "Bearer <20+ chars in a row>", or (split by OCR spaces) a token after "Authorization: Bearer"
-    Pattern("Bearer トークン", re.compile(
-        rf"bearer[: ]+[a-z0-9._~+/=-]{{20,}}"
-        rf"|{_loose('authorization')}[: ]+bearer[: ]+(?:(?:[a-z0-9._~+/=-][ ]?){{20,}}|(?=(?:[a-z_. -]*\d){{2}})(?:[a-z0-9._~+/=-][ ]?){{15,}})"
-    ), spaced_only=True),
+    # Bearer: a bare token of 20+ chars in a row; after "Authorization: Bearer" a token split by OCR spaces
+    # (needs two digits, and may wrap onto the next line) or, when it stays on one line, any 20+ chars.
+    Pattern("Bearer トークン", re.compile(rf"bearer[: ]+[a-z0-9._~+/=-]{{20,}}|{_loose('authorization')}[: ]+bearer[: ]+(?=(?:[a-z_. -]*\d){{2}})(?:[a-z0-9._~+/=-][ ]?){{15,}}"), spaced_only=True),
+    Pattern("Bearer トークン(Authorization の行)", re.compile(rf"{_loose('authorization')}[: ]+bearer[: ]+(?:[a-z0-9._~+/=-][ ]?){{20,}}"), spaced_only=True, per_line=True),
 ]
 
 
@@ -149,8 +149,12 @@ def find_hits(text: str | list[str], deny: list[tuple[int, str]]) -> list[str]:
     folded_spaced = fold(spaced)
     folded = fold(tight)
     for p in DEFAULT_PATTERNS:
-        if p.spaced_only:  # per line: a token does not run over a line break
-            if any(p.regex.search(" ".join(line.split())) for line in normed.splitlines()):
+        if p.spaced_only:
+            if p.per_line:
+                found = any(p.regex.search(" ".join(line.split())) for line in normed.splitlines())
+            else:
+                found = bool(p.regex.search(spaced))
+            if found:
                 hits.append(p.name)
         elif p.regex.search(folded_spaced) or p.regex.search(folded):
             hits.append(p.name)

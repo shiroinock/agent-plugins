@@ -104,6 +104,10 @@ class HitsTest(unittest.TestCase):
         self.assertTrue(self.hits(["clean", "zzuser"]))
         self.assertEqual(self.hits("Authorization: Bearer REDACTED\nContent-Type: application/json", []), [])
 
+    def test_secrets_wrapped_onto_the_next_line(self):
+        self.assertTrue(self.hits("Authorization: Bearer ab12cd34\nefghijklmn", []))
+        self.assertTrue(self.hits("key sk-ant-api03-abc\ndefghijkl", []))
+
     def test_invisible_filler_between_base_and_combining_mark(self):
         self.assertTrue(self.hits("か\u034f\u3099く", [(1, "がく")]))
         self.assertTrue(self.hits("が\u3164く", [(1, "がく")]))
