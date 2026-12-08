@@ -451,6 +451,14 @@ class PublishGitTest(Base):
         self.assertEqual(Image.open(io.BytesIO(blob)).size, (60, 40))  # stored as checked, not through any filter
         self.assertFalse(marker.exists())
 
+    def test_remote_path_with_spaces_is_accepted(self):
+        spaced = self.dir / "Review Images.git"
+        shutil.copytree(self.remote, spaced)
+        self.remote = spaced
+        code, _, err = self.publish()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.remote_tree()), 1)
+
     def test_push_url_rewrite_is_refused(self):
         cfg = self.dir / "gitconfig2"
         other = self.dir / "elsewhere.git"
