@@ -111,6 +111,8 @@ class HitsTest(unittest.TestCase):
     def test_gap_before_a_combining_voiced_mark(self):
         self.assertTrue(self.hits("カ \u3099イド", [(1, "ガイド")]))
         self.assertTrue(self.hits("カ\u3099 イド", [(1, "ガイド")]))
+        self.assertTrue(self.hits("ｶ ﾞｲﾄﾞ", [(1, "ガイド")]))  # half-width kana with a separate half-width mark
+        self.assertTrue(self.hits("カ ゛イド", [(1, "ガイド")]))  # spacing voiced mark
 
     def test_invisible_filler_between_base_and_combining_mark(self):
         self.assertTrue(self.hits("か\u034f\u3099く", [(1, "がく")]))
@@ -468,6 +470,11 @@ class PublishCheckTest(Base):
         code, out, err = self.publish(repo="demo-org/private-demo")
         self.assertEqual(code, 3)
         self.assertEqual(out, "")
+
+    def test_repo_url_with_a_trailing_slash_on_the_deny_list(self):
+        self.deny.write_text("https://github.com/demo-org/private-demo/\n")
+        code, out, err = self.publish(repo="demo-org/private-demo")
+        self.assertEqual(code, 3)
 
     def test_a_repo_called_home_is_fine(self):
         code, out, err = self.publish("--dry-run", repo="owner/home")

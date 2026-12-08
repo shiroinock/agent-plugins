@@ -46,6 +46,9 @@ class CheckFailed(Exception):
 # ---- text normalisation and the forbidden-word check ---------------------------------
 
 
+_GAP_BEFORE_MARK = re.compile(r"\s+(?=[\u0300-\u036f\u3099-\u309c\uff9e\uff9f])")
+
+
 def _ignorable(ch: str) -> bool:
     cp = ord(ch)
     return (
@@ -61,7 +64,10 @@ def norm(s: str) -> str:
     """NFKC (full-width -> ASCII), no invisible characters, case-folded, katakana -> hiragana."""
     # default-ignorable characters go first: left between a base and a combining mark they would stop NFKC composing them
     s = "".join(ch for ch in s if not _ignorable(ch))
-    s = re.sub(r"\s+(?=[\u0300-\u036f\u3099-\u309c])", "", s)  # OCR may put a gap before a (semi-)voiced mark
+    # OCR may put a gap before a (semi-)voiced mark, and NFKC turns the spacing forms (゛ ﾞ) into "space + mark": close the gap, compose again
+    s = re.sub(_GAP_BEFORE_MARK, "", s)
+    s = unicodedata.normalize("NFKC", s)
+    s = re.sub(_GAP_BEFORE_MARK, "", s)
     s = unicodedata.normalize("NFKC", s)
     # format/control characters and stray combining marks (zero-width joiners, variation selectors, U+034F ...)
     s = "".join(ch for ch in s if ch.isspace() or unicodedata.category(ch) not in ("Cf", "Cc", "Mn", "Me"))
@@ -441,7 +447,7 @@ def run(args: argparse.Namespace) -> int:
         for reason in find_hits([new_body, plain, unmarked], deny):
             problems.append(f"本文が {reason} に当たった")
     # the repo name is part of every URL we print (the fixed /blob/ part is not checked)
-    for reason in find_hits([args.repo, f"https://github.com/{args.repo}"], deny):
+    for reason in find_hits([args.repo, f"https://github.com/{args.repo}", f"https://github.com/{args.repo}/"], deny):
         problems.append(f"--repo が {reason} に当たった")
     if problems:
         raise CheckFailed("検査に引っかかったので何も上げない:\n  " + "\n  ".join(dict.fromkeys(problems)))
