@@ -77,6 +77,8 @@ class HitsTest(unittest.TestCase):
             '"AccessKeyId": "ASIAX"',
             '"AWS_ACCESS_KEY_ID": "AKI AR1BCDEFGH | JKLHMN9"',
             '"aws_access_key_id": "AKI AR1BCDEFGH | JKLHMN9"',
+            "Authorization: Basic ZGVtbzpleGFtcGxlMTIz",
+            "dev@例え.jp",
             "https://example.invalid/?q=sampleperson%40example.invalid",
             "https://example.invalid/?q=sampleperson%\n40example.invalid",
             "https://example.invalid/?q=sampleperson% 40example.invalid",
@@ -471,6 +473,28 @@ class PublishGitTest(Base):
         self.assertNotIn("Real Person", log)
         self.assertNotIn("real@example.invalid", log)
 
+    def test_askpass_programs_are_never_started(self):
+        marker = self.dir / "askpass-ran"
+        script = self.dir / "askpass.sh"
+        script.write_text(f"#!/bin/sh\ntouch {marker}\n")
+        script.chmod(0o755)
+        seen = {}
+        real = subprocess.run
+
+        def spy(cmd, **kw):
+            if cmd[0] == "git" and "push" in cmd:
+                seen.update(kw["env"])
+                seen["cmd"] = cmd
+            return real(cmd, **kw)
+
+        with mock.patch.dict(os.environ, {"GIT_ASKPASS": str(script), "SSH_ASKPASS": str(script)}), mock.patch.object(subprocess, "run", spy):
+            code, _, err = self.publish()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(seen["GIT_ASKPASS"], "false")
+        self.assertEqual(seen["SSH_ASKPASS"], "false")
+        self.assertIn("core.askPass=false", seen["cmd"])
+        self.assertFalse(marker.exists())
+
     def test_dry_run_does_not_push(self):
         code, out, err = self.publish("--dry-run")
         self.assertEqual(code, 0)
@@ -687,6 +711,24 @@ class BodyTest(Base):
             code, _, _ = self.run_body(f"{text}\n(画像:after)\n", ["after"])
             self.assertEqual(code, 3, text)
         self.assertIsNone(self.remote_tree())
+
+    def test_unwritable_body_out_fails_before_anything_is_pushed(self):
+        self.body.write_text("(画像:after)\n")
+        code, _, err = self.publish("--body-file", str(self.body), "--body-out", str(self.dir / "no-such-dir" / "o.md"), captions=["after"])
+        self.assertEqual(code, 2)
+        self.assertIsNone(self.remote_tree())
+
+    def test_body_out_takes_its_name_only_after_the_push(self):
+        code, _, err = self.run_body("(画像:after)\n", ["after"])
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.out.exists())
+        self.assertEqual([p.name for p in self.dir.iterdir() if p.name.endswith(".shot-annotate-tmp")], [])
+        self.out.unlink()
+        with mock.patch.object(publish, "push_images", side_effect=publish.UsageError("push できない")):
+            code, _, err = self.run_body("(画像:after)\n", ["after"])
+        self.assertEqual(code, 2)
+        self.assertFalse(self.out.exists())
+        self.assertEqual([p.name for p in self.dir.iterdir() if p.name.endswith(".shot-annotate-tmp")], [])
 
     def test_html_character_reference_in_the_body_is_checked(self):
         code, _, err = self.run_body("zz&#117;ser\n(画像:after)\n", ["after"])

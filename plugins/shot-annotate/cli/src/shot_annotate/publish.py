@@ -109,7 +109,7 @@ def _f(literal: str) -> str:
 # Matched against fold(text) (spaced_only ones against the unfolded text), so every folded literal goes through _f().
 DEFAULT_PATTERNS = [
     Pattern("ホームディレクトリのパス(/Users/・/home/・C:\\Users\\)", re.compile(rf"(?:{_f('/users/')}|{_f('/home/')}[a-z0-9_.-]|[a-z]:[\\/]{_f('users')}[\\/])")),
-    Pattern("メールアドレス", re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+")),
+    Pattern("メールアドレス", re.compile(r"[\w.%+-]+@[\w-]+(?:\.[\w-]+)+")),  # \w: internationalised names too
     Pattern("GitHub のトークン(ghp_・gho_・ghu_・ghs_・ghr_)", re.compile(rf"{_f('gh')}[pousr]_[a-z0-9]{{6,}}")),
     Pattern("GitHub の fine-grained トークン(github_pat_)", re.compile(rf"{_f('github_pat_')}[a-z0-9_]{{6,}}")),
     # sk- keys may come out of OCR split by spaces; matched on the unfolded text (spaced_only), so \d is a real digit.
@@ -125,6 +125,7 @@ DEFAULT_PATTERNS = [
     # Bearer: a bare token of 20+ chars in a row; after "Authorization: Bearer" a token split by OCR spaces
     # (needs two digits, and may wrap onto the next line) or, when it stays on one line, any 20+ chars.
     Pattern("Bearer トークン", re.compile(rf"bearer[: ]+[a-z0-9._~+/=-]{{20,}}|{_loose('authorization')}[: ]+bearer[: ]+(?=(?:[a-z_.~+/= -]*\d){{2}})(?:[a-z0-9._~+/=-][ ]?){{15,}}"), spaced_only=True),
+    Pattern("Authorization の Basic 資格情報", re.compile(rf"{_loose('authorization')}[: ]+basic[: ]+[a-z0-9+/=]{{12,}}"), spaced_only=True),
     Pattern("Bearer トークン(Authorization の行)", re.compile(rf"{_loose('authorization')}[: ]+bearer[: ]+(?:[a-z0-9._~+/=-][ ]?){{20,}}"), spaced_only=True, per_line=True),
 ]
 
@@ -316,8 +317,10 @@ def run_git(cwd: Path, *args: str, check: bool = True, input: bytes | None = Non
     # the user's ordinary config files (credential helper, url rewrites) stay.
     env = {k: v for k, v in os.environ.items() if not _GIT_ENV_DROP.match(k)}
     env["GIT_TERMINAL_PROMPT"] = "0"
+    # Credential helpers stay; an askpass program (a GUI prompt, a hung script) must not be started.
+    env["GIT_ASKPASS"] = env["SSH_ASKPASS"] = "false"
     env.update(extra or {})
-    cmd = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", *args]
+    cmd = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.askPass=false", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", *args]
     try:
         r = subprocess.run(cmd, cwd=cwd, env=env, input=input, capture_output=True, timeout=300)
     except (subprocess.TimeoutExpired, OSError) as e:
@@ -507,14 +510,24 @@ def run(args: argparse.Namespace) -> int:
     if new_body is not None and left:  # only after the checks: the text of a placeholder may be what was caught
         print(f"shot-annotate: 画像を渡していない置き場の行が {len(left)} 個残った", file=sys.stderr)
 
-    if args.dry_run:
-        print("shot-annotate: --dry-run なので push しない", file=sys.stderr)
-    else:
-        remote = args.remote_url or f"https://github.com/{args.repo}.git"
-        pushed = push_images(remote, args.pr, staged)
-        print(f"shot-annotate: {BRANCH} の枝に{'push した' if pushed else '同じ画像があった(push なし)'}", file=sys.stderr)
+    # Write the new body next to its destination BEFORE pushing, so a bad --body-out fails while nothing has left
+    # the machine; it only takes its real name once the images are up.
+    staging = None
     if new_body is not None:
-        args.body_out.write_text(new_body, encoding="utf-8")
+        staging = args.body_out.with_name(args.body_out.name + ".shot-annotate-tmp")
+        staging.write_text(new_body, encoding="utf-8")
+    try:
+        if args.dry_run:
+            print("shot-annotate: --dry-run なので push しない", file=sys.stderr)
+        else:
+            remote = args.remote_url or f"https://github.com/{args.repo}.git"
+            pushed = push_images(remote, args.pr, staged)
+            print(f"shot-annotate: {BRANCH} の枝に{'push した' if pushed else '同じ画像があった(push なし)'}", file=sys.stderr)
+        if staging is not None:
+            os.replace(staging, args.body_out)
+    finally:
+        if staging is not None:
+            staging.unlink(missing_ok=True)
     sys.stdout.write("\n".join(lines[s.caption] for s in staged) + "\n")
     return 0
 
