@@ -120,16 +120,22 @@ class HitsTest(unittest.TestCase):
         ]:
             with self.subTest(text=text):
                 self.assertTrue(self.hits(text, []), text)
-        for ok in ["Authorization: Basic authentication is described below", "Asia Pacific region", "Asia international business school", "ASIA PACIFIC REGION OVERVIEW", "Session token expiry"]:
+        for ok in ["Asia Pacific region", "Asia international business school", "ASIA PACIFIC REGION OVERVIEW", "Session token expiry"]:
             self.assertEqual(self.hits(ok, []), [], ok)
         for ok in ["Bearer token authentication is described below", "SK-1 settings and more", "Bearer token authentication for OAuth 2.0", "Bearer: token authentication is described below"]:
             self.assertEqual(self.hits(ok, []), [], ok)
 
+    def test_authorization_header_is_refused_whatever_the_value(self):
+        for text in ["Authorization: Bearer REDACTED", "Authorization: Basic ****", "Authorization: Bearer <token>", '"Authorization": "Bearer xxxx"',
+                     "Authorization:\nBearer eyJ", "Authorization: Basic ZG\nV2OnB3", "Authorizat1on: Bearer ab"]:
+            self.assertTrue(self.hits(text, []), text)
+        self.assertEqual(self.hits("Authorization is required for this endpoint", []), [])
+        self.assertEqual(self.hits("Basic plan and Bearer of good news", []), [])
+
     def test_pieces_are_checked_one_by_one(self):
-        # "Authorization: Bearer REDACTED" in one pass and "Authorization" in the next must not glue into a token
-        self.assertEqual(self.hits(["Authorization: Bearer REDACTED", "Authorization: Bearer REDACTED"], []), [])
+        # words from two OCR passes must not glue into one token
+        self.assertEqual(self.hits(["key sk-", "ant-api03-abcdefgh1234"], []), [])
         self.assertTrue(self.hits(["clean", "zzuser"]))
-        self.assertEqual(self.hits("Authorization: Bearer REDACTED\nContent-Type: application/json", []), [])
 
     def test_secrets_wrapped_onto_the_next_line(self):
         self.assertTrue(self.hits("Authorization: Bearer ab12cd34\nefghijklmn", []))

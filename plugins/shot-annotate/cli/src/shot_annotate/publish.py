@@ -106,8 +106,8 @@ def _f(literal: str) -> str:
     return re.escape(fold(literal))
 
 
-# `Authorization: Bearer `, also as a quoted JSON/header pair ("Authorization": "Bearer ...") or with ; read for :
-_AUTH_BEARER = rf"{_loose('authorization')}[\"']?[:;= ]+[\"']?bearer[: ]+[\"']?"
+# `Authorization: `, also as a quoted JSON/header pair ("Authorization": "Bearer ...") or with ; read for :
+_AUTH_HEADER = rf"{_loose('authorization')}[\"']?[:;= ]+[\"']?"
 
 # Matched against fold(text) (spaced_only ones against the unfolded text), so every folded literal goes through _f().
 DEFAULT_PATTERNS = [
@@ -125,10 +125,10 @@ DEFAULT_PATTERNS = [
     Pattern("JWT らしい文字列", re.compile(rf"{_f('eyj')}[a-z0-9_-]{{10,}}\.[a-z0-9_-]{{6,}}")),
     Pattern("秘密鍵のヘッダー", re.compile(rf"-----{_f('begin')}[a-z ]*{_f('private key')}")),
     Pattern("1Password の参照(op://)", re.compile(rf"{_f('op://')}[a-z0-9]")),
-    # Bearer: a bare token of 20+ chars in a row; after "Authorization: Bearer" a token split by OCR spaces
-    # (needs two digits, and may wrap onto the next line) or, when it stays on one line, any 20+ chars.
-    Pattern("Bearer トークン", re.compile(rf"bearer[: ]+[a-z0-9._~+/=-]{{20,}}|{_AUTH_BEARER}(?=(?:[a-z_.~+/= -]*\d){{2}})(?:[a-z0-9._~+/=-][ ]?){{15,}}"), spaced_only=True),
-    Pattern("Bearer トークン(Authorization の行)", re.compile(rf"{_AUTH_BEARER}(?:[a-z0-9._~+/=-][ ]?){{20,}}"), spaced_only=True, per_line=True),
+    # An "Authorization: Bearer|Basic" header on screen is refused whatever the value looks like: OCR and line wraps make
+    # the value unreliable to read, and such a header is nearly always a real credential.
+    Pattern("Authorization の Bearer / Basic ヘッダー", re.compile(rf"{_AUTH_HEADER}(?:bearer|basic)(?![a-z])"), spaced_only=True),
+    Pattern("Bearer トークン", re.compile(r"bearer[: ]+[a-z0-9._~+/=-]{20,}"), spaced_only=True),
 ]
 
 
@@ -148,20 +148,6 @@ def load_deny(path: Path) -> list[tuple[int, str]]:
             raise UsageError(f"{path} の {n} 行目: 禁止の語は 2 文字以上にする(1 文字だと何でも止まる)")
         words.append((n, line))
     return words
-
-
-_BASIC_RE = re.compile(rf"{_loose('authorization')}[\"']?[: ]+[\"']?basic[: ]+([A-Za-z0-9+/=]{{6,}})", re.I)
-
-
-def _basic_credentials(text: str) -> bool:
-    """`Authorization: Basic <base64>` -- checked on the original case, since base64 is mixed-case and an English
-    word (`Basic authentication`) is not."""
-    flat = " ".join(unicodedata.normalize("NFKC", text).split())
-    for m in _BASIC_RE.finditer(flat):
-        tok = m.group(1)
-        if "=" in tok or (re.search(r"[A-Z]", tok) and re.search(r"[a-z0-9]", tok)) or re.search(r"\d", tok):
-            return True
-    return False
 
 
 def find_hits(text: str | list[str], deny: list[tuple[int, str]]) -> list[str]:
@@ -185,8 +171,6 @@ def _find_hits(text: str, deny: list[tuple[int, str]]) -> list[str]:
     spaced = " ".join(normed.split())
     tight = squash(spaced)
     hits: list[str] = []
-    if _basic_credentials(text):
-        hits.append("Authorization の Basic 資格情報")
     folded_spaced = fold(spaced)
     folded = fold(tight)
     for p in DEFAULT_PATTERNS:
