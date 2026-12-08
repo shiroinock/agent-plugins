@@ -693,6 +693,18 @@ class BodyTest(Base):
         self.assertTrue(new.startswith("## 変更\n本文\n") and new.endswith("\n末尾\n"))
         self.assertNotIn(str(self.dir), new)
 
+    def test_placeholders_in_list_items_keep_their_marker(self):
+        imgs = [self.image(f"{n}.png", (n * 20, 9, 9)) for n in range(1, 6)]
+        caps = ["a(Paper)。x", "b", "c", "d", "e"]
+        text = "## 画像\n- (画像:a(Paper)。x)\n  * (画像:b)\n+ (画像:c)\n1. (画像:d)\n2) (画像:e)\n\n- 普通の項目 (画像:zz)\n"
+        code, _, err = self.run_body(text, caps, imgs)
+        self.assertEqual(code, 0, err)
+        lines = self.out.read_text(encoding="utf-8").splitlines()
+        self.assertEqual([ln.split("![")[0] for ln in lines[1:6]], ["- ", "  * ", "+ ", "1. ", "2) "])
+        self.assertTrue(all(ln.split("![")[1].startswith(c) for ln, c in zip(lines[1:6], ["a(Paper)。x", "b", "c", "d", "e"])))
+        self.assertEqual(lines[-1], "- 普通の項目 (画像:zz)")  # text before the placeholder: not a placeholder line
+        self.assertEqual(lines[0], "## 画像")
+
     def test_image_without_placeholder_is_refused_before_push(self):
         code, _, err = self.run_body("no placeholder here\n", ["after"])
         self.assertEqual(code, 2)

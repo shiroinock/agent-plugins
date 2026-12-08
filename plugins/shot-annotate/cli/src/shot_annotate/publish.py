@@ -388,7 +388,8 @@ def push_images(remote: str, pr: int, staged: list[Staged]) -> bool:
 
 # ---- body ------------------------------------------------------------------------------
 
-PLACEHOLDER_RE = re.compile(r"^\s*[(（]画像[:：]\s*(.*?)\s*[)）]\s*$")
+# A placeholder line may sit in a list item ("- ", "* ", "+ ", "1. ", "1) "): the marker is kept when the image goes in.
+PLACEHOLDER_RE = re.compile(r"^(?P<lead>\s*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?)[(（]画像[:：]\s*(?P<cap>.*?)\s*[)）]\s*$")
 
 
 def md_image(caption: str, url: str) -> str:
@@ -397,17 +398,17 @@ def md_image(caption: str, url: str) -> str:
 
 
 def rewrite_body(body: str, images: dict[str, str]) -> tuple[str, set[str], list[str]]:
-    """Swap `(画像:<説明>)` lines for images. Returns (body, captions used, placeholders left)."""
+    """Swap `(画像:<説明>)` lines (also as list items) for images. Returns (body, captions used, placeholders left)."""
     used: set[str] = set()
     left: list[str] = []
     out: list[str] = []
     for line in body.splitlines():
         m = PLACEHOLDER_RE.match(line)
         if m:
-            cap = " ".join(m.group(1).split())
+            cap = " ".join(m.group("cap").split())
             if cap in images:
                 used.add(cap)
-                out.append(images[cap])
+                out.append(m.group("lead") + images[cap])
                 continue
             left.append(cap)
         out.append(line)

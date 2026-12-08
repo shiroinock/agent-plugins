@@ -1,6 +1,6 @@
 {
   "name": "shot-annotate",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "PR に貼る before/after のスクショに、変わった範囲の枠と番号を付ける CLI と、その使い方のスキル",
   "author": {
     "name": "shiroinock"
