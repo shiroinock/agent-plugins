@@ -19,6 +19,8 @@ from shot_annotate.cli import main
 DENY = [(1, "zzuser"), (2, "Qux-Project"), (3, "ひらがなさん"), (4, "ＦｕｌｌＷｉｄｔｈ")]
 
 FAKE_TESSERACT = """#!/bin/sh
+if [ "$1" = "--list-langs" ]; then printf 'List of available languages in "/x" (%s):\\n' 2; printf '%s\\n' ${FAKE_LANGS:-eng jpn}; exit 0; fi
+if [ -n "$FAKE_OCR_STDERR" ]; then echo "$FAKE_OCR_STDERR" >&2; fi
 if [ -n "$FAKE_OCR_EXIT" ]; then echo "boom" >&2; exit "$FAKE_OCR_EXIT"; fi
 cat "$FAKE_OCR_TEXT"
 """
@@ -73,6 +75,21 @@ class HitsTest(unittest.TestCase):
         ]:
             with self.subTest(text=text):
                 self.assertTrue(self.hits(text, []), text)
+
+    def test_default_patterns_survive_ocr_glyph_swaps_and_spaces(self):
+        for text in [
+            "g1thub_pat_11ABCDEFG",  # i read as 1
+            "g|thub_pat_11ABCDEFG",
+            "AK1AABCDEFGHIJKLMNOP",
+            "eyJhbGci0iJIUzI1NiJ9.eyJzdWIiOiIx",
+            "/Users/some one",
+            "sk-ant-abcd efgh ijkl",
+            "Bearer abcdefgh ijklmnop 12345",
+            "-----BEG1N PR1VATE KEY-----",
+        ]:
+            with self.subTest(text=text):
+                self.assertTrue(self.hits(text, []), text)
+        self.assertEqual(self.hits("Bearer token authentication is described below", []), [])
 
     def test_sk_needs_a_word_boundary(self):
         self.assertEqual(self.hits("risk-assessments are fine", []), [])
@@ -251,6 +268,47 @@ class PublishGitTest(Base):
         tree = self.remote_tree()
         self.assertEqual(sorted(t.split("/")[0] for t in tree), ["7", "8", "9"])
 
+    def test_callers_git_environment_is_not_used(self):
+        decoy = self.dir / "decoy"
+        subprocess.run(["git", "init", "-q", str(decoy)], check=True)
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(decoy / ".git"), "GIT_WORK_TREE": str(decoy), "GIT_INDEX_FILE": str(decoy / "idx")}):
+            code, _, err = self.publish()
+        self.assertEqual(code, 0, err)
+        self.assertFalse((decoy / "idx").exists())
+        self.assertEqual(git(decoy, "status", "--porcelain"), "")
+        self.assertEqual(len(self.remote_tree()), 1)
+
+    def test_symlink_and_clean_filter_on_the_existing_branch_change_nothing(self):
+        outside = self.dir / "outside"
+        outside.mkdir()
+        w = self.dir / "seedbranch"
+        subprocess.run(["git", "init", "-q", "-b", "pr-images", str(w)], check=True)
+        (w / "7").symlink_to(outside)  # "7" is a symlink on the branch
+        (w / ".gitattributes").write_text("* filter=evil\n")
+        git(w, "add", "-A")
+        git(w, "commit", "-q", "-m", "x")
+        git(w, "push", "-q", str(self.remote), "pr-images")
+        code, _, err = self.publish(pr="7")
+        self.assertNotEqual(code, 0)  # a symlink where the directory should be: refuse, never follow
+        self.assertEqual(list(outside.iterdir()), [])
+        code, _, err = self.publish(pr="8")
+        self.assertEqual(code, 0, err)
+        name = [t for t in self.remote_tree() if t.startswith("8/")][0]
+        blob = subprocess.run(["git", "show", f"pr-images:{name}"], cwd=self.remote, capture_output=True).stdout
+        self.assertEqual(Image.open(io.BytesIO(blob)).size, (60, 40))  # stored as checked, not through any filter
+
+    def test_non_ascii_dot_github_path_is_still_found(self):
+        w = self.dir / "uni"
+        subprocess.run(["git", "init", "-q", "-b", "pr-images", str(w)], check=True)
+        (w / ".github" / "workflows").mkdir(parents=True)
+        (w / ".github" / "workflows" / "ワークフロー.yml").write_text("on: push\n")
+        git(w, "add", "-A")
+        git(w, "commit", "-q", "-m", "x")
+        git(w, "push", "-q", str(self.remote), "pr-images")
+        code, _, err = self.publish()
+        self.assertEqual(code, 2)
+        self.assertIn(".github", err)
+
     def test_dry_run_does_not_push(self):
         code, out, err = self.publish("--dry-run")
         self.assertEqual(code, 0)
@@ -300,6 +358,32 @@ class PublishCheckTest(Base):
             code, _, err = self.publish()
         self.assertEqual(code, 3)
         self.assertIsNone(self.remote_tree())
+
+    def test_language_missing_from_tesseract_fails_closed(self):
+        os.environ["FAKE_LANGS"] = "eng"  # jpn not installed: tesseract would silently read English only
+        code, _, err = self.publish()
+        self.assertEqual(code, 3)
+        self.assertIn("jpn", err)
+        self.assertIsNone(self.remote_tree())
+
+    def test_language_load_failure_on_stderr_fails_closed(self):
+        os.environ["FAKE_OCR_STDERR"] = "Failed loading language 'jpn'"
+        code, _, err = self.publish()
+        self.assertEqual(code, 3)
+        self.assertIsNone(self.remote_tree())
+
+    def test_email_in_the_original_file_name_is_caught(self):
+        bad = self.image("someone@example.invalid.png")
+        code, _, err = self.publish(images=[bad], captions=["after"])
+        self.assertEqual(code, 3)
+        self.assertIsNone(self.remote_tree())
+
+    def test_reasons_do_not_echo_the_file_name(self):
+        bad = self.image("zzuser-shot.png")
+        code, _, err = self.publish(images=[bad], captions=["after"])
+        self.assertEqual(code, 3)
+        self.assertNotIn("zzuser", err.lower())
+        self.assertIn("1 枚目", err)
 
     def test_missing_deny_file_is_refused_unless_allowed(self):
         self.deny.unlink()

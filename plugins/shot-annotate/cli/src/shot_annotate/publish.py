@@ -72,18 +72,25 @@ class Pattern:
     spaced_only: bool = False  # needs word boundaries, so never run on whitespace-less text
 
 
+def _f(literal: str) -> str:
+    """A literal piece of a pattern, folded the same way as the text it is matched against."""
+    return re.escape(fold(literal))
+
+
+# Matched against fold(text), so every literal goes through _f().
 DEFAULT_PATTERNS = [
-    Pattern("ホームディレクトリのパス(/Users/・/home/・C:\\Users\\)", re.compile(r"(?:/users/|/home/[a-z0-9_.-]|[a-z]:[\\/]users[\\/])")),
+    Pattern("ホームディレクトリのパス(/Users/・/home/・C:\\Users\\)", re.compile(rf"(?:{_f('/users/')}|{_f('/home/')}[a-z0-9_.-]|[a-z]:[\\/]{_f('users')}[\\/])")),
     Pattern("メールアドレス", re.compile(r"[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+")),
-    Pattern("GitHub のトークン(ghp_・gho_・ghu_・ghs_・ghr_)", re.compile(r"gh[pousr]_[a-z0-9]{6,}")),
-    Pattern("GitHub の fine-grained トークン(github_pat_)", re.compile(r"github_pat_[a-z0-9_]{6,}")),
-    Pattern("sk- で始まる API キー", re.compile(r"(?<![a-z0-9])sk-[a-z0-9_-]{8,}"), spaced_only=True),
-    Pattern("AWS のアクセスキー", re.compile(r"akia[a-z0-9]{12,}")),
-    Pattern("Slack のトークン", re.compile(r"xox[baprs]-[a-z0-9-]{6,}")),
-    Pattern("JWT らしい文字列", re.compile(r"eyj[a-z0-9_-]{10,}\.[a-z0-9_-]{6,}")),
-    Pattern("秘密鍵のヘッダー", re.compile(r"-----begin[a-z ]*private key")),
-    Pattern("1Password の参照(op://)", re.compile(r"op://[a-z0-9]")),
-    Pattern("Bearer トークン", re.compile(r"bearer[: ]+[a-z0-9._~+/=-]{20,}"), spaced_only=True),
+    Pattern("GitHub のトークン(ghp_・gho_・ghu_・ghs_・ghr_)", re.compile(rf"{_f('gh')}[pousr]_[a-z0-9]{{6,}}")),
+    Pattern("GitHub の fine-grained トークン(github_pat_)", re.compile(rf"{_f('github_pat_')}[a-z0-9_]{{6,}}")),
+    # sk- keys and bearer tokens may come out of OCR split by spaces, so the body allows them.
+    Pattern("sk- で始まる API キー", re.compile(r"(?<![a-z0-9])sk-[a-z0-9_-][a-z0-9_ -]{7,}"), spaced_only=True),
+    Pattern("AWS のアクセスキー", re.compile(rf"{_f('akia')}[a-z0-9]{{12,}}")),
+    Pattern("Slack のトークン", re.compile(rf"{_f('xox')}[baprs]-[a-z0-9-]{{6,}}")),
+    Pattern("JWT らしい文字列", re.compile(rf"{_f('eyj')}[a-z0-9_-]{{10,}}\.[a-z0-9_-]{{6,}}")),
+    Pattern("秘密鍵のヘッダー", re.compile(rf"-----{_f('begin')}[a-z ]*{_f('private key')}")),
+    Pattern("1Password の参照(op://)", re.compile(rf"{_f('op://')}[a-z0-9]")),
+    Pattern("Bearer トークン", re.compile(rf"{_f('bearer')}[: ]+(?:[a-z0-9._~+/=-]{{20,}}|(?=[a-z0-9._~+/= -]{{0,60}}\d)[a-z0-9._~+/=-][a-z0-9._~+/= -]{{17,}})"), spaced_only=True),
 ]
 
 
@@ -110,10 +117,11 @@ def find_hits(text: str, deny: list[tuple[int, str]]) -> list[str]:
     spaced = " ".join(norm(text).split())
     tight = squash(spaced)
     hits: list[str] = []
-    for p in DEFAULT_PATTERNS:
-        if p.regex.search(spaced) or (not p.spaced_only and p.regex.search(tight)):
-            hits.append(p.name)
+    folded_spaced = fold(spaced)
     folded = fold(tight)
+    for p in DEFAULT_PATTERNS:
+        if p.regex.search(folded_spaced) or (not p.spaced_only and p.regex.search(folded)):
+            hits.append(p.name)
     for n, word in deny:
         if fold(squash(norm(word))) in folded:
             hits.append(f"禁止の語の一覧の {n} 行目")
@@ -151,10 +159,23 @@ class Staged:
     image: Image.Image
 
 
-def ocr_text(img: Image.Image, lang: str) -> str:
-    """All text tesseract can find, over a few contrast variants (light and dark themes)."""
+def check_ocr_languages(lang: str) -> None:
+    """tesseract falls back to the languages it can load and still exits 0: refuse that."""
     if shutil.which("tesseract") is None:
         raise CheckFailed("tesseract が PATH に無い。OCR の検査ができないので上げない")
+    try:
+        r = subprocess.run(["tesseract", "--list-langs"], capture_output=True, text=True, errors="replace", timeout=60)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        raise CheckFailed(f"tesseract を流せなかった({e})。OCR の検査ができないので上げない") from e
+    have = {ln.strip() for ln in r.stdout.splitlines()[1:] if ln.strip()}
+    missing = [x for x in lang.split("+") if x not in have]
+    if r.returncode != 0 or not have or missing:
+        raise CheckFailed(f"tesseract に言語 {', '.join(missing) or lang} が入っていない。OCR の検査が欠けるので上げない")
+
+
+def ocr_text(img: Image.Image, lang: str) -> str:
+    """All text tesseract can find, over a few contrast variants (light and dark themes)."""
+    check_ocr_languages(lang)
     gray = ImageOps.autocontrast(img.convert("L"))
     if max(gray.size) * 2 <= MAX_OCR_SIDE:
         gray = gray.resize((gray.width * 2, gray.height * 2), Image.LANCZOS)
@@ -173,6 +194,9 @@ def ocr_text(img: Image.Image, lang: str) -> str:
             if r.returncode != 0:
                 detail = " ".join(r.stderr.decode("utf-8", "replace").split())[:200]
                 raise CheckFailed(f"tesseract が失敗した(終わりのコード {r.returncode}: {detail})。OCR の検査ができないので上げない")
+            err = r.stderr.decode("utf-8", "replace")
+            if re.search(r"failed loading language|could not initialize tesseract|error opening data file", err, re.I):
+                raise CheckFailed("tesseract が言語を読み込めなかった。OCR の検査が欠けるので上げない")
             chunks.append(r.stdout.decode("utf-8", "replace"))
     return "\n".join(chunks)
 
@@ -180,51 +204,72 @@ def ocr_text(img: Image.Image, lang: str) -> str:
 # ---- git -------------------------------------------------------------------------------
 
 
-def run_git(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+_GIT_ENV_DROP = re.compile(
+    r"^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR|NAMESPACE|CEILING_DIRECTORIES"
+    r"|DISCOVERY_ACROSS_FILESYSTEM|PREFIX|SHALLOW_FILE|REPLACE_REF_BASE|NO_REPLACE_OBJECTS|CONFIG_COUNT|CONFIG_PARAMETERS)$"
+    r"|^GIT_CONFIG_(KEY|VALUE)_\d+$"
+)
+
+
+def run_git(cwd: Path, *args: str, check: bool = True, input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+    # Never let the caller's repository (GIT_DIR and friends) or extra config leak into the scratch repo;
+    # the user's ordinary config files (credential helper, url rewrites) stay.
+    env = {k: v for k, v in os.environ.items() if not _GIT_ENV_DROP.match(k)}
+    env["GIT_TERMINAL_PROMPT"] = "0"
     cmd = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", *args]
     try:
-        r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, errors="replace", timeout=300)
+        r = subprocess.run(cmd, cwd=cwd, env=env, input=input, capture_output=True, timeout=300)
     except (subprocess.TimeoutExpired, OSError) as e:
         raise UsageError(f"git を流せなかった: {e}") from e
     if check and r.returncode != 0:
-        raise UsageError(f"git {args[0]} が失敗した: {' '.join(r.stderr.split())[:400]}")
+        raise UsageError(f"git {args[0]} が失敗した: {' '.join(r.stderr.decode('utf-8', 'replace').split())[:400]}")
     return r
 
 
+def out(r: subprocess.CompletedProcess[bytes]) -> str:
+    return r.stdout.decode("utf-8", "replace")
+
+
 def push_images(remote: str, pr: int, staged: list[Staged]) -> bool:
-    """Add <pr>/<name> to the orphan branch. False when every file was already there."""
+    """Add <pr>/<name> to the orphan branch. False when every file was already there.
+
+    The commit is built with plumbing (hash-object / update-index / commit-tree), never from a
+    checkout: no attributes or clean filters touch the checked bytes, and no file is written
+    through a symlink that the existing branch might hold.
+    """
     last = ""
     for _ in range(PUSH_ATTEMPTS):
         with tempfile.TemporaryDirectory(prefix="shot-annotate-git-") as tmp:
             work = Path(tmp)
             run_git(work, "init", "-q")
             run_git(work, "remote", "add", "origin", remote)
-            ls = run_git(work, "ls-remote", "--heads", "origin", f"refs/heads/{BRANCH}")
-            if ls.stdout.strip():
+            exists = bool(out(run_git(work, "ls-remote", "--heads", "origin", f"refs/heads/{BRANCH}")).strip())
+            parent: list[str] = []
+            if exists:
                 run_git(work, "fetch", "-q", "--depth", "1", "origin", BRANCH)
-                run_git(work, "checkout", "-q", "-f", "-B", BRANCH, "FETCH_HEAD")
-                tree = run_git(work, "ls-tree", "-r", "--name-only", "HEAD").stdout.splitlines()
-                if any(t == ".github" or t.startswith(".github/") for t in tree):
+                head = out(run_git(work, "rev-parse", "FETCH_HEAD^{commit}")).strip()
+                names = out(run_git(work, "ls-tree", "-r", "-z", "--name-only", head)).split("\0")
+                if any(t == ".github" or t.startswith(".github/") for t in names):
                     raise UsageError(f"{BRANCH} の枝に .github がある(push で Actions が動きうるので上げない)")
-            else:
-                run_git(work, "symbolic-ref", "HEAD", f"refs/heads/{BRANCH}")  # no parent: shares nothing with main
-            dest = work / str(pr)
-            dest.mkdir(exist_ok=True)
+                run_git(work, "read-tree", head)
+                parent = ["-p", head]
             for s in staged:
-                (dest / s.name).write_bytes(s.data)
-            run_git(work, "add", "-A", "--", str(pr))
-            if run_git(work, "diff", "--cached", "--quiet", check=False).returncode == 0 and ls.stdout.strip():
+                blob = out(run_git(work, "hash-object", "-w", "--no-filters", "--stdin", input=s.data)).strip()
+                run_git(work, "update-index", "--add", "--cacheinfo", f"100644,{blob},{pr}/{s.name}")
+            tree = out(run_git(work, "write-tree")).strip()
+            if exists and tree == out(run_git(work, "rev-parse", f"{head}^{{tree}}")).strip():
                 return False
             name, email = COMMIT_IDENTITY
-            run_git(
-                work, "-c", f"user.name={name}", "-c", f"user.email={email}",
-                "commit", "-q", "-m", f"shot-annotate publish: PR #{pr} の画像",
-            )
-            r = run_git(work, "push", "-q", "origin", f"HEAD:refs/heads/{BRANCH}", check=False)
+            commit = out(
+                run_git(
+                    work, "-c", f"user.name={name}", "-c", f"user.email={email}",
+                    "commit-tree", tree, *parent, "-m", f"shot-annotate publish: PR #{pr} の画像",
+                )
+            ).strip()
+            r = run_git(work, "push", "-q", "origin", f"{commit}:refs/heads/{BRANCH}", check=False)
             if r.returncode == 0:
                 return True
-            last = " ".join(r.stderr.split())[:400]
+            last = " ".join(r.stderr.decode("utf-8", "replace").split())[:400]
             if not re.search(r"non-fast-forward|fetch first|rejected|already exists|cannot lock ref", last):
                 break
     raise UsageError(f"{BRANCH} の枝に push できなかった: {last}")
@@ -310,15 +355,16 @@ def run(args: argparse.Namespace) -> int:
     staged: list[Staged] = []
     problems: list[str] = []
     seen_names: set[str] = set()
-    for src, cap in zip(args.image, captions):
+    for n, (src, cap) in enumerate(zip(args.image, captions), 1):
+        label = f"画像 {n} 枚目(--image の順)"  # never the file name: it may hold the very word that was caught
         img = load_rgb(src)
         data = strip_metadata(img)
         name = f"{safe_stem(src)}-{hashlib.sha256(data).hexdigest()[:10]}.png"
-        label = f"{safe_stem(src)}"
         if name in seen_names:
-            raise UsageError(f"同じ画像が 2 枚ある: {src.name}")
+            raise UsageError(f"{label}: 同じ画像が 2 枚ある")
         seen_names.add(name)
-        for reason in find_hits(f"{name}\n{cap}", deny):
+        # the raw name too: sanitising turns "@" into "-" and would hide an e-mail address
+        for reason in find_hits(f"{src.name}\n{name}\n{cap}", deny):
             problems.append(f"{label}: ファイル名か説明が {reason} に当たった")
         try:
             text = ocr_text(img, args.ocr_lang)
