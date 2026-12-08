@@ -104,8 +104,8 @@ DEFAULT_PATTERNS = [
     Pattern("JWT らしい文字列", re.compile(rf"{_f('eyj')}[a-z0-9_-]{{10,}}\.[a-z0-9_-]{{6,}}")),
     Pattern("秘密鍵のヘッダー", re.compile(rf"-----{_f('begin')}[a-z ]*{_f('private key')}")),
     Pattern("1Password の参照(op://)", re.compile(rf"{_f('op://')}[a-z0-9]")),
-    # a bare "Bearer <20+ chars>", or any bearer token split by OCR spaces when it follows "Authorization:"
-    Pattern("Bearer トークン", re.compile(r"bearer[: ]+[a-z0-9._~+/=-]{20,}|authorization[: ]+bearer[: ]+(?=(?:[a-z_. -]*\d){2})[a-z0-9._~+/=](?:[a-z0-9._~+/=-][ ]?){14,}"), spaced_only=True),
+    # a bare "Bearer <20+ chars in a row>", or (split by OCR spaces) a token after "Authorization: Bearer"
+    Pattern("Bearer トークン", re.compile(r"bearer[: ]+[a-z0-9._~+/=-]{20,}|authorization[: ]+bearer[: ]+(?:[a-z0-9._~+/=-][ ]?){20,}"), spaced_only=True),
 ]
 
 
@@ -273,8 +273,9 @@ def push_images(remote: str, pr: int, staged: list[Staged]) -> bool:
                 names = out(run_git(work, "ls-tree", "-r", "-z", "--name-only", head)).split("\0")
                 if any(t == ".github" or t.startswith(".github/") for t in names):
                     raise UsageError(f"{BRANCH} の枝に .github がある(push で Actions が動きうるので上げない)")
-                if any(not re.fullmatch(r"\d+", t.split("/")[0]) for t in names if t):
-                    raise UsageError(f"{BRANCH} の枝に <PR 番号>/ 以外のファイルがある(この道具が作った枝ではない。main から作った枝かもしれないので上げない)")
+                top = [e for e in out(run_git(work, "ls-tree", "-z", head)).split("\0") if e]
+                if any(not re.fullmatch(r"040000 tree [0-9a-f]+\t\d+", e) for e in top):  # only real <PR 番号>/ directories
+                    raise UsageError(f"{BRANCH} の枝に <PR 番号>/ のディレクトリ以外がある(この道具が作った枝ではない。main から作った枝かもしれないので上げない)")
                 run_git(work, "read-tree", head)
                 parent = ["-p", head]
             for s in staged:
@@ -361,7 +362,9 @@ def run(args: argparse.Namespace) -> int:
         raise UsageError("--body-file と --body-out は一緒に渡す")
     body = args.body_file.read_text(encoding="utf-8") if args.body_file else None
     if args.body_out:
-        if args.body_file.resolve() == args.body_out.resolve():
+        if args.body_file.resolve() == args.body_out.resolve() or (
+            args.body_out.exists() and os.path.samefile(args.body_file, args.body_out)  # case-insensitive file systems, hard links
+        ):
             raise UsageError("--body-out は --body-file と別のファイルにする(失敗した回に元の本文を消さないため)")
         args.body_out.unlink(missing_ok=True)  # a failed run must not leave an old body for `gh pr edit` to send
 

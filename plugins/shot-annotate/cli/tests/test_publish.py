@@ -86,6 +86,8 @@ class HitsTest(unittest.TestCase):
             "sk-ant-api03-ab cd ef gh",
             "s k-ant-api03-abcdefgh",
             "Authorization: Bearer abcd1234 efgh5678 ijkl",
+            "Authorization: Bearer abcdefghij klmnopqrstuvwxyz",
+            "Authorization: Bearer /abcdefg hijklmnopqrstuvwxyz1",
             "sk- ant-api03-abcdefgh",
             "-----BEG1N PR1VATE KEY-----",
         ]:
@@ -290,26 +292,38 @@ class PublishGitTest(Base):
         self.assertEqual(git(decoy, "status", "--porcelain"), "")
         self.assertEqual(len(self.remote_tree()), 1)
 
-    def test_symlink_and_clean_filter_on_the_existing_branch_change_nothing(self):
+    def test_symlink_or_file_where_a_pr_directory_should_be_is_refused(self):
         outside = self.dir / "outside"
         outside.mkdir()
         w = self.dir / "seedbranch"
         subprocess.run(["git", "init", "-q", "-b", "pr-images", str(w)], check=True)
-        (w / "7").symlink_to(outside)  # "7" is a symlink on the branch
+        (w / "7").symlink_to(outside)
+        (w / "9").write_text("a file named like a PR number\n")
+        git(w, "add", "-A")
+        git(w, "commit", "-q", "-m", "x")
+        git(w, "push", "-q", str(self.remote), "pr-images")
+        code, _, err = self.publish(pr="7")
+        self.assertEqual(code, 2)
+        self.assertIn("ディレクトリ以外", err)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual(self.publish(pr="9")[0], 2)
+
+    def test_clean_filter_from_the_users_config_never_touches_the_checked_bytes(self):
+        w = self.dir / "seedbranch"
+        subprocess.run(["git", "init", "-q", "-b", "pr-images", str(w)], check=True)
+        (w / "1").mkdir()
+        (w / "1" / "old.png").write_bytes(b"old")
+        git(w, "add", "-A")
+        git(w, "commit", "-q", "-m", "x")
+        git(w, "push", "-q", str(self.remote), "pr-images")
         attrs = self.dir / "attributes"
         attrs.write_text("* filter=evil\n")
         marker = self.dir / "filter-ran"
         cfg = self.dir / "gitconfig"
         cfg.write_text(f'[core]\n\tattributesFile = {attrs}\n[filter "evil"]\n\tclean = touch {marker}; cat\n\trequired = true\n')
-        git(w, "add", "-A")
-        git(w, "commit", "-q", "-m", "x")
-        git(w, "push", "-q", str(self.remote), "pr-images")
         env = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(cfg)})  # only for publish, not for the seeding above
         env.start()
         self.addCleanup(env.stop)
-        code, _, err = self.publish(pr="7")
-        self.assertNotEqual(code, 0)  # a symlink where the directory should be: refuse, never follow
-        self.assertEqual(list(outside.iterdir()), [])
         code, _, err = self.publish(pr="8")
         self.assertEqual(code, 0, err)
         name = [t for t in self.remote_tree() if t.startswith("8/")][0]
@@ -328,7 +342,7 @@ class PublishGitTest(Base):
         git(w, "push", "-q", str(self.remote), "pr-images")
         code, _, err = self.publish()
         self.assertEqual(code, 2)
-        self.assertIn("以外のファイル", err)
+        self.assertIn("ディレクトリ以外", err)
 
     def test_non_ascii_dot_github_path_is_still_found(self):
         w = self.dir / "uni"
@@ -512,6 +526,14 @@ class BodyTest(Base):
         self.assertEqual(code, 2)
         self.assertEqual(self.body.read_text(), "(画像:shot)\n")
         self.assertIsNone(self.remote_tree())
+
+    def test_body_out_that_is_the_same_file_under_another_name_is_refused(self):
+        self.body.write_text("(画像:shot)\n")
+        alias = self.dir / "alias.md"
+        os.link(self.body, alias)
+        code, _, _ = self.publish("--body-file", str(self.body), "--body-out", str(alias), captions=["shot"])
+        self.assertEqual(code, 2)
+        self.assertEqual(self.body.read_text(), "(画像:shot)\n")
 
     def test_body_and_out_go_together(self):
         self.body.write_text("(画像:shot)\n")
