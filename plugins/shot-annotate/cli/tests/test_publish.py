@@ -735,6 +735,12 @@ class BodyTest(Base):
         self.assertTrue(lines[1].startswith("   ![a]") and lines[2].startswith("    - ![b]"))
         self.assertTrue(lines[4].startswith("![c]"))
 
+    def test_full_width_space_before_a_placeholder_still_matches(self):
+        code, _, err = self.run_body("\u3000(画像:a)\n\u3000- (画像:b)\n", ["a", "b"], [self.image("a.png"), self.image("b.png", (9, 9, 99))])
+        self.assertEqual(code, 0, err)
+        lines = self.out.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(lines[0].startswith("![a]") and lines[1].startswith("- ![b]"))
+
     def test_image_without_placeholder_is_refused_before_push(self):
         code, _, err = self.run_body("no placeholder here\n", ["after"])
         self.assertEqual(code, 2)

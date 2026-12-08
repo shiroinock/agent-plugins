@@ -390,7 +390,7 @@ def push_images(remote: str, pr: int, staged: list[Staged]) -> bool:
 
 # A placeholder line may sit in a list item ("- ", "* ", "+ ", "1. ", "1) ", "- [ ] "): the marker is kept when the image goes in.
 PLACEHOLDER_RE = re.compile(
-    r"^(?P<indent>[ \t]*)(?P<mark>(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?)[(（]画像[:：]\s*(?P<cap>.*?)\s*[)）]\s*$"
+    r"^(?P<indent>\s*)(?P<mark>(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?)[(（]画像[:：]\s*(?P<cap>.*?)\s*[)）]\s*$"
 )
 
 
@@ -416,7 +416,7 @@ def rewrite_body(body: str, images: dict[str, str]) -> tuple[str, set[str], list
                 used.add(cap)
                 # Only a list item keeps its indent, and only when it is not deep enough to be an indented code block
                 # (4 spaces or a tab) unless it is nested under a list above.
-                indent, mark = m.group("indent"), m.group("mark")
+                indent, mark = "".join(c for c in m.group("indent") if c in " \t"), m.group("mark")  # U+3000 etc. match, but only ASCII indents are written back
                 shallow = len(indent) < 4 and "\t" not in indent
                 keep = in_list or (bool(mark) and shallow)
                 out.append((indent if keep else "") + mark + images[cap])  # an image under a list item stays under it
