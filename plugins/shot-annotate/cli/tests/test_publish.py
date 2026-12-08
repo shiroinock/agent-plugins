@@ -453,6 +453,16 @@ class PublishCheckTest(Base):
         self.assertEqual(out, "")
         self.assertIsNone(self.remote_tree())
 
+    def test_caption_with_a_character_reference_is_checked_without_a_body_file(self):
+        code, out, err = self.publish(captions=["zz&#117;ser"])
+        self.assertEqual(code, 3)
+        self.assertEqual(out, "")
+        self.assertIsNone(self.remote_tree())
+
+    def test_a_repo_called_home_is_fine(self):
+        code, out, err = self.publish("--dry-run", repo="owner/home")
+        self.assertEqual(code, 0, err)
+
     def test_reasons_do_not_echo_the_file_name(self):
         bad = self.image("zzuser-shot.png")
         code, _, err = self.publish(images=[bad], captions=["after"])

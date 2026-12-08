@@ -412,7 +412,8 @@ def run(args: argparse.Namespace) -> int:
             raise UsageError(f"{label}: 同じ画像が 2 枚ある")
         seen_names.add(name)
         # the raw name too: sanitising turns "@" into "-" and would hide an e-mail address
-        for reason in find_hits(f"{src.name}\n{name}\n{cap}", deny):
+        # the caption becomes image alt text: "zz&#117;ser" renders as the plain word, so check the decoded form too
+        for reason in find_hits([f"{src.name}\n{name}\n{cap}", html.unescape(html.unescape(cap))], deny):
             problems.append(f"{label}: ファイル名か説明が {reason} に当たった")
         try:
             text = ocr_text(img, args.ocr_lang)
@@ -434,8 +435,8 @@ def run(args: argparse.Namespace) -> int:
         # HTML character references (zz&#117;ser) render as the plain word on GitHub: check both forms
         for reason in find_hits([new_body, html.unescape(html.unescape(new_body))], deny):
             problems.append(f"本文が {reason} に当たった")
-    for reason in find_hits([args.repo, *lines.values()], deny):  # the URLs we print contain the repo name
-        problems.append(f"--repo か出力する URL が {reason} に当たった")
+    for reason in find_hits(args.repo, deny):  # the repo name is part of every URL we print (the fixed /blob/ part is not checked)
+        problems.append(f"--repo が {reason} に当たった")
     if problems:
         raise CheckFailed("検査に引っかかったので何も上げない:\n  " + "\n  ".join(dict.fromkeys(problems)))
     if new_body is not None and left:  # only after the checks: the text of a placeholder may be what was caught
