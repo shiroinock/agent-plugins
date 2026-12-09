@@ -1,6 +1,6 @@
 {
   "name": "codex-image",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Claude にできないラスター画像の生成を Codex に任せる。コンセプト12案のシートから選んで本生成する",
   "author": {
     "name": "shiroinock"

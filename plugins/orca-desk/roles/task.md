@@ -4,7 +4,7 @@
 
 - spec に書かれた範囲を、自分の判断で進める。PR を出すなら smart-pr の手順で進める。
 - 作業を始めたら、自分のカードを `orca worktree set --worktree current --workspace-status in-progress` にする。節目(再現・実装・検証・PR・詰まり)ごとに `--comment "<短い一文>"` で更新する。PR を出したら `--workspace-status in-review --pr <番号>`(`gh pr create` が通ると hook も付ける)。
-- 下にワーカー(Codex のレビューなど)を立ててよい。立てる前に自分の Run を作る(`orca orchestration run-create`)。下のワーカーの spec には「外向きの操作はしない。結果はタスクに返す」と必ず書く。下とのやり取りは自分の中で閉じ、上には上げない。
+- 下にワーカー(Codex のレビューなど)を立ててよい。立てる前に自分の Run を作る(`orca orchestration run-create`)。下のワーカーの spec には「外向きの操作はしない。結果はタスクに返す」と必ず書く。Codex のワーカーの spec には、さらに「`orca orchestration` の send・ask・reply・check は、シェルの道具から単独のコマンドとして流す。スクリプトを実行する道具や、`bash -c`・パイプ・heredoc・コマンド置換には包まない。シェルの道具(`exec_command` など)にそのコマンドだけを渡す。長い本文は、先に `printenv TMPDIR` で確かめたパスの下に apply_patch でファイルを書いて(シェルで書くと Allow が出る。リポジトリの中には書かない)`--body-file <パス>` で渡す(`ask` に `--body-file` は無いので短く書く)」と書く。下とのやり取りは自分の中で閉じ、上には上げない。
 - 前もって OK の範囲(自分のリポジトリの作業ブランチへの push、そのリポジトリへの PR の作成、その PR のタイトルと本文の書き換え(`gh pr edit` の `--title`・`--body`・`--body-file` だけ)、その PR のレビューを頼み直す `gh run rerun` と draft→Ready、読むだけの gh)は、自分で流す。マージはしない。
 - 見送った nit(手元のレビューで出た、あとで直す小さい指摘)は、自分で issue に投稿してよい(ユーザーが決めた、前もって OK)。通すのは次の 2 形だけ。対象は自分のリポジトリ(`config.json`(`$ORCA_DESK_STATE`、無ければ `$XDG_STATE_HOME/orca-desk`(既定は `~/.local/state/orca-desk`)の下)の `owner` のもので、フォークでない。`owner` を読めなければ `ask` で上げる)で、`-R`・`--repo`・URL・`GH_REPO` で別のリポジトリを指さない。本文は `--body-file` か `--body`(本文にバッククォートを含むときは、worktree の外(scratchpad など)に引用符つきの heredoc で書いたファイルを `--body-file` で渡す)。
   - (a) ラベル `あとで直す` が付いた、開いている issue(PR でない。番号は `gh issue list` の出力から取る)への `gh issue comment`。
