@@ -129,7 +129,7 @@ hook が上げた操作(上の表の「断る。上げる」の硬い柵)にユ�
    - `roles.json`:`{"~/orca-desk": "coordinator"}`。パスはぴったり同じときだけ当たる(下のフォルダには広がらない)。窓口はここに書かない(指名で決める)
 3. Codex をタスクの下のワーカーにするなら、このプラグインの `codex/orca.rules` を `~/.codex/rules/orca.rules` に置く。置かないと、Codex のワーカーが報告を送る `orca orchestration` のコマンドで、sandbox の許可待ちになって止まる。設定を緩める操作なので、ユーザーが自分で置く。
    - 確認なしに流すのは、`orca orchestration` の `send`・`ask`・`check`・`reply` だけ(`orca` と Orca.app の中の実行ファイルの両方)。`worker-start`・`dispatch`・`worker-stop`・`reset`・`gate-resolve` などのほかの操作は、これまでどおり確認を取る。
-   - 規則はコマンドの先頭の語で当たる。Codex がコマンドをシェルで包む(`/bin/zsh -lc "…"` など)と規則に当たらず、`send` などでも確認が出ることがある。
+   - 規則はコマンドの先頭の語で当たり、対象はシェルの道具のコマンドだけ。Codex がスクリプトを実行する道具(JS の中からコマンドを呼ぶもの)から流したり、コマンドをシェルで包んだり(`/bin/zsh -lc "…"`、パイプ、heredoc、コマンド置換など)すると規則に当たらず、sandbox が Orca への接続を拒んで、`send` などでも確認待ちで止まる。そのため、Codex のワーカーの spec には「orca のコマンドはシェルの道具から単独で流す。長い本文は `--body-file`」と書く。
 4. PR のマージを束ね役に知らせる自動処理を作る。Orca は PR がマージされても束ね役を起こさないので、15 分ごとにボードを見て、マージ済みなのに `completed` でないタスクのカードがあれば、束ね役に `orca orchestration send` で知らせる。GitHub の出来事をきっかけにする自動処理(`github.pr_merged` など)は Orca Cloud が要るので使わない。
 
    ```sh
