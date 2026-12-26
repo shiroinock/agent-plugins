@@ -20,7 +20,7 @@ Codex は細かい指摘を出し続けがちで、Claude はそれを全部受�
 - 変更の目的(Issue 番号や要件の要約)を確かめる。会話から分からなければ、ユーザーに聞く。
 
 ### 2. 依頼文を作る
-先に、Codex の動かし方を決める。`[ -n "$ORCA_TERMINAL_HANDLE" ]` が真なら、Orca の中なので **Orca の worker**、偽なら(Ghostty や garenne など)**`codex exec`** で動かす。Orca の外で `orca orchestration worker-start` を流すと、呼び出し元が見つからず `no_active_sender_terminal` で断られる。
+先に、Codex の動かし方を決める。`[ -n "$ORCA_TERMINAL_HANDLE" ] && [ -z "$GARENNE_SESSION_ID$TMUX" ]` が真なら、Orca の中なので **Orca の worker**、偽なら(Ghostty や garenne など)**`codex exec`** で動かす。Orca のターミナルから立てた garenne や tmux は `ORCA_TERMINAL_HANDLE` を引き継ぐが、worker の報告は元のターミナルに届き、このセッションには来ないので、`codex exec` にする。Orca の外で `orca orchestration worker-start` を流すと、呼び出し元が見つからず `no_active_sender_terminal` で断られる。
 
 `review-request.md` を scratchpad にコピーし、`{要件}`、`{remote}`、`{base}` を埋める。`{報告の出し方}` は、Orca の worker なら `report-orca.md`、`codex exec` なら `report-exec.md` の中身に置き換える。ほかの部分は書き換えない。自分の見立てや「ここが怪しい」という結論は書き足さない(Codex の目を自分の見方に寄せないため)。
 
@@ -45,7 +45,7 @@ Codex は細かい指摘を出し続けがちで、Claude はそれを全部受�
 #### Orca の外:`codex exec` で動かす
 - レビューする worktree を `-C` に渡し、Bash の `run_in_background` で流す。
   ```sh
-  codex exec -s read-only -c 'approval_policy="never"' --ignore-rules --ignore-user-config \
+  codex exec -s read-only -c 'approval_policy="never"' --ignore-rules --ignore-user-config --disable apps \
     -m <最新の sol> -c 'model_reasoning_effort="medium"' \
     -C <worktree の絶対パス> -o <scratchpad>/codex-<ブランチ名>.md \
     - < <埋めた依頼文のパス> > <scratchpad>/codex-<ブランチ名>.log 2>&1
@@ -53,8 +53,8 @@ Codex は細かい指摘を出し続けがちで、Claude はそれを全部受�
 - 結果のファイル名はレビューごとに分ける(`<ブランチ名>` の `/` は `-` にする)。並べて流したときに、別のブランチの結果を読まないため。前の回のファイルが残っていたら、流す前に消す。
 - 起動したら**ターンを終える**。終わると、Claude Code が知らせてくる。結果は `-o` のファイルに入る。
 - `-s read-only` で、Codex がシェルで流すコマンドにファイルを変えさせない。`approval_policy="never"` で、許可を求めて止まらないようにする。`-s` を `workspace-write` や `danger-full-access` に緩めない。
-- `--ignore-rules` と `--ignore-user-config` は外さない。`~/.codex/rules/` で許したコマンドは sandbox の外で動き、`~/.codex/config.toml` の MCP サーバーは sandbox に縛られないため。
-- 次のどれかなら、レビューは済んでいない。「指摘なし」と扱わず、ログの終わりを見て原因を直し、流し直す(結果が出ていないので、1回きりの決まりには数えない)。
+- `--ignore-rules`・`--ignore-user-config`・`--disable apps` は外さない。`~/.codex/rules/` で許したコマンドは sandbox の外で動き、`~/.codex/config.toml` の MCP サーバーと、ChatGPT につないだコネクタ(Gmail や GitHub など)は sandbox に縛られないため。
+- 次のどれかなら、レビューは済んでいない。「指摘なし」と扱わず、ログの終わりを見て原因を直し、1回だけ流し直す(結果が出ていないので、1回きりの決まりには数えない)。自分で直せない原因(利用枠切れ、認証切れなど)のときや、流し直しても済まないときは、止めてユーザーに伝える。
   - 終了コードが 0 でない
   - 結果のファイルが無い、または空
   - 結果が「レビュー不能」で始まる
