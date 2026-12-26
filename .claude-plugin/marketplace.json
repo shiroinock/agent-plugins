@@ -13,7 +13,7 @@
     {
       "name": "codex-review",
       "source": "./plugins/codex-review",
-      "description": "PR を出す前に Codex(Orca の worker)に1回だけレビューさせ、指摘を Claude が採用・却下・保留で判定して採用したものだけ直す。Claude Code 専用"
+      "description": "PR を出す前に Codex に1回だけレビューさせ、指摘を Claude が採用・却下・保留で判定して採用したものだけ直す。Claude Code 専用"
     },
     {
       "name": "codex-image",

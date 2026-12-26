@@ -1,6 +1,6 @@
 ---
 name: codex-review
-description: 手元の Claude が実装した変更を、PR を出す前に Codex(Orca の worker)に1回だけレビューさせ、指摘を Claude が1件ずつ採用・却下・保留で判定して、採用したものだけ直す。往復は1回で止め、Codex を関門にしない。ユーザーが「Codex レビューして」「Codex に見てもらって」「codex-review」と頼んだとき、または smart-pr の途中で push の前に別のモデルの目を入れたいときに使う。
+description: 手元の Claude が実装した変更を、PR を出す前に Codex に1回だけレビューさせ、指摘を Claude が1件ずつ採用・却下・保留で判定して、採用したものだけ直す。往復は1回で止め、Codex を関門にしない。ユーザーが「Codex レビューして」「Codex に見てもらって」「codex-review」と頼んだとき、または smart-pr の途中で push の前に別のモデルの目を入れたいときに使う。
 ---
 
 # Codex レビュー(1回きり)
@@ -20,13 +20,17 @@ Codex は細かい指摘を出し続けがちで、Claude はそれを全部受�
 - 変更の目的(Issue 番号や要件の要約)を確かめる。会話から分からなければ、ユーザーに聞く。
 
 ### 2. 依頼文を作る
-`review-request.md` を scratchpad にコピーし、`{要件}`、`{remote}`、`{base}` を埋める。ほかの部分は書き換えない。自分の見立てや「ここが怪しい」という結論は書き足さない(Codex の目を自分の見方に寄せないため)。
+先に、Codex の動かし方を決める。`[ -n "$ORCA_TERMINAL_HANDLE" ]` が真なら、Orca の中なので **Orca の worker**、偽なら(Ghostty や garenne など)**`codex exec`** で動かす。Orca の外で `orca orchestration worker-start` を流すと、呼び出し元が見つからず `no_active_sender_terminal` で断られる。
 
-### 3. Codex の worker を起動する
+`review-request.md` を scratchpad にコピーし、`{要件}`、`{remote}`、`{base}` を埋める。`{報告の出し方}` は、Orca の worker なら `report-orca.md`、`codex exec` なら `report-exec.md` の中身に置き換える。ほかの部分は書き換えない。自分の見立てや「ここが怪しい」という結論は書き足さない(Codex の目を自分の見方に寄せないため)。
+
+### 3. Codex を起動する
 - モデルは、`~/.codex/models_cache.json` の `models[].slug` のうち `-sol` で終わるものの中で一番新しいもの、effort は `medium` にする。ユーザーが別のモデルを指定したら、そちらに従う。
   ```sh
   python3 -I -c "import json,re;s=[m['slug'] for m in json.load(open('$HOME/.codex/models_cache.json'))['models'] if m['slug'].endswith('-sol')];print(max(s,key=lambda x:[int(n) for n in re.findall(r'\d+',x)]))"
   ```
+
+#### Orca の中:worker で動かす
 - 初めて使うときは `orca skills get orchestration` でその版の手引きを読み、Orca の CLI の決まり(heredoc を使わない、ポーリングしない、など)に従う。
 - 同じ worktree で起動する。ファイルを変えないことは依頼文で頼むだけで、仕組みとしては止められないので、手順 4 の頭で必ず確かめる。
   ```sh
@@ -35,7 +39,20 @@ Codex は細かい指摘を出し続けがちで、Claude はそれを全部受�
     --task-title "Codex レビュー: <ブランチ名>" --spec-file <埋めた依頼文のパス>
   ```
 - 起動したら**ターンを終える**。結果は Orca が `worker_done` で知らせてくる。
-- Codex のサンドボックスは、既定では Orca への接続を止める。完了報告(`orca orchestration send`)は、`~/.codex/rules/` の `prefix_rule` でサンドボックスの外で確認なしに流せるように許しておく必要があり、この規則は、Codex がシェルの道具から単独で流したコマンドにしか当たらない。スクリプトを実行する道具(JS の中からコマンドを呼ぶもの)や、`bash -c`・`zsh -lc`・パイプ・heredoc・コマンド置換に包むと当たらず、sandbox が Orca への接続を拒んで Allow 待ちになる。依頼文の最後の段落(シェルの道具から単独で流す。長い本文は `--body-file`)は消さない。それでもこの `orca` コマンドの Allow が Orca のチャットに出たら、ユーザーに押してもらうよう伝える。テスト・ビルド・インストールなど、ほかのコマンドの Allow は、依頼文で止めたものなので、許可せずに断るよう伝える。
+- Codex のサンドボックスは、既定では Orca への接続を止める。完了報告(`orca orchestration send`)は、`~/.codex/rules/` の `prefix_rule` でサンドボックスの外で確認なしに流せるように許しておく必要があり、この規則は、Codex がシェルの道具から単独で流したコマンドにしか当たらない。スクリプトを実行する道具(JS の中からコマンドを呼ぶもの)や、`bash -c`・`zsh -lc`・パイプ・heredoc・コマンド置換に包むと当たらず、sandbox が Orca への接続を拒んで Allow 待ちになる。依頼文の `report-orca.md` の部分(シェルの道具から単独で流す。長い本文は `--body-file`)は消さない。それでもこの `orca` コマンドの Allow が Orca のチャットに出たら、ユーザーに押してもらうよう伝える。テスト・ビルド・インストールなど、ほかのコマンドの Allow は、依頼文で止めたものなので、許可せずに断るよう伝える。
+- `no_active_sender_terminal` で断られたら、ほかのターミナルのハンドルを `--from` に借りず、`{報告の出し方}` を `report-exec.md` に替えて、下の `codex exec` で動かす。
+
+#### Orca の外:`codex exec` で動かす
+- レビューする worktree を `-C` に渡し、Bash の `run_in_background` で流す。
+  ```sh
+  codex exec -s read-only -c 'approval_policy="never"' \
+    -m <最新の sol> -c 'model_reasoning_effort="medium"' \
+    -C <worktree の絶対パス> -o <scratchpad>/codex-result.md \
+    - < <埋めた依頼文のパス> > <scratchpad>/codex-run.log 2>&1
+  ```
+- 起動したら**ターンを終える**。終わると、Claude Code が知らせてくる。結果は `codex-result.md` に入る。
+- `-s read-only` なので、Codex がシェルで流すコマンドはファイルを変えられない。`approval_policy="never"` なので、許可を求めて止まることもない。`-s` を `workspace-write` や `danger-full-access` に緩めない。
+- 終了コードが 0 でない、または `codex-result.md` が無いか空なら、レビューは済んでいない。「指摘なし」と扱わず、`codex-run.log` の終わりを見て原因を直し、流し直す(結果が出ていないので、1回きりの決まりには数えない)。前の回の `codex-result.md` が残っていたら、流す前に消す。
 
 ### 4. 指摘を判定して直す
 Codex の結果が届いたら、まず `git status --porcelain --untracked-files=all` が空のままか、`git rev-parse HEAD` が手順 1 で控えたものと同じかを確かめる。違っていたら(Codex がファイルを変えた、または commit した)、そこで止めてユーザーに伝え、どうするか聞く。その変更を自分の修正と一緒に commit しない。
