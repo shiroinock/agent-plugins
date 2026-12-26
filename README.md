@@ -12,7 +12,7 @@ Claude Code と Codex で使えるプラグインのマーケットプレイス�
 | [orca-desk](plugins/orca-desk) | Orca の上で、ユーザーと話すセッションを1つ(窓口)に保ったまま、タスクごとの worktree とセッションで並行作業を進める。役のプロンプト・hook・手順のスキル(Claude Code 専用)。はじめの用意は[スキル](plugins/orca-desk/skills/orca-desk/SKILL.md)の「はじめの用意」 |
 | [shot-annotate](plugins/shot-annotate) | PR に貼る before/after のスクショに、変わった範囲の枠と番号を付ける CLI(Nix で動く)と、その使い方のスキル。枠ごとの拡大画像と、本文に貼る画像の置き場の行(Markdown の断片)も出す(Claude Code 専用) |
 
-codex-review と codex-image は、Claude Code から [Orca](https://github.com/stablyai/orca) の worker として Codex を動かす。Codex 側から使うものではないので、Codex のマーケットプレイスには載せていない。使うには Orca と Codex CLI が要る。
+codex-review と codex-image は、Claude Code から Codex を動かす。codex-image は [Orca](https://github.com/stablyai/orca) の worker として動かすので、Orca と Codex CLI が要る。codex-review は、Orca の中では worker、外では `codex exec` で動かすので、Codex CLI だけでも使える。Codex 側から使うものではないので、どちらも Codex のマーケットプレイスには載せていない。
 
 ## 入れ方
 
