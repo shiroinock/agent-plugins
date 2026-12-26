@@ -45,14 +45,19 @@ Codex は細かい指摘を出し続けがちで、Claude はそれを全部受�
 #### Orca の外:`codex exec` で動かす
 - レビューする worktree を `-C` に渡し、Bash の `run_in_background` で流す。
   ```sh
-  codex exec -s read-only -c 'approval_policy="never"' \
+  codex exec -s read-only -c 'approval_policy="never"' --ignore-rules --ignore-user-config \
     -m <最新の sol> -c 'model_reasoning_effort="medium"' \
-    -C <worktree の絶対パス> -o <scratchpad>/codex-result.md \
-    - < <埋めた依頼文のパス> > <scratchpad>/codex-run.log 2>&1
+    -C <worktree の絶対パス> -o <scratchpad>/codex-<ブランチ名>.md \
+    - < <埋めた依頼文のパス> > <scratchpad>/codex-<ブランチ名>.log 2>&1
   ```
-- 起動したら**ターンを終える**。終わると、Claude Code が知らせてくる。結果は `codex-result.md` に入る。
-- `-s read-only` なので、Codex がシェルで流すコマンドはファイルを変えられない。`approval_policy="never"` なので、許可を求めて止まることもない。`-s` を `workspace-write` や `danger-full-access` に緩めない。
-- 終了コードが 0 でない、または `codex-result.md` が無いか空なら、レビューは済んでいない。「指摘なし」と扱わず、`codex-run.log` の終わりを見て原因を直し、流し直す(結果が出ていないので、1回きりの決まりには数えない)。前の回の `codex-result.md` が残っていたら、流す前に消す。
+- 結果のファイル名はレビューごとに分ける(`<ブランチ名>` の `/` は `-` にする)。並べて流したときに、別のブランチの結果を読まないため。前の回のファイルが残っていたら、流す前に消す。
+- 起動したら**ターンを終える**。終わると、Claude Code が知らせてくる。結果は `-o` のファイルに入る。
+- `-s read-only` で、Codex がシェルで流すコマンドにファイルを変えさせない。`approval_policy="never"` で、許可を求めて止まらないようにする。`-s` を `workspace-write` や `danger-full-access` に緩めない。
+- `--ignore-rules` と `--ignore-user-config` は外さない。`~/.codex/rules/` で許したコマンドは sandbox の外で動き、`~/.codex/config.toml` の MCP サーバーは sandbox に縛られないため。
+- 次のどれかなら、レビューは済んでいない。「指摘なし」と扱わず、ログの終わりを見て原因を直し、流し直す(結果が出ていないので、1回きりの決まりには数えない)。
+  - 終了コードが 0 でない
+  - 結果のファイルが無い、または空
+  - 結果が「レビュー不能」で始まる
 
 ### 4. 指摘を判定して直す
 Codex の結果が届いたら、まず `git status --porcelain --untracked-files=all` が空のままか、`git rev-parse HEAD` が手順 1 で控えたものと同じかを確かめる。違っていたら(Codex がファイルを変えた、または commit した)、そこで止めてユーザーに伝え、どうするか聞く。その変更を自分の修正と一緒に commit しない。
