@@ -52,9 +52,31 @@
         default = shot-annotate;
       });
 
-      checks = forAllSystems (pkgs: {
-        shot-annotate = self.packages.${pkgs.stdenv.hostPlatform.system}.shot-annotate;
-      });
+      checks = forAllSystems (
+        pkgs:
+        {
+          shot-annotate = self.packages.${pkgs.stdenv.hostPlatform.system}.shot-annotate;
+        }
+        # Linux only: on macOS the checks look at the tools that come with the OS, which are run by hand.
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          os-differences =
+            pkgs.runCommand "os-differences-check"
+              {
+                nativeBuildInputs = [
+                  pkgs.git
+                  pkgs.perl
+                  pkgs.procps
+                  pkgs.util-linux
+                ];
+              }
+              ''
+                bash ${./plugins/os-differences}/check.sh | tee log
+                # Every tool is supplied above, so a skipped check is a mistake here.
+                if grep -q "^見ていない: " log; then exit 1; fi
+                touch $out
+              '';
+        }
+      );
 
       apps = forAllSystems (pkgs: {
         default = {

@@ -1,0 +1,19 @@
+# プロセス
+
+## macOS には /proc が無い {#proc-fs}
+
+- 起きること:`/proc/<PID>/stat`・`/proc/self/exe`・`/proc/cpuinfo` などを読むコードは、macOS では「無い」になる。
+- 避け方:生きているかは `kill -0`、親や名前は `ps -o ppid= -o comm= -p <PID>` で見る。Rust などでは、macOS のほうを `proc_pidinfo`・`proc_pidpath` で書き分ける。
+- 出典:<https://github.com/shiroinock/garenne/blob/main/crates/garenne/src/process.rs>
+
+## macOS 標準のプログラムの環境変数は、外から読めない {#system-process-env}
+
+- 起きること:環境変数に印を付けて、自分が立てたプロセスを探すやり方は、Linux では `/proc/<PID>/environ` で通る。macOS では、`/bin/sleep` のような OS に付いてくるものの環境が隠される。
+- 避け方:立てたときに PID(とプロセスグループ)を覚えておく。印で探すなら、見つけられないものがある前提にする。
+- 出典:<https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_sysctl.c> ・ <https://github.com/shiroinock/garenne/blob/main/crates/garenne/src/process.rs>
+
+## #! の行の2つ以上の引数を、Linux は分けない {#shebang-args}
+
+- 起きること:`#!/usr/bin/env bash -e` は、macOS では `bash` と `-e` に分かれて渡り、Linux では `bash -e` という1つの引数になって「そんなコマンドは無い」と落ちる。
+- 避け方:引数は1つまでにする。`set -e` はスクリプトの中に書く。どうしても要るなら `#!/usr/bin/env -S bash -e`。
+- 出典:<https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/execve.2> ・ <https://man7.org/linux/man-pages/man2/execve.2.html>
