@@ -1,0 +1,3 @@
+date -u -d @0 +%Y: 1970
+date -u -r 0 +%Y: 失敗する
+避け方(perl の gmtime): 1970

@@ -1,0 +1,2 @@
+cp -R src/ dst のあとの dst の中: src
+避け方(cp -R src/. dst2)のあとの dst2 の中: a

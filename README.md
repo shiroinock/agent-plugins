@@ -11,6 +11,7 @@ Claude Code と Codex で使えるプラグインのマーケットプレイス�
 | [codex-image](plugins/codex-image) | Claude にできないラスター画像の生成を Codex に任せるスキル。コンセプト12案のシートから選び、選んだ案だけを本生成する(Claude Code 専用) |
 | [orca-desk](plugins/orca-desk) | Orca の上で、ユーザーと話すセッションを1つ(窓口)に保ったまま、タスクごとの worktree とセッションで並行作業を進める。役のプロンプト・hook・手順のスキル(Claude Code 専用)。はじめの用意は[スキル](plugins/orca-desk/skills/orca-desk/SKILL.md)の「はじめの用意」 |
 | [shot-annotate](plugins/shot-annotate) | PR に貼る before/after のスクショに、変わった範囲の枠と番号を付ける CLI(Nix で動く)と、その使い方のスキル。枠ごとの拡大画像と、本文に貼る画像の置き場の行(Markdown の断片)も出す(Claude Code 専用) |
+| [os-differences](plugins/os-differences) | Linux と macOS で結果が違うところ(OS そのものの違いと、CLI の GNU 版・BSD 版の違い)を、書く前に、触る分野の分だけ読むスキル |
 
 codex-review と codex-image は、Claude Code から Codex を動かす。codex-image は [Orca](https://github.com/stablyai/orca) の worker として動かすので、Orca と Codex CLI が要る。codex-review は、Orca の中では worker、外では `codex exec` で動かすので、Codex CLI だけでも使える。Codex 側から使うものではないので、どちらも Codex のマーケットプレイスには載せていない。
 
@@ -25,6 +26,7 @@ claude plugin install codex-review@shiroinock
 claude plugin install codex-image@shiroinock
 claude plugin install orca-desk@shiroinock
 claude plugin install shot-annotate@shiroinock
+claude plugin install os-differences@shiroinock
 ```
 
 Claude Code のセッションの中からなら:
@@ -36,13 +38,15 @@ Claude Code のセッションの中からなら:
 /plugin install codex-image@shiroinock
 /plugin install orca-desk@shiroinock
 /plugin install shot-annotate@shiroinock
+/plugin install os-differences@shiroinock
 ```
 
-Codex(Codex に対応したプラグインだけ。今は smart-pr):
+Codex(Codex に対応したプラグインだけ。今は smart-pr と os-differences):
 
 ```
 codex plugin marketplace add shiroinock/agent-plugins
 codex plugin add smart-pr@shiroinock
+codex plugin add os-differences@shiroinock
 ```
 
 更新するときは、マーケットプレイスを取り直してから、プラグインを更新する。
@@ -55,10 +59,12 @@ claude plugin update codex-review@shiroinock
 claude plugin update codex-image@shiroinock
 claude plugin update orca-desk@shiroinock
 claude plugin update shot-annotate@shiroinock
+claude plugin update os-differences@shiroinock
 
 # Codex
 codex plugin marketplace upgrade shiroinock
 codex plugin add smart-pr@shiroinock
+codex plugin add os-differences@shiroinock
 ```
 
 ## shot-annotate の CLI
@@ -94,6 +100,21 @@ gh pr edit 123 -R owner/name --body-file body-new.md
 - OCR は読めない字・潰れた字・装飾した字を取りこぼす。検査は最後の砦ではなく、上げる前に画像を目で見る手間の代わりにはならない。
 - `--dry-run` は検査と出力だけで push しない。`--remote-url` は push 先を差し替える(試験や、別の資格の URL を使うとき)。
 - **`pr-images` の枝は消さない。** 消すと、過去の PR の画像が見えなくなる。
+
+## os-differences の項目を足す・確かめる
+
+載せるのは、Linux と macOS で結果がほんとうに違うことを、短いスクリプトで起こせるものだけ。1件ごとに、次の3つをそろえる。
+
+- `skills/os-differences/references/<分野>.md` の項目(見出しの終わりに `{#<id>}`)
+- 違いを起こす `checks/<id>.sh`
+- それぞれの OS で動かした結果 `expected/linux/<id>.txt`・`expected/macos/<id>.txt`(推測で書かず、その OS で `check.sh --write` を流して作る)
+
+```
+plugins/os-differences/check.sh          # いまの OS の結果を expected と比べる
+plugins/os-differences/check.sh --write  # いまの OS の expected を書く
+```
+
+Linux の分は `nix flake check` の中で流れる。macOS の分は、macOS に付いてくる道具で、手で流す。
 
 ## 構成
 

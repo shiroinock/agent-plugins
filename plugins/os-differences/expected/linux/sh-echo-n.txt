@@ -1,0 +1,2 @@
+sh の echo -n x: x
+避け方(printf %s x): x

@@ -1,0 +1,2 @@
+tar -cf: ._a が入る
+避け方(COPYFILE_DISABLE=1): a だけ

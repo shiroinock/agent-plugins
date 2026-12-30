@@ -1,0 +1,5 @@
+timeout: ある
+setsid: ある
+flock: ある
+nproc: ある
+tac: ある

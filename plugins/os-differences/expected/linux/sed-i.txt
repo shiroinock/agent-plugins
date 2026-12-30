@@ -1,0 +1,2 @@
+sed -i 's/a/b/' f: b
+避け方(sed -i.bak のあとで .bak を消す): b

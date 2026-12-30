@@ -1,0 +1,2 @@
+mktemp x.XXXXXX.txt: X のままの名前になる
+避け方(mktemp -d の中に x.txt を作る): 作れる
