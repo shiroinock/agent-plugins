@@ -1,0 +1,1 @@
+/tmp の本当の場所: /private/tmp

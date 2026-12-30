@@ -1,0 +1,2 @@
+Readme と README を作ったあとのファイルの数: 1
+Readme の中身: 2

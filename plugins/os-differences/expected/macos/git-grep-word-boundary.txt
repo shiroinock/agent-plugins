@@ -1,0 +1,2 @@
+git grep -E '\bfoo\b': 当たらない
+避け方(git grep -w): 当たる

@@ -1,0 +1,1 @@
+/proc/<PID>/stat: 無い
