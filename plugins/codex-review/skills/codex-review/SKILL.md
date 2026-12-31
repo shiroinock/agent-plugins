@@ -25,9 +25,9 @@ Codex は細かい指摘を出し続けがちで、Claude はそれを全部受�
 `review-request.md` を scratchpad にコピーし、`{要件}`、`{remote}`、`{base}` を埋める。`{報告の出し方}` は、Orca の worker なら `report-orca.md`、`codex exec` なら `report-exec.md` の中身に置き換える。ほかの部分は書き換えない。自分の見立てや「ここが怪しい」という結論は書き足さない(Codex の目を自分の見方に寄せないため)。
 
 ### 3. Codex を起動する
-- モデルは、`~/.codex/models_cache.json` の `models[].slug` のうち `-sol` で終わるものの中で一番新しいもの、effort は `medium` にする。ユーザーが別のモデルを指定したら、そちらに従う。
+- モデルは、`~/.codex/models_cache.json` の `models[].slug` のうち `-astra` で終わるものの中で一番新しいもの、effort は `medium` にする。ユーザーが別のモデルを指定したら、そちらに従う。
   ```sh
-  python3 -I -c "import json,re;s=[m['slug'] for m in json.load(open('$HOME/.codex/models_cache.json'))['models'] if m['slug'].endswith('-sol')];print(max(s,key=lambda x:[int(n) for n in re.findall(r'\d+',x)]))"
+  python3 -I -c "import json,re;s=[m['slug'] for m in json.load(open('$HOME/.codex/models_cache.json'))['models'] if m['slug'].endswith('-astra')];print(max(s,key=lambda x:[int(n) for n in re.findall(r'\d+',x)]))"
   ```
 
 #### Orca の中:worker で動かす
@@ -35,7 +35,7 @@ Codex は細かい指摘を出し続けがちで、Claude はそれを全部受�
 - 同じ worktree で起動する。ファイルを変えないことは依頼文で頼むだけで、仕組みとしては止められないので、手順 4 の頭で必ず確かめる。
   ```sh
   orca orchestration worker-start --environment local --worktree current --agent codex \
-    --model <最新の sol> --effort medium \
+    --model <最新の astra> --effort medium \
     --task-title "Codex レビュー: <ブランチ名>" --spec-file <埋めた依頼文のパス>
   ```
 - 起動したら**ターンを終える**。結果は Orca が `worker_done` で知らせてくる。
@@ -46,7 +46,7 @@ Codex は細かい指摘を出し続けがちで、Claude はそれを全部受�
 - レビューする worktree を `-C` に渡し、Bash の `run_in_background` で流す。
   ```sh
   codex exec -s read-only -c 'approval_policy="never"' --ignore-rules --ignore-user-config --disable apps \
-    -m <最新の sol> -c 'model_reasoning_effort="medium"' \
+    -m <最新の astra> -c 'model_reasoning_effort="medium"' \
     -C <worktree の絶対パス> -o <scratchpad>/codex-<ブランチ名>.md \
     - < <埋めた依頼文のパス> > <scratchpad>/codex-<ブランチ名>.log 2>&1
   ```
