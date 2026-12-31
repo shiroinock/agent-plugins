@@ -26,6 +26,6 @@
 
 ## macOS は、同時に PTY を開くと、たまに断る {#pty-open-refused}
 
-- 起きること:別々のプロセスが同時に PTY を開くと、macOS では `/dev/ptmx` を開くのが、たまに失敗する。数はまだ足りていても起きる。1台の Mac で測ると、4プロセスで約 12 万回中 16 回、16 プロセスで約 13 万回中 129 回で、エラーは -6(`Unknown error: -6`)。1つずつ順に開けば、約 6 万回で 0 回(1つのプロセスの中のスレッドどうしは測っていない)。GitHub の macOS の CI では、並べて動かしたテストが 6(`Device not configured`)で失敗した。同じ原因かは確かめていない。
-- 避け方:この2つの番号のときだけ、少し間を空け、回数の上限を決めて開き直す。上限まで断られたら、最後のエラーをそのまま返す(PTY を使い切ったときなど、開き直しても直らないものもある)。
-- 出典:<https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/tty_ptmx.c> ・ <https://github.com/shiroinock/garenne/actions/runs/52648532184>(CI で失敗した記録)
+- 起きること:別々のプロセスが同時に PTY を開くと、macOS では `/dev/ptmx` を開くのが、たまに -6(`Unknown error: -6`)で失敗する。カーネルが同じ番号を2つに割り当てたときの、中の番号がそのまま出たもので、PTY の数が足りていても起きる。1台の Mac で測ると、4プロセスで約 12 万回中 16 回、16 プロセスで約 13 万回中 129 回。1つずつ順に開けば、約 6 万回で 0 回(1つのプロセスの中のスレッドどうしは測っていない)。
+- 避け方:-6 なら、少し間を空け、回数の上限を決めて開き直す。6(`Device not configured`)は、上限(`sysctl kern.tty.ptmx_max`)まで使い切ったときの番号なので、まず閉じ忘れを見る。ただし、並べて動かしたテストが GitHub の macOS の CI で 6 を1回だけ出したことがあり、使い切ったとは考えにくい。わけは確かめていない。
+- 出典:<https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/tty_dev.c>(`ptcopen`。取り合えば `EREDRIVEOPEN`、使い切れば `ENXIO`) ・ <https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/tty_ptmx.c> ・ <https://github.com/shiroinock/garenne/actions/runs/52648532184>(CI が 6 で失敗した記録)
