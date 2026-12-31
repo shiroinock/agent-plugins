@@ -1,6 +1,6 @@
 {
   "name": "os-differences",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Linux と macOS で結果が違うところを、書く前に分野ごとに引く",
   "skills": "./skills/",
   "interface": {

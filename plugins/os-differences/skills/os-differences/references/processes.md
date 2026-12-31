@@ -17,3 +17,9 @@
 - 起きること:`#!/usr/bin/env bash -e` は、macOS では `bash` と `-e` に分かれて渡り、Linux では `bash -e` という1つの引数になって「そんなコマンドは無い」と落ちる。
 - 避け方:引数は1つまでにする。`set -e` はスクリプトの中に書く。どうしても要るなら `#!/usr/bin/env -S bash -e`。
 - 出典:<https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/execve.2> ・ <https://man7.org/linux/man-pages/man2/execve.2.html>
+
+## macOS の PTY は、読むのが遅れると改行に余分な \r を入れる {#pty-extra-cr}
+
+- 起きること:PTY(疑似ターミナル)の出力を読むのが遅れてバッファがいっぱいになると、macOS では、改行の一部が `\r\n` でなく `\r\r\n` で届く。Linux では `\r\n` のまま。文字は抜けないが、`行\r\n` という並びを探すテストが「抜けた」と失敗する。機械が混んだときだけ起きるので、たまに失敗するテストになる。
+- 避け方:PTY から読んだものを比べるときは、`\r` を全部除いてから比べる。中のプログラムを動かす側なら、`stty -onlcr` で改行の変換を止める。
+- 出典:<https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/tty.c>(`ttyoutput`。`\r` を入れたあとで `\n` が入らないと、改行をはじめからやり直す) ・ <https://github.com/shiroinock/garenne/pull/291>
