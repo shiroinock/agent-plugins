@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "term-check"
+version = "0.1.0"
+description = "Find words you decided not to use in Japanese text, by morphological analysis"
+requires-python = ">=3.10"
+dependencies = ["sudachipy>=0.6", "sudachidict-core"]
+
+[project.optional-dependencies]
+person = ["spacy>=3.8"]
+
+[project.scripts]
+term-check = "term_check.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

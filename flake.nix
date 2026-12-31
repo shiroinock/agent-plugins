@@ -22,6 +22,32 @@
         })
         pkgs.git
       ];
+      # term-check: the CLI alone, or with the dependency parser that `--person` needs. The parser is a
+      # separate package because it is large and its model is CC BY-SA 4.0.
+      termCheck =
+        pkgs:
+        {
+          pname,
+          extraDependencies ? [ ],
+        }:
+        pkgs.python3Packages.buildPythonApplication {
+          inherit pname;
+          version = "0.1.0";
+          pyproject = true;
+          src = ./plugins/term-check/cli;
+          build-system = [ pkgs.python3Packages.setuptools ];
+          dependencies = [
+            pkgs.python3Packages.sudachipy
+            pkgs.python3Packages.sudachidict-core
+          ]
+          ++ extraDependencies;
+          checkPhase = ''
+            runHook preCheck
+            python -m unittest discover -s tests -v
+            runHook postCheck
+          '';
+          meta.mainProgram = "term-check";
+        };
     in
     {
       packages = forAllSystems (pkgs: rec {
@@ -49,13 +75,25 @@
           '';
           meta.mainProgram = "shot-annotate";
         };
+        term-check = termCheck pkgs { pname = "term-check"; };
+        term-check-person = termCheck pkgs {
+          pname = "term-check-person";
+          extraDependencies = [
+            pkgs.python3Packages.spacy
+            pkgs.python3Packages.spacy-models.ja_core_news_sm
+          ];
+        };
         default = shot-annotate;
       });
 
       checks = forAllSystems (
         pkgs:
         {
-          shot-annotate = self.packages.${pkgs.stdenv.hostPlatform.system}.shot-annotate;
+          inherit (self.packages.${pkgs.stdenv.hostPlatform.system})
+            shot-annotate
+            term-check
+            term-check-person
+            ;
         }
         # Linux only: on macOS the checks look at the tools that come with the OS, which are run by hand.
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
@@ -85,6 +123,16 @@
           meta.description = "Mark the changed regions of before/after screenshots";
         };
         shot-annotate = self.apps.${pkgs.stdenv.hostPlatform.system}.default;
+        term-check = {
+          type = "app";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.term-check}/bin/term-check";
+          meta.description = "Find words you decided not to use in Japanese text";
+        };
+        term-check-person = {
+          type = "app";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.term-check-person}/bin/term-check";
+          meta.description = "term-check with the dependency parser that --person needs";
+        };
       });
 
       devShells = forAllSystems (pkgs: {
@@ -93,11 +141,14 @@
             (pkgs.python3.withPackages (ps: [
               ps.numpy
               ps.pillow
+              ps.sudachipy
+              ps.sudachidict-core
             ]))
           ]
           ++ runtimeTools pkgs;
           shellHook = ''
-            export PYTHONPATH="$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")/plugins/shot-annotate/cli/src''${PYTHONPATH:+:$PYTHONPATH}"
+            root="$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")"
+            export PYTHONPATH="$root/plugins/shot-annotate/cli/src:$root/plugins/term-check/cli/src''${PYTHONPATH:+:$PYTHONPATH}"
           '';
         };
       });
