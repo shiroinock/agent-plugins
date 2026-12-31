@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import re
 
-MASK = "■"  # a symbol to the analyzer, so it never joins the words beside it
+# A private-use character: a symbol to the analyzer, so it never joins the words beside it, and one
+# that ordinary text does not hold (■ is used as a heading mark).
+MASK = "\ue000"
 MAX_QUOTE = 20
 
 _FENCE = re.compile(r"^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,})([^`]*)$")
@@ -16,7 +18,7 @@ _INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
 # (`http://localhost:3000で…`). The look-behind keeps a long run of letters from being scanned again
 # from each of its letters.
 _URL = re.compile(
-    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[!#-&(-.0-;=?-_a-~]+(?:/[^\s<>\"'`、。,「」『』()【】ぁ-ゖ]*)?"
+    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[!#-&(-.0-;=?-_a-~]+(?:/[^\s<>\"'`、。,「」『』()\uff08\uff09【】ぁ-ゖ]*)?"
 )
 # A line that begins a new block, so a code span of the paragraph above cannot reach into it.
 _BLOCK = re.compile(r"^[ \t]*(?:$|[-*+][ \t]|\d+[.)][ \t]|#|\|)")

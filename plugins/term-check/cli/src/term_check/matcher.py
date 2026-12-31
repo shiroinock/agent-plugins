@@ -8,7 +8,7 @@ speech; no listed word is treated specially."""
 from __future__ import annotations
 
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -21,9 +21,12 @@ _CHUNK = 10_000  # Sudachi refuses inputs over 49,149 bytes
 _INFLECTED = {"動詞", "形容詞", "助動詞"}
 _HIRAGANA = re.compile(r"[ぁ-ゖー]+")
 # A name just before a word makes the word its tail, like a noun does: `Linux` 版, **macOS** 版, C++ 版,
-# macOS(arm64) 版. The analyzer sees only symbols there. Looked at in the last characters of the line.
-_NAME = re.compile(rf"(?:{MASK}|[A-Za-z0-9][+#]*|[A-Za-z0-9]\([^()]*\))\** ?$")
-_NAME_LENGTH = 60
+# macOS(arm64) 版, 『Linux』版, [Linux](https://…) 版. The analyzer sees only symbols there. A lone number
+# in brackets, (1), is not a name. Looked at in the last characters of the line.
+_NAME = re.compile(
+    rf"(?:{MASK}|[A-Za-z0-9][+#]*|[A-Za-z0-9][(\uff08][^()\uff08\uff09]*[)\uff09]|\]\([^()]*\)|[A-Za-z][\w.+#-]+[\]』】]+)\** ?$"
+)
+_NAME_LENGTH = 300  # long enough for the URL of a link
 # What can follow a noun but never the conjunctive form (連用形) of a verb. The analyzer sometimes
 # calls a noun such as 入れ直し a verb; one of these right after it proves the noun reading.
 _AFTER_NOUN_ONLY = {("助詞", "が"), ("助詞", "を"), ("助詞", "の"), ("助詞", "へ"), ("助動詞", "だ"), ("助動詞", "です")}
@@ -173,6 +176,8 @@ class _Phrase:
         if end in line.ends:
             i = line.ends[end]
             return None if line.tokens[i].pos[0] == "名詞" and line.extends_right(i) else end
+        if self.last.pos[0] == "助詞":  # 守り+に is not the beginning of 守り+にくい
+            return None
         # ends inside a verb: fine when only its kana ending is left out (通|り)
         t = line.tokens[bisect_left(line.tokens, end, key=lambda t: t.start) - 1]
         if start <= t.start < end < t.end and t.inflected:
@@ -216,19 +221,31 @@ class Matcher:
                 if head not in body:  # cheap test first: most lines hold none of the words
                     continue
                 line = line or _Line(body, self._analyzer.tokens(body))
-                for start, end in pattern.spans(line):
-                    if not _excepted(line, excepts, start, end):
+                spans = list(pattern.spans(line))
+                allowed = _excepted(line, excepts) if spans else []
+                for start, end in spans:
+                    if not _within(allowed, start, end):
                         around = raw[max(0, start - CONTEXT) : end + CONTEXT].strip()
                         found.append(Finding(entry, at + start, at + end, around))
             at += len(raw) + 1
         return sorted(found, key=lambda f: (f.start, f.end))  # stable: ties keep the list's order
 
 
-def _excepted(line: _Line, excepts: list[tuple[str, _Word | _Phrase]], start: int, end: int) -> bool:
+def _excepted(line: _Line, excepts: list[tuple[str, _Word | _Phrase]]) -> list[tuple[int, int]]:
+    """Where the excepted words are, by start. Of those that begin together only the longest is kept,
+    and one that ends inside an earlier one is dropped, so the ends are in order too."""
+    spans = []
     for word, pattern in excepts:
-        spans = [(s, s + len(word)) for s in line.occurrences(word)]
+        spans += [(s, s + len(word)) for s in line.occurrences(word)]
         if isinstance(pattern, _Phrase):
             spans += pattern.spans(line)
-        if any(s <= start and end <= e for s, e in spans):
-            return True
-    return False
+    out: list[tuple[int, int]] = []
+    for start, end in sorted(spans, key=lambda s: (s[0], -s[1])):
+        if not out or end > out[-1][1]:
+            out.append((start, end))
+    return out
+
+
+def _within(spans: list[tuple[int, int]], start: int, end: int) -> bool:
+    i = bisect_right(spans, start, key=lambda s: s[0]) - 1
+    return i >= 0 and end <= spans[i][1]

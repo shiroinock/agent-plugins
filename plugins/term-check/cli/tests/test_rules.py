@@ -22,6 +22,9 @@ class NounsAndCompounds(unittest.TestCase):
             ("(1) 直しを push しました", "直し"),
             ("1. 直しを push しました", "直し"),
             ("- **直し**を push しました", "直し"),
+            ("■ 直しを push しました", "直し"),
+            ("(1)直しを push しました", "直し"),
+            ("（1）直しを push しました", "直し"),
         ]:
             with self.subTest(text):
                 self.assertEqual(words(text), [word])
@@ -43,6 +46,11 @@ class NounsAndCompounds(unittest.TestCase):
             "C++ 版を使います",
             "C# 版を使います",
             "macOS(arm64) 版です",
+            "macOS（arm64）版です",
+            "『Linux』版を使います",
+            "[Linux](https://example.com/linux) 版を使います",
+            "[Linux](docs/linux.md) 版を使います",
+            "[Linux](https://example.com/" + "a" * 150 + ") 版を使います",
             "最新版にしました",
             "落とし穴があります",
             "資材置き場です",
@@ -57,7 +65,7 @@ class NounsAndCompounds(unittest.TestCase):
 
 
 class Phrases(unittest.TestCase):
-    TERMS = "- を流す、検査が通、守りのファイル → 別の書き方(除く:涙を流す)\n- 通す → 成功させる\n"
+    TERMS = "- を流す、検査が通、守りのファイル、守りに → 別の書き方(除く:涙を流す)\n- 通す → 成功させる\n"
 
     def test_found(self):
         for text, term, matched in [
@@ -66,6 +74,7 @@ class Phrases(unittest.TestCase):
             ("検査が通りました", "検査が通", "検査が通"),
             ("型検査が通ったら", "検査が通", "検査が通"),
             ("守りのファイルを変えた", "守りのファイル", "守りのファイル"),
+            ("守りに足しました", "守りに", "守りに"),
             ("テストを通しました", "通す", "通し"),
         ]:
             with self.subTest(text):
@@ -73,7 +82,7 @@ class Phrases(unittest.TestCase):
                 self.assertEqual([(f["term"], text[f["start"] : f["end"]]) for f in findings], [(term, matched)])
 
     def test_not_found(self):
-        for text in ["検査が通常より遅い", "検査が通り抜けました", "守りのファイル名です", "涙を流す", "涙を流しました"]:
+        for text in ["この決まりは守りにくいです", "守りにくくて困ります", "検査が通常より遅い", "検査が通り抜けました", "守りのファイル名です", "涙を流す", "涙を流しました"]:
             with self.subTest(text):
                 self.assertEqual(words(text, self.TERMS), [])
 
@@ -117,6 +126,8 @@ class Masking(unittest.TestCase):
             "閉じない `\n\n直しを push\n\n閉じない `",
             "http://localhost:3000で直しを push",
             "https://example.com/pull/3で直しを push",
+            "(https://example.com/a)直しを push",
+            "（https://example.com/a）直しを push",
         ]:
             with self.subTest(text):
                 self.assertEqual(words(text), ["直し"])
@@ -146,6 +157,7 @@ class Output(unittest.TestCase):
         for name, text, terms in [
             ("letters", "a" * 200_000, TERMS),
             ("phrases", "検査が通りました。" * 10_000, "- 検査が通 → CI が成功する\n"),
+            ("excepted", "担当に伝えました。" * 10_000, "- 担当 → タスクリード(除く:担当者、担当する)\n"),
         ]:
             with self.subTest(name):
                 run_once = lambda t: (time.monotonic(), check(t, terms), time.monotonic())
