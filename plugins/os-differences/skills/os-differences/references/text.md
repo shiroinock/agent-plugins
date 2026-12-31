@@ -18,6 +18,13 @@
 - 避け方:語で探すなら `git grep -w foo`。
 - 出典:<https://lore.kernel.ime.usp.br/git/xmqqr0rxp2jl.fsf@gitster.g/t/> ・ <https://github.com/git/git/blob/master/config.mak.uname>
 
+## git grep -E の \s は、macOS では空白に当たらない {#git-grep-space}
+
+- 起きること:`git grep -E '^\s*fn '` は、Linux では字下げした行にも当たる。macOS では `\s` が空白に当たらず、`*` は0文字でもよいので、行頭の `fn` だけがエラーなしで残る。
+- 実例:受け入れテストで `^\s*(async )?fn [a-z0-9_]+\(` を使うと、同じコミットでも成功した項目が Linux で10件、macOS で5件になった。
+- 避け方:`git grep -E '^[[:space:]]*fn '` と書く。実例でも `\s` を `[[:space:]]` に替えると件数がそろった。
+- ほかの書き方:macOS の `git grep -E` では `\S`・`\w`・`\W` も使えない。Git を通さない `grep -E` なら、この3つと `\s` は両 OS で使える。`\d`・`\D` が数字・数字以外に当たったのは macOS の `grep -E` だけ。数字は `[0-9]` と書く。
+
 ## tail -1 に2つのファイルを渡すと、Linux では失敗する {#tail-number-files}
 
 - 起きること:`tail -1 a b` は、macOS では両方の終わりを出し、GNU 版は `option used in invalid context` で落ちる。ファイルが1つのうちは通るので、`tail -1 *.log` で急に出る。

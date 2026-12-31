@@ -1,0 +1,8 @@
+^\s*fn : git grep -E 1件、grep -E 2件
+^[[:space:]]*fn : git grep -E 2件、grep -E 2件
+\s: git grep -E 当たらない、grep -E 当たる
+\S: git grep -E 当たらない、grep -E 当たる
+\w: git grep -E 当たらない、grep -E 当たる
+\W: git grep -E 当たらない、grep -E 当たる
+\d: git grep -E 当たらない、grep -E 当たる
+\D: git grep -E 当たらない、grep -E 当たる
