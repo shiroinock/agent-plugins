@@ -28,14 +28,15 @@ _HIRAGANA = re.compile(r"[ぁ-ゖー]+")
 # Brackets that open a line or a clause are labels, not names: (1), [WIP], 【PR】. Nor is a link to a
 # number, [#62](https://…), nor a bare URL.
 _NAME = re.compile(
-    rf"""(?:{MASK}|[A-Za-z0-9][+#]*
+    rf"""(?:{MASK}|[A-Za-z0-9\u0370-\u03ff][+#]*
       |[\w{MASK}]\**[ ]?[(\uff08][^()\uff08\uff09]*[)\uff09]
-      |『[^』]*』|"[^"]*"
+      |『[^』]*』
       |\[(?:[^\]#]|\#(?!\d))*\]\([^()]*\)
     )\**[ ]?$""",
     re.VERBOSE,
 )
 _NAME_LENGTH = 300  # long enough for the URL of a link
+_QUOTED = re.compile(r'"\**[ ]?$')
 # What can follow a noun but never the conjunctive form (連用形) of a verb. The analyzer sometimes
 # calls a noun such as 入れ直し a verb; one of these right after it proves the noun reading.
 _AFTER_NOUN_ONLY = {("助詞", "が"), ("助詞", "を"), ("助詞", "の"), ("助詞", "へ"), ("助動詞", "だ"), ("助動詞", "です")}
@@ -126,14 +127,18 @@ class _Line:
     def extends_left(self, i: int) -> bool:
         """The noun at i is the tail of a longer word (タスク+リード, 第+2+版, 貼り+直し)."""
         start = self.tokens[i].start
-        if _NAME.search(self.text[max(0, start - _NAME_LENGTH) : start]):
+        near = self.text[max(0, start - _NAME_LENGTH) : start]
+        if _NAME.search(near):
+            return True
+        # The same mark opens and closes "Linux"; it closes when the line has an even number so far.
+        if _QUOTED.search(near) and self.text.count('"', 0, start) % 2 == 0:
             return True
         p = self.before(i)
         return p is not None and (p.pos[0] in ("名詞", "接頭辞", "接尾辞", "形状詞") or p.conjunctive_verb)
 
 
 def _latin(c: str) -> bool:
-    return c.isascii() and c.isalnum()
+    return c.isalnum() and c < "\u2e80"  # Greek too (β 版); Japanese begins later
 
 
 class _Word:

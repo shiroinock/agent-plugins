@@ -60,6 +60,8 @@ class NounsAndCompounds(unittest.TestCase):
             "デスクトップ（Mac）版です",
             "『macOS 26』版を使います",
             '"Linux" 版を使います',
+            'これは "macOS" と "Linux" 版です',
+            "β 版を公開しました",
             "[Linux](https://example.com/" + "a" * 150 + ") 版を使います",
             "最新版にしました",
             "落とし穴があります",
@@ -123,6 +125,7 @@ class Masking(unittest.TestCase):
             "「「直し」を push」です",
             "`直しを push\nしました` は例です",
             "https://example.com/直し/一覧",
+            "file:///Users/me/直し/一覧.html を開く",
         ]:
             with self.subTest(text):
                 self.assertEqual(words(text), [])
@@ -141,6 +144,7 @@ class Masking(unittest.TestCase):
             "(https://example.com/a)直しを push",
             "(https://example.com)直しを push",
             "|https://example.com/a|直しを push|",
+            '"foo" を使い、"直し"を push',
             "（https://example.com/a）直しを push",
         ]:
             with self.subTest(text):

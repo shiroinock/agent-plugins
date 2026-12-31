@@ -85,7 +85,7 @@ def find(text: str, masked: str) -> list[dict]:
                     continue
                 start, end = begin + subject.left_edge.idx, begin + token.idx + len(token)
                 first = min([subject.i] + [c.i for c in subject.children if c.dep_ == "compound"])
-                name = body[begin + subject.doc[first].idx : begin + subject.idx + len(subject)]
+                name = raw[begin + subject.doc[first].idx : begin + subject.idx + len(subject)]
                 out.append(
                     {
                         "subject": name,

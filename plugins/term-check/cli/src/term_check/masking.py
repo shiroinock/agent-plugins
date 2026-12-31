@@ -19,7 +19,7 @@ _INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
 # (`http://localhost:3000で…`). The look-behind keeps a long run of letters from being scanned again
 # from each of its letters.
 _URL = re.compile(
-    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[A-Za-z0-9._~%:@?=&;!$*+,#\[\]-]+"
+    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[A-Za-z0-9._~%:@?=&;!$*+,#\[\]-]*"
     r"(?:/[^\s<>\"'`|、。,「」『』()\uff08\uff09【】ぁ-ゖ]*)?"
 )
 # A line that begins a new block, so a code span of the paragraph above cannot reach into it.
