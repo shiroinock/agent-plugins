@@ -20,11 +20,20 @@ _CHUNK = 10_000  # Sudachi refuses inputs over 49,149 bytes
 
 _INFLECTED = {"動詞", "形容詞", "助動詞"}
 _HIRAGANA = re.compile(r"[ぁ-ゖー]+")
-# A name just before a word makes the word its tail, like a noun does: `Linux` 版, **macOS** 版, C++ 版,
-# macOS(arm64) 版, 『Linux』版, [Linux](https://…) 版. The analyzer sees only symbols there. A lone number
-# in brackets, (1), is not a name. Looked at in the last characters of the line.
+# A name just before a word makes the word its tail, like a noun does (Linux+版). To the analyzer the end
+# of a name is often a symbol, so the characters before the word are looked at instead. A name ends with
+#   - a letter, a digit or a code span:            `Linux` 版, **macOS** 版, C++ 版
+#   - brackets attached to a word:                 macOS (arm64) 版, デスクトップ(Mac)版
+#   - 『』 or "" around it, or a link:              『macOS 26』版, "Linux" 版, [Linux](https://…) 版
+# Brackets that open a line or a clause are labels, not names: (1), [WIP], 【PR】. Nor is a link to a
+# number, [#62](https://…), nor a bare URL.
 _NAME = re.compile(
-    rf"(?:{MASK}|[A-Za-z0-9][+#]*|[A-Za-z0-9][(\uff08][^()\uff08\uff09]*[)\uff09]|\]\([^()]*\)|[A-Za-z][\w.+#-]+[\]』】]+)\** ?$"
+    rf"""(?:{MASK}|[A-Za-z0-9][+#]*
+      |[\w{MASK}]\**[ ]?[(\uff08][^()\uff08\uff09]*[)\uff09]
+      |『[^』]*』|"[^"]*"
+      |\[(?:[^\]#]|\#(?!\d))*\]\([^()]*\)
+    )\**[ ]?$""",
+    re.VERBOSE,
 )
 _NAME_LENGTH = 300  # long enough for the URL of a link
 # What can follow a noun but never the conjunctive form (連用形) of a verb. The analyzer sometimes
@@ -176,11 +185,12 @@ class _Phrase:
         if end in line.ends:
             i = line.ends[end]
             return None if line.tokens[i].pos[0] == "名詞" and line.extends_right(i) else end
-        if self.last.pos[0] == "助詞":  # 守り+に is not the beginning of 守り+にくい
-            return None
         # ends inside a verb: fine when only its kana ending is left out (通|り)
         t = line.tokens[bisect_left(line.tokens, end, key=lambda t: t.start) - 1]
-        if start <= t.start < end < t.end and t.inflected:
+        # A particle is whole, so 守り+に is not the beginning of 守り+にくい. (塞が alone is read as 塞+が, but
+        # in 塞がる it is the beginning of one verb.)
+        cut = start == t.start or self.last.pos[0] != "助詞"
+        if cut and start <= t.start < end < t.end and t.inflected:
             stem = line.text[t.start : end]
             if t.lemma.startswith(stem) and _HIRAGANA.fullmatch(t.lemma[len(stem) :]):
                 return end

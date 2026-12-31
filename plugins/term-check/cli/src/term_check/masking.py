@@ -9,6 +9,7 @@ import re
 # A private-use character: a symbol to the analyzer, so it never joins the words beside it, and one
 # that ordinary text does not hold (■ is used as a heading mark).
 MASK = "\ue000"
+URL_MASK = "\ue001"  # the same for a URL: 直し after `a` belongs to it, after https://… it does not
 MAX_QUOTE = 20
 
 _FENCE = re.compile(r"^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,})([^`]*)$")
@@ -18,7 +19,8 @@ _INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
 # (`http://localhost:3000で…`). The look-behind keeps a long run of letters from being scanned again
 # from each of its letters.
 _URL = re.compile(
-    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[!#-&(-.0-;=?-_a-~]+(?:/[^\s<>\"'`、。,「」『』()\uff08\uff09【】ぁ-ゖ]*)?"
+    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[A-Za-z0-9._~%:@?=&;!$*+,#\[\]-]+"
+    r"(?:/[^\s<>\"'`|、。,「」『』()\uff08\uff09【】ぁ-ゖ]*)?"
 )
 # A line that begins a new block, so a code span of the paragraph above cannot reach into it.
 _BLOCK = re.compile(r"^[ \t]*(?:$|[-*+][ \t]|\d+[.)][ \t]|#|\|)")
@@ -26,6 +28,10 @@ _BLOCK = re.compile(r"^[ \t]*(?:$|[-*+][ \t]|\d+[.)][ \t]|#|\|)")
 
 def _blank(m: re.Match[str]) -> str:
     return re.sub(r"[^\n]", MASK, m[0])
+
+
+def _blank_url(m: re.Match[str]) -> str:
+    return URL_MASK * len(m[0])
 
 
 def _mask_quotes(line: str) -> str:
@@ -44,7 +50,7 @@ def _mask_quotes(line: str) -> str:
 def _mask_paragraph(lines: list[str]) -> list[str]:
     """Mask the lines of one paragraph. A code span may run over a line break."""
     body = _INLINE_CODE.sub(_blank, "\n".join(lines))
-    return [_mask_quotes(_URL.sub(_blank, line)) for line in body.split("\n")]
+    return [_mask_quotes(_URL.sub(_blank_url, line)) for line in body.split("\n")]
 
 
 def mask(text: str) -> str:

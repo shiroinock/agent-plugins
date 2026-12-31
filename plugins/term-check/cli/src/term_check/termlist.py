@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 
 _ITEM = re.compile(r"^- (?P<terms>[^→]+)→(?P<instead>.+)$")
-_EXCEPT = re.compile(r"[((]除く[::](?P<words>[^()()]*)[))]\s*$")
+_EXCEPT = re.compile(r"[(\uff08]除く[:\uff1a](?P<words>[^()\uff08\uff09]*)[)\uff09]\s*$")
 _MARK = re.compile(r"〔[^〕]*〕")  # 〔単独〕 and 〔名詞〕: an older notation, ignored
 
 

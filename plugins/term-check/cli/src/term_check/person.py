@@ -6,7 +6,7 @@ subject is not known to be a person. Meant for keeping records, not for stopping
 
 from __future__ import annotations
 
-from .masking import MASK
+from .masking import MASK, URL_MASK
 from .matcher import CONTEXT, chunks
 
 MODEL = "ja_core_news_sm"
@@ -59,7 +59,7 @@ def _is_person(token) -> bool:
 def _tokens(nlp, line: str):
     """The tokens of a line, with where their piece of it begins. Masked pieces are not parsed."""
     for begin, piece in chunks(line):
-        if piece.strip(MASK + " \t\r"):
+        if piece.strip(MASK + URL_MASK + " \t\r"):
             for token in nlp(piece):
                 yield begin, token
 

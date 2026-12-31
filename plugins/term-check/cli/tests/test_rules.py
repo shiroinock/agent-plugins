@@ -23,6 +23,10 @@ class NounsAndCompounds(unittest.TestCase):
             ("1. 直しを push しました", "直し"),
             ("- **直し**を push しました", "直し"),
             ("■ 直しを push しました", "直し"),
+            ("[WIP] 直しを push しました", "直し"),
+            ("【PR】担当に伝えました", "担当"),
+            ("[#62](https://example.com/pull/62) 直しを push しました", "直し"),
+            ("https://example.com/a 直しを push しました", "直し"),
             ("(1)直しを push しました", "直し"),
             ("（1）直しを push しました", "直し"),
         ]:
@@ -50,6 +54,12 @@ class NounsAndCompounds(unittest.TestCase):
             "『Linux』版を使います",
             "[Linux](https://example.com/linux) 版を使います",
             "[Linux](docs/linux.md) 版を使います",
+            "macOS (arm64) 版です",
+            "`aarch64-darwin`(Mac) 版です",
+            "デスクトップ(Mac)版です",
+            "デスクトップ（Mac）版です",
+            "『macOS 26』版を使います",
+            '"Linux" 版を使います',
             "[Linux](https://example.com/" + "a" * 150 + ") 版を使います",
             "最新版にしました",
             "落とし穴があります",
@@ -65,7 +75,7 @@ class NounsAndCompounds(unittest.TestCase):
 
 
 class Phrases(unittest.TestCase):
-    TERMS = "- を流す、検査が通、守りのファイル、守りに → 別の書き方(除く:涙を流す)\n- 通す → 成功させる\n"
+    TERMS = "- を流す、検査が通、守りのファイル、守りに、塞が → 別の書き方(除く:涙を流す)\n- 通す → 成功させる\n"
 
     def test_found(self):
         for text, term, matched in [
@@ -75,6 +85,7 @@ class Phrases(unittest.TestCase):
             ("型検査が通ったら", "検査が通", "検査が通"),
             ("守りのファイルを変えた", "守りのファイル", "守りのファイル"),
             ("守りに足しました", "守りに", "守りに"),
+            ("道が塞がるはずです", "塞が", "塞が"),
             ("テストを通しました", "通す", "通し"),
         ]:
             with self.subTest(text):
@@ -96,6 +107,7 @@ class TermList(unittest.TestCase):
     def test_except(self):
         terms = "- 口 → API(除く:別の口、口を出す)\n"
         self.assertEqual(words("別の口です", terms), [])
+        self.assertEqual(words("別の口です", "- 口 → API（除く：別の口）\n"), [])
         self.assertEqual(words("新しい口です。別の口です", terms), ["口"])
 
 
@@ -127,6 +139,8 @@ class Masking(unittest.TestCase):
             "http://localhost:3000で直しを push",
             "https://example.com/pull/3で直しを push",
             "(https://example.com/a)直しを push",
+            "(https://example.com)直しを push",
+            "|https://example.com/a|直しを push|",
             "（https://example.com/a）直しを push",
         ]:
             with self.subTest(text):
