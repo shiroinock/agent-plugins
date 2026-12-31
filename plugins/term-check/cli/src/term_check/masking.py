@@ -11,12 +11,19 @@ MAX_QUOTE = 20
 
 _FENCE = re.compile(r"^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,})([^`]*)$")
 _QUOTE_LINE = re.compile(r"^[ \t]*>")
-_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)")
-_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s<>\"'`、。,「」『』()【】]+")
+_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
+# The host is ASCII; a path may hold Japanese words, but hiragana after it is the sentence going on
+# (`http://localhost:3000で…`). The look-behind keeps a long run of letters from being scanned again
+# from each of its letters.
+_URL = re.compile(
+    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[!#-&(-.0-;=?-_a-~]+(?:/[^\s<>\"'`、。,「」『』()【】ぁ-ゖ]*)?"
+)
+# A line that begins a new block, so a code span of the paragraph above cannot reach into it.
+_BLOCK = re.compile(r"^[ \t]*(?:$|[-*+][ \t]|\d+[.)][ \t]|#|\|)")
 
 
 def _blank(m: re.Match[str]) -> str:
-    return MASK * len(m[0])
+    return re.sub(r"[^\n]", MASK, m[0])
 
 
 def _mask_quotes(line: str) -> str:
@@ -32,8 +39,21 @@ def _mask_quotes(line: str) -> str:
     return "".join(out)
 
 
+def _mask_paragraph(lines: list[str]) -> list[str]:
+    """Mask the lines of one paragraph. A code span may run over a line break."""
+    body = _INLINE_CODE.sub(_blank, "\n".join(lines))
+    return [_mask_quotes(_URL.sub(_blank, line)) for line in body.split("\n")]
+
+
 def mask(text: str) -> str:
-    out = []
+    out: list[str] = []
+    paragraph: list[str] = []
+
+    def close() -> None:
+        if paragraph:
+            out.extend(_mask_paragraph(paragraph))
+            paragraph.clear()
+
     fence = ""  # the backticks that opened the current code block
     for line in text.split("\n"):
         body = line.rstrip("\r")
@@ -43,10 +63,15 @@ def mask(text: str) -> str:
             if len(closing) >= len(fence) and not closing.strip("`"):
                 fence = ""
         elif _QUOTE_LINE.match(line):
+            close()
             out.append(MASK * len(line))
         elif m := _FENCE.match(body):
+            close()
             fence = m[1]
             out.append(MASK * len(line))
         else:
-            out.append(_mask_quotes(_URL.sub(_blank, _INLINE_CODE.sub(_blank, line))))
+            if _BLOCK.match(body):
+                close()
+            paragraph.append(line)
+    close()
     return "\n".join(out)

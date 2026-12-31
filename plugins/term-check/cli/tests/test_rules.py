@@ -1,4 +1,7 @@
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -15,7 +18,10 @@ class NounsAndCompounds(unittest.TestCase):
             ("担当は誰ですか", "担当"),
             ("main の枝を消しました", "枝"),
             ("前の版に戻します", "版"),
-            ("`main` 枝を消しました", "枝"),
+            ("`main` の枝を消しました", "枝"),
+            ("(1) 直しを push しました", "直し"),
+            ("1. 直しを push しました", "直し"),
+            ("- **直し**を push しました", "直し"),
         ]:
             with self.subTest(text):
                 self.assertEqual(words(text), [word])
@@ -31,6 +37,12 @@ class NounsAndCompounds(unittest.TestCase):
             "第2版を出しました",
             "Linux 版を使います",
             "Linux版を使います",
+            "`aarch64-darwin` 版をビルドしました",
+            "`Linux`版を使います",
+            "**macOS** 版を使います",
+            "C++ 版を使います",
+            "C# 版を使います",
+            "macOS(arm64) 版です",
             "最新版にしました",
             "落とし穴があります",
             "資材置き場です",
@@ -88,6 +100,8 @@ class Masking(unittest.TestCase):
             "  > 直しを push",
             "「直しを push しました」と言いました",
             "「「直し」を push」です",
+            "`直しを push\nしました` は例です",
+            "https://example.com/直し/一覧",
         ]:
             with self.subTest(text):
                 self.assertEqual(words(text), [])
@@ -99,6 +113,10 @@ class Masking(unittest.TestCase):
             "「" + "あ" * 21 + "、直しを push」です",
             "https://example.com/ の直しを push",
             "閉じない ` の後の直しを push",
+            "- 閉じない `\n- 直しを push\n- 閉じない `",
+            "閉じない `\n\n直しを push\n\n閉じない `",
+            "http://localhost:3000で直しを push",
+            "https://example.com/pull/3で直しを push",
         ]:
             with self.subTest(text):
                 self.assertEqual(words(text), ["直し"])
@@ -123,6 +141,16 @@ class Output(unittest.TestCase):
         text = "あいう。" * 10_000 + "枝を切りました"
         findings, _ = check(text)
         self.assertEqual([(f["term"], f["start"]) for f in findings], [("枝", 40_000)])
+
+    def test_time_does_not_grow_with_the_square_of_the_length(self):
+        for name, text, terms in [
+            ("letters", "a" * 200_000, TERMS),
+            ("phrases", "検査が通りました。" * 10_000, "- 検査が通 → CI が成功する\n"),
+        ]:
+            with self.subTest(name):
+                run_once = lambda t: (time.monotonic(), check(t, terms), time.monotonic())
+                begin, _, end = run_once(text)
+                self.assertLess(end - begin, 20)  # over a minute when it did
 
 
 class ExitCodes(unittest.TestCase):
@@ -156,11 +184,16 @@ class ExitCodes(unittest.TestCase):
         # A sudachipy without its dictionary, found first on the path.
         (self.dir / "sudachipy.py").write_text("class SplitMode: C = 0\ndef Dictionary(**_): raise RuntimeError('no dictionary')\n")
         code = f"import sys; sys.path.insert(0, {str(self.dir)!r}); from term_check.cli import main; sys.exit(main())"
-        import subprocess
-        import sys
-
         p = subprocess.run([sys.executable, "-c", code, "--terms", str(self.terms)], input="枝".encode(), capture_output=True)
         self.assertEqual(p.returncode, 2, p.stderr.decode())
+
+    def test_unusable_output(self):
+        # Closed or full: neither may end with 1, which means "found".
+        run_in_sh = lambda command: subprocess.run(["sh", "-c", command, "sh", sys.executable, str(self.terms)], input="枝を切る".encode()).returncode
+        self.assertEqual(run_in_sh('"$1" -m term_check --terms "$2.none" 2>&-'), 2)
+        self.assertEqual(run_in_sh('"$1" -m term_check --terms "$2" >&-'), 2)
+        if Path("/dev/full").exists():
+            self.assertEqual(run_in_sh('"$1" -m term_check --terms "$2" > /dev/full'), 2)
 
 
 if __name__ == "__main__":

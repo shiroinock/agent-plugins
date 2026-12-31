@@ -6,7 +6,8 @@ subject is not known to be a person. Meant for keeping records, not for stopping
 
 from __future__ import annotations
 
-from .matcher import CONTEXT
+from .masking import MASK
+from .matcher import CONTEXT, chunks
 
 MODEL = "ja_core_news_sm"
 
@@ -55,6 +56,14 @@ def _is_person(token) -> bool:
     )
 
 
+def _tokens(nlp, line: str):
+    """The tokens of a line, with where their piece of it begins. Masked pieces are not parsed."""
+    for begin, piece in chunks(line):
+        if piece.strip(MASK + " \t\r"):
+            for token in nlp(piece):
+                yield begin, token
+
+
 def find(text: str, masked: str) -> list[dict]:
     try:
         import spacy
@@ -65,16 +74,18 @@ def find(text: str, masked: str) -> list[dict]:
     out = []
     at = 0
     for raw, body in zip(text.split("\n"), masked.split("\n"), strict=True):
-        for token in nlp(body) if body.strip() else ():
+        for begin, token in _tokens(nlp, body):
+            if token.dep_ == "acl":  # テストが気付いた箇所: the clause only says which 箇所
+                continue
             predicate = _predicate(token)
             if predicate is None:
                 continue
             for subject in (c for c in token.children if c.dep_ == "nsubj"):
                 if _is_person(subject) or subject.is_punct:
                     continue
-                start, end = subject.left_edge.idx, token.idx + len(token)
+                start, end = begin + subject.left_edge.idx, begin + token.idx + len(token)
                 first = min([subject.i] + [c.i for c in subject.children if c.dep_ == "compound"])
-                name = body[subject.doc[first].idx : subject.idx + len(subject)]
+                name = body[begin + subject.doc[first].idx : begin + subject.idx + len(subject)]
                 out.append(
                     {
                         "subject": name,

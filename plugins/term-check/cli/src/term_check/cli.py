@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -81,10 +82,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return run(args)
-    except BrokenPipeError:  # the reader went away; keep Python from failing again on exit
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        return UNDECIDED
     except Exception as e:  # Python would exit with 1, which means "found" here
+        if isinstance(e, OSError):  # the output cannot be written; keep Python from failing again on exit
+            with contextlib.suppress(Exception):
+                os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         message = str(e) if isinstance(e, CannotDecide) else f"判定できない: {type(e).__name__}: {e}"
-        sys.stderr.buffer.write(f"term-check: {message}\n".encode("utf-8", "replace"))
+        with contextlib.suppress(Exception):  # there may be no standard error to write to
+            sys.stderr.buffer.write(f"term-check: {message}\n".encode("utf-8", "replace"))
         return UNDECIDED

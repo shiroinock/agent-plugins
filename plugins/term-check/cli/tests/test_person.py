@@ -32,9 +32,16 @@ class Person(unittest.TestCase):
             "担当者が悩んでいます",
             "バグが嫌われています",
             "`テストが間違いに気付きます` は例です",
+            "テストが間違いに気付いた箇所を直しました",
         ]:
             with self.subTest(text):
                 self.assertEqual(person(text), ([], 0))
+
+    def test_long_lines(self):
+        code = "```\n" + "x" * 60_000 + "\n```\n"
+        long = "設定を読みます。" * 5_000
+        self.assertEqual(person("テストが間違いに気付きます\n" + code), ([("テスト", "気付く")], 1))
+        self.assertEqual(person(long + "テストが間違いに気付きます"), ([("テスト", "気付く")], 1))
 
     def test_reason(self):
         finding = json.loads(run(["--person", "--json"], "一行目\nテストが間違いに気付きます").stdout)["findings"][0]

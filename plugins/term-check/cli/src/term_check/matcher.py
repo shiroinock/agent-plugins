@@ -8,9 +8,11 @@ speech; no listed word is treated specially."""
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from .masking import MASK
 from .termlist import Entry
 
 CONTEXT = 15
@@ -18,6 +20,10 @@ _CHUNK = 10_000  # Sudachi refuses inputs over 49,149 bytes
 
 _INFLECTED = {"動詞", "形容詞", "助動詞"}
 _HIRAGANA = re.compile(r"[ぁ-ゖー]+")
+# A name just before a word makes the word its tail, like a noun does: `Linux` 版, **macOS** 版, C++ 版,
+# macOS(arm64) 版. The analyzer sees only symbols there. Looked at in the last characters of the line.
+_NAME = re.compile(rf"(?:{MASK}|[A-Za-z0-9][+#]*|[A-Za-z0-9]\([^()]*\))\** ?$")
+_NAME_LENGTH = 60
 # What can follow a noun but never the conjunctive form (連用形) of a verb. The analyzer sometimes
 # calls a noun such as 入れ直し a verb; one of these right after it proves the noun reading.
 _AFTER_NOUN_ONLY = {("助詞", "が"), ("助詞", "を"), ("助詞", "の"), ("助詞", "へ"), ("助動詞", "だ"), ("助動詞", "です")}
@@ -56,7 +62,7 @@ class Analyzer:
 
     def tokens(self, line: str) -> list[Token]:
         out = []
-        for at, chunk in _chunks(line):
+        for at, chunk in chunks(line):
             for m in self._tokenizer.tokenize(chunk):
                 pos = tuple(m.part_of_speech())
                 if pos[0] != "空白" and m.end() > m.begin():
@@ -64,7 +70,7 @@ class Analyzer:
         return out
 
 
-def _chunks(line: str) -> Iterator[tuple[int, str]]:
+def chunks(line: str) -> Iterator[tuple[int, str]]:
     at = 0
     while len(line) - at > _CHUNK:
         cut = line.rfind("。", at, at + _CHUNK) + 1 or at + _CHUNK
@@ -107,6 +113,9 @@ class _Line:
 
     def extends_left(self, i: int) -> bool:
         """The noun at i is the tail of a longer word (タスク+リード, 第+2+版, 貼り+直し)."""
+        start = self.tokens[i].start
+        if _NAME.search(self.text[max(0, start - _NAME_LENGTH) : start]):
+            return True
         p = self.before(i)
         return p is not None and (p.pos[0] in ("名詞", "接頭辞", "接尾辞", "形状詞") or p.conjunctive_verb)
 
@@ -164,11 +173,12 @@ class _Phrase:
         if end in line.ends:
             i = line.ends[end]
             return None if line.tokens[i].pos[0] == "名詞" and line.extends_right(i) else end
-        for t in line.tokens:  # ends inside a verb: fine when only its kana ending is left out (通|り)
-            if start <= t.start < end < t.end and t.inflected:
-                stem = line.text[t.start : end]
-                if t.lemma.startswith(stem) and _HIRAGANA.fullmatch(t.lemma[len(stem) :]):
-                    return end
+        # ends inside a verb: fine when only its kana ending is left out (通|り)
+        t = line.tokens[bisect_left(line.tokens, end, key=lambda t: t.start) - 1]
+        if start <= t.start < end < t.end and t.inflected:
+            stem = line.text[t.start : end]
+            if t.lemma.startswith(stem) and _HIRAGANA.fullmatch(t.lemma[len(stem) :]):
+                return end
         return None
 
     def _lemma_end(self, line: _Line, start: int) -> int | None:
